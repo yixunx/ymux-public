@@ -1,0 +1,244 @@
+import Foundation
+import SwiftUI
+import UIKit
+import YmuxProtocol
+
+/// Discussion Markdown for `Text`. Foundation parses the full syntax, but `Text`
+/// shows only inline styles and drops block structure, so paragraphs and list
+/// items would run together. This keeps each block on its own line, marks list
+/// items and quotes, and sizes headings. Links stay tappable. Text that can't be
+/// parsed shows as written. Tables can't be a `Text`: `segments` splits them out
+/// for `MarkdownView` to draw as grids, and `attributed` puts each row on a line.
+enum MarkdownText {
+    static func attributed(_ source: String) -> AttributedString {
+        guard let parsed = parse(source) else { return AttributedString(source) }
+        return blocks(parsed)
+    }
+
+    /// A post's text and tables, in order.
+    static func segments(_ source: String) -> [MarkdownSegment] {
+        guard let parsed = parse(source) else { return [.text(AttributedString(source))] }
+        var out: [MarkdownSegment] = []
+        var start: AttributedString.Index?, table: Int?
+        func flush(upTo end: AttributedString.Index) {
+            guard let from = start, from < end else { return }
+            let part = AttributedString(parsed[from..<end])
+            if table != nil { out.append(.table(MarkdownTable(part))) } else if !part.characters.isEmpty { out.append(.text(blocks(part))) }
+        }
+        for run in parsed.runs {
+            let id = run.presentationIntent?.components.first { if case .table = $0.kind { true } else { false } }?.identity
+            if start == nil { start = run.range.lowerBound; table = id }
+            else if id != table { flush(upTo: run.range.lowerBound); start = run.range.lowerBound; table = id }
+        }
+        flush(upTo: parsed.endIndex)
+        return out
+    }
+
+    private static func parse(_ source: String) -> AttributedString? {
+        let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
+        return try? MarkdownEmphasis.parse(source, options: options)
+    }
+
+    /// A run with its block structure removed, keeping inline styles and links.
+    fileprivate static func inline(_ parsed: AttributedString, _ run: AttributedString.Runs.Run) -> AttributedString {
+        var piece = AttributedString(parsed[run.range].characters)
+        piece.mergeAttributes(run.attributes, mergePolicy: .keepNew)
+        piece.presentationIntent = nil
+        return piece
+    }
+
+    private static func blocks(_ parsed: AttributedString) -> AttributedString {
+        var out = AttributedString()
+        var lastBlock: Int?
+        var lastList: Int?
+        var lastRow: Int?
+        for run in parsed.runs {
+            let intent = run.presentationIntent
+            let block = intent?.components.first?.identity
+            var piece = inline(parsed, run)
+            let kinds = intent?.components.map(\.kind) ?? []
+            // The outermost list the block is in: items of one list (nested ones too) take one line each.
+            let list = intent?.components.last { if case .orderedList = $0.kind { true } else if case .unorderedList = $0.kind { true } else { false } }?.identity
+            // A table row's cells share a line (MarkdownView draws tables as grids; this is for one-line places).
+            let row = intent?.components.first { if case .tableRow = $0.kind { true } else if case .tableHeaderRow = $0.kind { true } else { false } }?.identity
+            if block != lastBlock {
+                if lastBlock != nil {
+                    let sameList = list != nil && list == lastList
+                    let sameRow = row != nil && row == lastRow, sameTable = row != nil && lastRow != nil
+                    out.append(AttributedString(sameRow ? " · " : sameList || sameTable ? "\n" : "\n\n"))
+                }
+                var prefix = ""
+                let depth = kinds.filter { if case .unorderedList = $0 { true } else if case .orderedList = $0 { true } else { false } }.count
+                if depth > 1 { prefix += String(repeating: "    ", count: depth - 1) }
+                if let ordinal = kinds.lazy.compactMap({ if case .listItem(let n) = $0 { n } else { nil } }).first {
+                    let ordered = kinds.contains { if case .orderedList = $0 { true } else { false } }
+                    let innermostList = kinds.first { if case .orderedList = $0 { true } else if case .unorderedList = $0 { true } else { false } }
+                    let isOrdered: Bool = { if case .orderedList? = innermostList { true } else { false } }()
+                    prefix += ordered && isOrdered ? "\(ordinal). " : "• "
+                }
+                if kinds.contains(where: { if case .blockQuote = $0 { true } else { false } }) { prefix += "▍ " }
+                if !prefix.isEmpty { out.append(AttributedString(prefix)) }
+                lastList = list
+                lastRow = row
+            }
+            if let level = kinds.lazy.compactMap({ if case .header(let l) = $0 { l } else { nil } }).first {
+                piece.font = level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline
+            }
+            if kinds.contains(where: { if case .codeBlock = $0 { true } else { false } }) {
+                piece.font = .system(.callout, design: .monospaced)
+                while piece.characters.last == "\n" { piece.characters.removeLast() }
+            }
+            out.append(piece)
+            lastBlock = block
+        }
+        return out
+    }
+}
+
+enum MarkdownSegment: Equatable {
+    case text(AttributedString)
+    case table(MarkdownTable)
+}
+
+/// A Markdown table: the header row, the body rows and each column's alignment.
+/// Cells keep their inline styles (bold, code, links).
+struct MarkdownTable: Equatable {
+    enum Alignment: Equatable { case leading, center, trailing }
+    var header: [AttributedString] = []
+    var rows: [[AttributedString]] = []
+    var alignments: [Alignment] = []
+    var columns: Int { max(header.count, rows.map(\.count).max() ?? 0, alignments.count) }
+
+    init(header: [AttributedString], rows: [[AttributedString]], alignments: [Alignment]) {
+        self.header = header; self.rows = rows; self.alignments = alignments
+    }
+
+    /// From the parsed runs of one table.
+    init(_ parsed: AttributedString) {
+        var cells: [Int: [Int: AttributedString]] = [:] // row (-1 = header) → column → text
+        for run in parsed.runs {
+            guard let components = run.presentationIntent?.components else { continue }
+            var column: Int?, row: Int?
+            for component in components {
+                switch component.kind {
+                case .tableCell(let n): column = n
+                case .tableHeaderRow: row = -1
+                case .tableRow(let n): row = n
+                case .table(let columns) where alignments.isEmpty:
+                    alignments = columns.map { switch $0.alignment { case .center: .center; case .right: .trailing; default: .leading } }
+                default: break
+                }
+            }
+            guard let column, let row else { continue }
+            cells[row, default: [:]][column, default: AttributedString()].append(MarkdownText.inline(parsed, run))
+        }
+        let width = max(alignments.count, cells.values.compactMap { $0.keys.max() }.max().map { $0 + 1 } ?? 0)
+        func line(_ row: [Int: AttributedString]) -> [AttributedString] { (0..<width).map { row[$0] ?? AttributedString() } }
+        header = cells[-1].map(line) ?? []
+        rows = cells.keys.filter { $0 >= 0 }.sorted().map { line(cells[$0]!) }
+    }
+}
+
+/// A post's Markdown: text blocks as selectable `Text`, tables as grids that
+/// scroll sideways when they're wider than the screen.
+struct MarkdownView: View {
+    let segments: [MarkdownSegment]
+    init(_ source: String) { segments = MarkdownText.segments(source) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(segments.indices, id: \.self) { index in
+                switch segments[index] {
+                case .text(let text): Text(text).textSelection(.enabled)
+                case .table(let table): MarkdownTableView(table: table)
+                }
+            }
+        }
+    }
+}
+
+struct MarkdownTableView: View {
+    let table: MarkdownTable
+    @Environment(\.dynamicTypeSize) private var typeSize
+    var body: some View {
+        // Each column gets a definite width, so a cell's text wraps where it's measured and drawn.
+        // (Unsized text in a sideways scroll view drew wrapped lines over the next row.)
+        let widths = MarkdownTableLayout.columnWidths(table)
+        ScrollView(.horizontal) {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                if !table.header.isEmpty {
+                    GridRow { ForEach(0..<table.columns, id: \.self) { cell(table.header[safe: $0], column: $0, width: widths[$0], header: true) } }
+                }
+                ForEach(table.rows.indices, id: \.self) { row in
+                    GridRow { ForEach(0..<table.columns, id: \.self) { cell(table.rows[row][safe: $0], column: $0, width: widths[$0], header: false) } }
+                }
+            }
+            // Always its natural height (#301). The scroll view measures the grid, then proposes that
+            // height back; the grid shares a proposed height out evenly among its rows (the cells fill
+            // their row's height), so short rows grew to that share while tall ones kept theirs, and
+            // the last row ran past the scroll view's bottom edge and was cut off.
+            .fixedSize(horizontal: false, vertical: true)
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.35)))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .id(typeSize)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("markdownTable")
+    }
+
+    private func cell(_ text: AttributedString?, column: Int, width: CGFloat, header: Bool) -> some View {
+        let horizontal: HorizontalAlignment, textAlignment: TextAlignment
+        switch table.alignments[safe: column] ?? .leading {
+        case .leading: horizontal = .leading; textAlignment = .leading
+        case .center: horizontal = .center; textAlignment = .center
+        case .trailing: horizontal = .trailing; textAlignment = .trailing
+        }
+        let alignment = SwiftUI.Alignment(horizontal: horizontal, vertical: .top)
+        return Text(text ?? AttributedString())
+            .font(header ? .callout.bold() : .callout)
+            .multilineTextAlignment(textAlignment)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: width - 2 * MarkdownTableLayout.padding, alignment: alignment)
+            .padding(.horizontal, MarkdownTableLayout.padding).padding(.vertical, 6)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(header ? Color.secondary.opacity(0.12) : Color.clear)
+            .overlay(Rectangle().strokeBorder(Color.secondary.opacity(0.2), lineWidth: 0.5))
+    }
+}
+
+/// Column widths for a table: each column as wide as its widest cell on one line,
+/// up to `maxColumn`, past which its cells wrap.
+enum MarkdownTableLayout {
+    static let maxColumn: CGFloat = 230
+    static let minColumn: CGFloat = 44
+    static let padding: CGFloat = 8
+
+    static func columnWidths(_ table: MarkdownTable) -> [CGFloat] {
+        (0..<table.columns).map { column in
+            let cells = [table.header[safe: column].map { ($0, true) }].compactMap { $0 } + table.rows.compactMap { $0[safe: column].map { ($0, false) } }
+            let widest = cells.map { width(of: $0.0, bold: $0.1) }.max() ?? 0
+            return min(maxColumn, max(minColumn, (widest + 2 * padding).rounded(.up)))
+        }
+    }
+
+    /// The text's width on one line in the callout style (code in its monospaced font).
+    static func width(of text: AttributedString, bold: Bool) -> CGFloat {
+        let base = UIFont.preferredFont(forTextStyle: .callout)
+        let regular = bold ? UIFont.systemFont(ofSize: base.pointSize, weight: .semibold) : base
+        let code = UIFont.monospacedSystemFont(ofSize: base.pointSize, weight: bold ? .semibold : .regular)
+        let measured = NSMutableAttributedString()
+        for run in text.runs {
+            let isCode = run.inlinePresentationIntent?.contains(.code) == true
+            let isBold = bold || run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+            let font = isCode ? code : isBold ? UIFont.systemFont(ofSize: base.pointSize, weight: .semibold) : regular
+            measured.append(NSAttributedString(string: String(text[run.range].characters), attributes: [.font: font]))
+        }
+        // A little room for rounding between UIKit's and SwiftUI's text measurement.
+        return measured.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], context: nil).width + 4
+    }
+}
+
+extension Array {
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+}

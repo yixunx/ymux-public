@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>ymux · Compatibility migration plan</title>
+<style>
+:root { color-scheme: dark; --bg:#11151c; --surface:#1a212c; --text:#e7edf5; --muted:#a9b7c9; --accent:#94c4ff; --line:#344257; --radius:12px; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:17px/1.7 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere; }
+a { color:var(--accent); text-underline-offset:3px; }
+a:hover { text-decoration-thickness:2px; }
+:focus-visible { outline:3px solid var(--accent); outline-offset:4px; }
+.skip { position:fixed; top:-100px; left:16px; z-index:5; padding:12px; background:var(--surface); }
+.skip:focus { top:12px; }
+.shell { display:grid; grid-template-columns:250px minmax(0,1fr); gap:48px; max-width:1240px; margin:auto; padding:40px 32px; }
+.shell:has(> aside[hidden]) { display:block; }
+aside { position:sticky; top:32px; align-self:start; max-height:calc(100dvh - 64px); overflow:auto; }
+.eyebrow { color:var(--accent); font-size:.76rem; font-weight:700; letter-spacing:.12em; text-transform:uppercase; }
+.toc-label { margin:18px 0 12px; font-size:.9rem; color:var(--muted); }
+#toc { display:grid; gap:6px; }
+#toc a { display:block; padding:10px 12px; border:1px solid transparent; border-radius:8px; color:var(--muted); text-decoration:none; line-height:1.45; }
+#toc a[aria-current="page"] { background:var(--surface); border-color:var(--line); color:var(--text); }
+main { min-width:0; width:100%; max-width:78ch; }
+header { margin-bottom:30px; padding-bottom:26px; border-bottom:1px solid var(--line); }
+h1 { font-size:clamp(2rem,4.4vw,3.2rem); line-height:1.15; letter-spacing:-.035em; margin:12px 0 18px; }
+h2 { font-size:1.65rem; line-height:1.3; letter-spacing:-.02em; margin:0 0 20px; }
+h3 { font-size:1.12rem; margin-top:28px; }
+p { margin:0 0 18px; }
+.summary { color:var(--muted); font-size:1.1rem; }
+.meta { color:var(--muted); font-size:.85rem; }
+section[data-page] { margin-bottom:40px; scroll-margin-top:24px; }
+[hidden] { display:none !important; }
+.controls { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-bottom:26px; }
+button,select { font:inherit; font-size:.9rem; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:8px; min-height:44px; padding:8px 14px; }
+button { cursor:pointer; }
+button:hover:not(:disabled) { border-color:var(--accent); }
+button:disabled { opacity:.4; cursor:default; }
+#status { color:var(--muted); font-size:.9rem; flex:1; }
+.mobile-nav { display:none; }
+.pager { display:flex; justify-content:space-between; gap:12px; border-top:1px solid var(--line); padding-top:22px; }
+.callout { border-left:3px solid var(--accent); background:var(--surface); border-radius:0 var(--radius) var(--radius) 0; padding:18px 22px; margin:24px 0; }
+.callout p:last-child { margin-bottom:0; }
+code { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:.88em; background:var(--surface); border-radius:4px; padding:2px 5px; }
+pre { max-width:100%; overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:18px; line-height:1.6; }
+pre code { padding:0; background:none; }
+.table-wrap { overflow-x:auto; margin:24px 0; }
+table { border-collapse:collapse; width:100%; font-size:.95rem; }
+th,td { text-align:left; vertical-align:top; padding:12px 16px; border-bottom:1px solid var(--line); }
+th { background:var(--surface); }
+img,svg,video { max-width:100%; height:auto; }
+blockquote { margin-left:0; border-left:3px solid var(--line); padding-left:20px; color:var(--muted); }
+footer { color:var(--muted); font-size:.8rem; margin-top:34px; }
+@media(max-width:760px) {
+ .shell { display:block; padding:24px 20px; }
+ aside { display:none; }
+ body { font-size:16px; }
+ .mobile-nav:not([hidden]) { display:grid; gap:6px; margin-bottom:20px; }
+ .mobile-nav label { font-size:.85rem; color:var(--muted); }
+ select { width:100%; min-width:0; max-width:100%; }
+ h1 { font-size:2rem; }
+}
+@media print {
+ :root { color-scheme:light; }
+ body { background:white; color:black; font-size:11pt; }
+ .shell { display:block; padding:0; }
+ main { max-width:none; }
+ aside,.controls,.mobile-nav,.pager,.skip { display:none !important; }
+ section[data-page][hidden] { display:block !important; }
+ section[data-page] { break-before:page; }
+ section[data-page]:first-child { break-before:auto; }
+ h1,h2,h3 { break-after:avoid; }
+ a,.meta,.summary,footer { color:#333; }
+ pre,.table-wrap { overflow:visible; white-space:pre-wrap; }
+ pre code { white-space:pre-wrap; overflow-wrap:anywhere; }
+ .callout,th,code,pre { background:#f3f4f6; color:black; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<div class="shell">
+<aside hidden id="sidebar"><div class="eyebrow">Reading notes</div><p class="toc-label">Contents</p><nav id="toc" aria-label="Sections"></nav></aside>
+<main id="content" tabindex="-1">
+<header>
+<div class="eyebrow">48 ymux · Note 009</div>
+<h1>A finite path off old formats</h1>
+<p class="summary">Migration and goal resumption are complete on every installation. The current release removes conversion, migration commands and temporary recovery controls.</p>
+<div class="meta">Created <time datetime="2026-10-18">October 18, 2026</time> · Issue #87 · Migration and goal resumption confirmed on all installations · Final cleanup implemented</div>
+</header>
+<div class="mobile-nav" id="mobile-nav" hidden><label for="section-select">Contents</label><select id="section-select"></select></div>
+<div class="controls" id="controls" hidden><span id="status" role="status" aria-live="polite"></span><button id="view-toggle" type="button" aria-pressed="false">Show all</button></div>
+<div id="pages">
+<section data-page id="decision" aria-labelledby="decision-title"><h2 id="decision-title" tabindex="-1">The migration contract</h2>
+<p>The bridge uses a maintenance window: <strong>all existing session work is completed, with no running agents or external clients using those threads</strong>. It keeps every old session as history-only. New work uses fresh sessions and current tools. Idle alone cannot prove that a task is completed, so applying the migration requires the owner's explicit confirmation.</p>
+<div class="callout"><p><strong>Two releases:</strong> deploy the bridge, migrate and verify every installation, then ship a removal release deleting obsolete compatibility code. Keep the bridge available as a historical download for old backups.</p></div>
+<p>The owner confirmed successful migration on both computers and authorized cleanup on October 18, 2026. The owner also confirmed that every goal on every installation was resumed. The current release removes the migration writer, inference, old tool routes, migration CLI/reports and temporary goal holds/resume UI. No production migration or restart is performed by this cleanup. Already-migrated installations with all holds cleared need no further migration.</p>
+<p>No live conversation handoff is attempted. Fresh provider threads do not retain hidden reasoning or cache. Available old history remains reference material and can be supplied deliberately as context, without replaying completed side effects.</p>
+<h3>Current host compatibility</h3>
+<p>Remote reply attachments (#348) use an additive host feature, <code>attachments.files</code>, without changing the protocol or storage version. Updated clients send named files only to a host advertising it; a PNG-only host can still receive PNG images, and a host without attachment support gets no upload. Queued replies recheck the current hello after reconnecting. Refusals restore the reply draft and notify its open composer. Existing clients keep their PNG payloads unchanged. Remote New goal uploads remain unavailable; see <a href="host-api.md">the host API contract</a>.</p>
+</section>
+<section data-page id="evidence" aria-labelledby="evidence-title"><h2 id="evidence-title" tabindex="-1">Goals and the rest of the data</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Migration scope"><table style="min-width:560px"><thead><tr><th>Area</th><th>Bridge behavior</th></tr></thead><tbody>
+<tr><td>Goals</td><td>Materialize missing project scope, work state, automatic ownership, human-completion policy and ledger fields. Preserve goal IDs, hierarchy, status, comments, actions, timestamps and intentional empty project lists. Hold every unfinished goal until explicit resumption.</td></tr>
+<tr><td>Sessions</td><td>Keep IDs, relationships, model and permission settings, output and old thread IDs. Archive all pre-migration sessions permanently as history-only. Explicit standalone values and schema/catalog versions distinguish current executable records.</td></tr>
+<tr><td>History and attachments</td><td>Copy discovered Codex/Claude JSONL histories, handoff checkpoints, Claude checkpoints, app data and external goal-ledger directories. Verify copied bytes with SHA-256. Keep native originals untouched.</td></tr>
+<tr><td>Other saved state</td><td>Preserve settings, custom themes, project icons, workspace bindings, goal ordering/pins, discussion and new-goal drafts, receipts, tool results and settled inbox messages.</td></tr>
+<tr><td>Obsolete setting</td><td>Drop the unused <code>supervisionEnabled</code> value. The <code>supervisorUpdates</code> inbox remains current data.</td></tr>
+</tbody></table></div>
+<p>Local attachment links and handoff checkpoint paths are checked. External artifact links remain references; this is not a backup of every linked repository, Obsidian vault or arbitrary external file. Missing native history is reported as a warning and listed per session: blank threads may never have produced a rollout, and history already removed outside ymux cannot be reconstructed.</p>
+<p>Root parents, default models and unknown historical start times remain legitimate optional values. Current permission, revision, uncertainty and thread-recovery safeguards stay in place. The current release removes obsolete format readers and old tool-dispatch compatibility.</p></section>
+<section data-page id="bridge" aria-labelledby="bridge-title"><h2 id="bridge-title" tabindex="-1">What the bridge does</h2>
+<p>The command-line migrator runs offline without starting a provider or model turn. It holds the app data lock throughout inventory, backup, conversion and read-back. It rejects live saved host/terminal processes, active or unresolved execution and unsettled execution receipts unless separately confirmed for historical retirement. Disconnected sessions without active or unresolved execution need no reconnect. Under explicit completed-work confirmation, queued/uncertain inbox deliveries, goal reviews/events and unacknowledged human replies are archived with original states, then removed from live queues without delivery, acknowledgement or replay. External clients without a saved PID cannot be detected reliably; the owner's confirmation covers them.</p>
+<p>A unique sibling backup contains a consistent SQLite backup, regular app-data files, external ledgers and exported session history, with a hashed manifest. Symlinks in copied data are refused. Special files such as sockets are not copied. Available native histories are copied as raw JSON/JSONL reference files; global provider credentials and configuration are not read or migrated.</p>
+<p>All files are staged and verified before one SQLite transaction writes <code>storageVersion: 1</code>, normalized records and the migration marker. A failed write leaves the original snapshot authoritative and retains the unique staging/backup directories. Retrying creates no provider threads and duplicates no records. Reapplying a committed migration only verifies it.</p>
+<p>The backup root and <code>migration-history/&lt;id&gt;/retired-coordination.json</code> retain queued coordination with original IDs, content and states. Both copies are hashed and verified before the database commit. Preflight reports <code>coordinationToRetire</code>; the completed record reports <code>retiredCoordination</code>. This archive is reference data and never a replay queue.</p>
+<p>Old sessions cannot reconnect, attach a terminal, receive work or be unarchived. Include archived sessions to see them, then choose <strong>Open saved history</strong>. Unfinished goals retain their status and discussion but have a separate migration hold. <strong>Resume after migration</strong> clears the hold; ordinary owner setup then creates a fresh owner when that goal needs one, preserving the prior owner's read-only policy and chosen model. Parent holds still apply. Historical worker relationships stay intact.</p></section>
+<section data-page id="rollout" aria-labelledby="rollout-title"><h2 id="rollout-title" tabindex="-1">Historical bridge deployment</h2><p><strong>These migration commands require the signed <a href="https://github.com/yixunx/ymux/releases/tag/v0.52.0">v0.52.0 bridge</a>.</strong> Confirm its version before using them for an unmigrated store or old backup. The current release supports no migration commands. After the v0.52.0 migration, use signed <a href="https://github.com/yixunx/ymux/releases/tag/v0.53.0">v0.53.0</a> to resume held goals before upgrading.</p>
+<ol><li>Install the bridge. Finish all session work, resolve active or uncertain execution, and quit ymux and managed/external agent connections normally.</li><li>Run the preflight. Resolve its blockers and review history and coordination-retirement warnings. Do not edit records to manufacture a completed state.</li><li>Apply with explicit completed-work confirmation, then run the check again.</li><li>Open v0.53.0. In Goals, choose each held goal’s ⋯ menu → <strong>Resume after migration</strong>, parents first. For a human/external wait that needs an owner now, choose <strong>Review goal</strong>. Use <strong>Open coordinator</strong> and verify the discussion header shows Goal · the goal title without an owner setup error. A general New manager is not a goal-owner assignment. Inspect discussion, attachments, settings, drafts and history, then quit normally.</li><li>Repeat for every installation, or explicitly retire unused installations. Keep backups and report the verified installations before the removal release.</li></ol>
+<pre><code>/Applications/ymux.app/Contents/MacOS/ymux --migration-check
+/Applications/ymux.app/Contents/MacOS/ymux --migration-apply --confirm-completed-sessions
+/Applications/ymux.app/Contents/MacOS/ymux --migration-check</code></pre>
+<p>The signed production app defaults to <code>~/Library/Application Support/ymux</code>; Dev defaults to <code>ymux-dev</code>. Use <code>--data-dir /absolute/path</code> for a custom store, consistently on every command. Native history uses <code>CODEX_HOME</code> or <code>~/.codex</code>, and <code>~/.claude</code>; custom locations accept <code>--codex-home</code> and <code>--claude-home</code>. <code>--migration-help</code> prints the command contract.</p>
+<p>If preflight reports an unresolved receipt, refreshing the session does not clear the historical acknowledgement. Once all work is finished and every client stopped, add <code>--confirm-retire-unresolved-receipts</code> to the check and apply commands. Apply still also requires <code>--confirm-completed-sessions</code>. Original receipts remain unchanged in the snapshot/backup and are exported in <code>retired-coordination.json</code>; the report counts <code>unresolvedReceipts</code>. This does not establish past effects, retry requests or mark them successful. Active turns, unresolved session outcomes, live processes and integrity errors still block. Already-migrated installations need no repeat migration.</p>
+<p>The JSON check must report <strong><code>readyForRemoval: true</code></strong>, schema 1, zero executable old catalogs, zero legacy goals and no blockers. It verifies backup/history hashes again. Exit codes: 0 ready/success, 2 blockers, 1 error. A pre-migration check can exit 0 with <code>readyToMigrate: true</code>; that alone is not the removal gate. Keep the reported backup path intact through rollout verification.</p>
+<p>Historical bridge verification covered 310 Swift tests, 10 distribution/plugin tests, an actual private Codex host with two short read-only turns, signed Dev history/goal UI, and command-line migration checks on disposable data. Archival-retirement fixtures verify original delivery/review/reply states, no replay after fresh-owner resume, unchanged queues after failed commit and archive tamper detection. Failure fixtures cover unsettled execution, exclusive ownership, failed commits, unsafe attachments, invalid hierarchy and archive tampering. The owner subsequently deployed the bridge on both computers. Agent verification used disposable data; Claude history/checkpoint preservation was covered by file fixtures.</p></section>
+<section data-page id="removal" aria-labelledby="removal-title"><h2 id="removal-title" tabindex="-1">Remove the old code</h2>
+<p>The owner deployment gate is satisfied. The current release accepts only the explicit current schema and executable catalog. An old envelope produces a clear instruction to use the pinned v0.52.0 bridge. It no longer converts or dispatches legacy records. Unsupported future versions fail without overwriting the snapshot.</p>
+<p>Removed: the legacy snapshot normalizer and apply command, unused supervision preference, historical inference/ledger import and reply delivery branches, self-addressed <code>ymux_send_instruction</code>/<code>ymux_action</code> compatibility dispatch and its prompt guidance, plus obsolete-only probes/tests. Current-format fixtures, saved history access, older-version refusal and operational recovery safeguards remain. Historical reply/completion payloads and migration metadata stay as data so saving current state cannot discard user history; no old delivery route consumes them.</p>
+<div class="callout"><p><strong>End condition:</strong> zero legacy-schema records, zero executable pre-migration bindings, zero unresolved migration steps and zero integrity errors. Fresh sessions may be running by then because they use the current format. The bridge remains a historical download, not a permanent fallback in the current binary.</p></div>
+<p>The final cleanup removes <code>--migration-check</code>, <code>--migration-help</code>, reports, archive-inventory verification and runtime hold/resume branches. Unsupported options fail before app launch. A narrow load guard rejects still-held older stores with v0.53.0 recovery instructions; it does not resume or rewrite them. Resolved hold markers disappear on normal save. Current owners, discussions and saved history remain usable.</p><p>Old transcripts and verified backups are user history. Removing compatibility code does not delete that history; later retention cleanup is a separate decision.</p></section>
+<section data-page id="recovery" aria-labelledby="recovery-title"><h2 id="recovery-title" tabindex="-1">Recovery and references</h2>
+<p>Keep the backup directory named in the report, including <code>manifest.json</code>. Before any new work, a manual rollback can restore that complete backup while all app owners are stopped: preserve the current data directory, copy <code>backup/data</code> into a clean data directory at the original path, and restore external ledgers to their original paths using the manifest's <code>source</code> mapping. Use the bridge binary, inspect the restored state, and rerun preflight before retrying. There is no automatic restore command. Do not overlay only a SQLite main file onto an active WAL store.</p>
+<p>Once new work exists, restoring the old snapshot would lose it. Preserve both generations and reconcile forward instead. A removal-release problem should roll back to the bridge, which understands migrated data. Do not open migrated data with a pre-bridge binary. Absolute ledger/history paths assume the same machine and data location; moving the store to another machine or path needs a separate relocation step.</p>
+<p>The earlier live-handoff design is retained in <a href="https://github.com/yixunx/ymux/blob/30fe6ef0e268bc39935930a0b93c6fde2f66edd5/docs/compatibility-migration.html">the v0.49.0 snapshot</a>. This completed-session contract supersedes it. See the repository <a href="https://github.com/yixunx/ymux/blob/main/docs/development.md#completed-session-migration-bridge">deployment guide</a>, <a href="https://github.com/yixunx/ymux/blob/main/docs/verification.md">verification record</a> and <a href="https://github.com/yixunx/ymux/issues/87">issue #87</a>.</p>
+<p>The owner deploys and runs the bridge before compatibility removal. Installing the release does not certify or migrate production sessions.</p></section>
+</div>
+<nav class="pager" id="pager" aria-label="Section paging" hidden><button id="previous" type="button">← Previous</button><button id="next" type="button">Next →</button></nav>
+<footer>Standalone HTML · Dark reading theme · Responsive section navigation</footer>
+</main>
+</div>
+<script>
+(() => {
+ 'use strict';
+ const pages = [...document.querySelectorAll('#pages > section[data-page]')];
+ if (!pages.length) return;
+ const toc = document.getElementById('toc');
+ const select = document.getElementById('section-select');
+ const status = document.getElementById('status');
+ const toggle = document.getElementById('view-toggle');
+ const previous = document.getElementById('previous');
+ const next = document.getElementById('next');
+ let current = 0, showAll = false;
+ const links = pages.map((page, i) => {
+   const title = page.querySelector('h2').textContent;
+   const link = document.createElement('a');
+   link.href = '#' + encodeURIComponent(page.id);
+   link.textContent = `${String(i + 1).padStart(2, '0')}  ${title}`;
+   toc.append(link);
+   select.add(new Option(`${i + 1}. ${title}`, String(i)));
+   return link;
+ });
+ function targetFromHash() {
+   try { return document.getElementById(decodeURIComponent(location.hash.slice(1))); }
+   catch { return null; }
+ }
+ function render() {
+   pages.forEach((page, i) => { page.hidden = !showAll && i !== current; });
+   links.forEach((link, i) => {
+     if (i === current) link.setAttribute('aria-current', 'page');
+     else link.removeAttribute('aria-current');
+   });
+   select.value = String(current);
+   status.textContent = showAll ? `All ${pages.length} sections` : `Section ${current + 1} of ${pages.length}`;
+   previous.disabled = current === 0;
+   next.disabled = current === pages.length - 1;
+   document.getElementById('pager').hidden = showAll || pages.length < 2;
+   toggle.textContent = showAll ? 'Section view' : 'Show all';
+   toggle.setAttribute('aria-pressed', String(showAll));
+ }
+ function sync(moveFocus) {
+   const target = targetFromHash();
+   const index = pages.findIndex(page => page === target || page.contains(target));
+   if (index >= 0) current = index;
+   else if (!location.hash) current = 0;
+   render();
+   if (moveFocus && index >= 0) {
+     const destination = target === pages[current] ? pages[current].querySelector('h2') : target;
+     if (!destination.hasAttribute('tabindex')) destination.setAttribute('tabindex', '-1');
+     destination.focus({preventScroll:true});
+     destination.scrollIntoView({block:'start'});
+   }
+ }
+ function go(index) {
+   const hash = '#' + encodeURIComponent(pages[index].id);
+   if (location.hash === hash) sync(true);
+   else location.hash = hash;
+ }
+ previous.addEventListener('click', () => go(Math.max(0, current - 1)));
+ next.addEventListener('click', () => go(Math.min(pages.length - 1, current + 1)));
+ select.addEventListener('change', () => go(Number(select.value)));
+ toggle.addEventListener('click', () => { showAll = !showAll; render(); });
+ window.addEventListener('hashchange', () => sync(true));
+ const multiple = pages.length > 1;
+ ['sidebar','mobile-nav','controls'].forEach(id => { document.getElementById(id).hidden = !multiple; });
+ sync(Boolean(location.hash));
+})();
+</script>
+</body>
+</html>

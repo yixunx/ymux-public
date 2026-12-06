@@ -1,0 +1,21 @@
+# ymux
+
+Native macOS workspace for Codex orchestration. Work directly on this repository's main branch; the user explicitly waived worktrees for this new repository.
+
+- Keep Session identity independent of Codex turns, hosts, and terminal attachments.
+- A manager lives in a meta project and can manage all catalog projects. Home project is not scope.
+- Core owns dispatch, control, and persistence; Codex transport owns wire protocol; UI owns presentation.
+- YmuxCore and YmuxProtocol must build and pass their tests on Linux (`scripts/linux-test.sh`); YmuxProtocol imports only Foundation, for iOS. Phone access is optional (#310): its Mac code is in YmuxPhone and its pairing types in YmuxPairing (Foundation only, for iOS); the app names them only in `AppExtensions.swift`, and `YMUX_NO_PHONE=1` builds without them (docs/development.md, "Builds without phone access"); keep that build working. The host API contract is docs/host-api.md; the iPhone app (`ios/`) is in docs/ios.md and is tested against `ymux-probe --phone-fixture`, never the owner's data. Mac-only code goes in YmuxMac or YmuxApp and reaches core through injected closures (docs/architecture.md, "Module layout and portability").
+- Use private test hosts. Never restart or kill the user's shared Codex daemon.
+- Do not print credentials or full environment/configuration snapshots.
+- Run `swift build` and `swift test --parallel` (serial `swift test` passes too, in about three times as long), `scripts/linux-test.sh --parallel` for core changes, and the iOS UI suites for the screens you changed; docs/verification.md lists the commands. Live probes may make short Codex calls; document exactly what was verified.
+- Document changes to contracts and limitations in docs and README.
+
+## Development and distribution
+
+- Use `./scripts/dev.sh` and the fixed `~/Applications/ymux Dev.app` identity for all UI tests. Quit Dev normally before `--launch` to load the new binary. Keep Dev data separate; never use task-specific bundle IDs or ad-hoc signing.
+- Developer ID team `4ZD796937Q` signs both fixed identities; preserve designated requirements and stable install paths. Do not reset privacy permissions or change global Codex approvals.
+- Run `python3 -m unittest discover -s scripts/tests -v` for distribution changes, plus Swift tests. No Python packages are required.
+- Use `scripts/install.sh`, `bump-version.sh`, and `release.sh`; read `docs/development.md`. Releases require notarization acceptance and verified downloaded assets. Never overwrite a published release.
+- Installation must not signal or relaunch production or destroy app/session data. An existing process keeps its old binary until normal restart. Never delete a running app's bundle: TCC then denies Documents access to everything it hosts; `replace_app` keeps it under `replaced-bundles` until its process exits.
+- Repository-owned issue runner: `skills/ymux-github-issue-runner/SKILL.md`. Install with `./scripts/install-tools.sh`; invoke only when requested.

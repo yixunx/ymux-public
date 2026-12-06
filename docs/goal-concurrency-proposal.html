@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>ymux · Concurrent goal coordination proposal</title>
+<style>
+:root { color-scheme: dark; --bg:#11151c; --surface:#1a212c; --text:#e7edf5; --muted:#a9b7c9; --accent:#94c4ff; --line:#344257; --radius:12px; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:17px/1.7 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere; }
+a { color:var(--accent); text-underline-offset:3px; }
+a:hover { text-decoration-thickness:2px; }
+:focus-visible { outline:3px solid var(--accent); outline-offset:4px; }
+.skip { position:fixed; top:-100px; left:16px; z-index:5; padding:12px; background:var(--surface); }
+.skip:focus { top:12px; }
+.shell { display:grid; grid-template-columns:250px minmax(0,1fr); gap:48px; max-width:1240px; margin:auto; padding:40px 32px; }
+.shell:has(> aside[hidden]) { display:block; }
+aside { position:sticky; top:32px; align-self:start; max-height:calc(100dvh - 64px); overflow:auto; }
+.eyebrow { color:var(--accent); font-size:.76rem; font-weight:700; letter-spacing:.12em; text-transform:uppercase; }
+.toc-label { margin:18px 0 12px; font-size:.9rem; color:var(--muted); }
+#toc { display:grid; gap:6px; }
+#toc a { display:block; padding:10px 12px; border:1px solid transparent; border-radius:8px; color:var(--muted); text-decoration:none; line-height:1.45; }
+#toc a[aria-current="page"] { background:var(--surface); border-color:var(--line); color:var(--text); }
+main { min-width:0; width:100%; max-width:78ch; }
+header { margin-bottom:30px; padding-bottom:26px; border-bottom:1px solid var(--line); }
+h1 { font-size:clamp(2rem,4.4vw,3.2rem); line-height:1.15; letter-spacing:-.035em; margin:12px 0 18px; }
+h2 { font-size:1.65rem; line-height:1.3; letter-spacing:-.02em; margin:0 0 20px; }
+h3 { font-size:1.12rem; margin-top:28px; }
+p { margin:0 0 18px; }
+.summary { color:var(--muted); font-size:1.1rem; }
+.meta { color:var(--muted); font-size:.85rem; }
+section[data-page] { margin-bottom:40px; scroll-margin-top:24px; }
+[hidden] { display:none !important; }
+.controls { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-bottom:26px; }
+button,select { font:inherit; font-size:.9rem; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:8px; min-height:44px; padding:8px 14px; }
+button { cursor:pointer; }
+button:hover:not(:disabled) { border-color:var(--accent); }
+button:disabled { opacity:.4; cursor:default; }
+#status { color:var(--muted); font-size:.9rem; flex:1; }
+.mobile-nav { display:none; }
+.pager { display:flex; justify-content:space-between; gap:12px; border-top:1px solid var(--line); padding-top:22px; }
+.callout { border-left:3px solid var(--accent); background:var(--surface); border-radius:0 var(--radius) var(--radius) 0; padding:18px 22px; margin:24px 0; }
+.callout p:last-child { margin-bottom:0; }
+code { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:.88em; background:var(--surface); border-radius:4px; padding:2px 5px; }
+pre { max-width:100%; overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:18px; line-height:1.6; }
+pre code { padding:0; background:none; }
+.table-wrap { overflow-x:auto; margin:24px 0; }
+th:first-child, td:first-child { min-width:120px; }
+table { border-collapse:collapse; width:100%; min-width:760px; font-size:.95rem; }
+th,td { text-align:left; vertical-align:top; padding:12px 16px; border-bottom:1px solid var(--line); }
+th { background:var(--surface); }
+img,svg,video { max-width:100%; height:auto; }
+blockquote { margin-left:0; border-left:3px solid var(--line); padding-left:20px; color:var(--muted); }
+footer { color:var(--muted); font-size:.8rem; margin-top:34px; }
+@media(max-width:760px) {
+ .shell { display:block; padding:24px 20px; }
+ aside { display:none; }
+ body { font-size:16px; }
+ .mobile-nav:not([hidden]) { display:grid; gap:6px; margin-bottom:20px; }
+ .mobile-nav label { font-size:.85rem; color:var(--muted); }
+ select { width:100%; min-width:0; max-width:100%; }
+ h1 { font-size:2rem; }
+}
+@media print {
+ :root { color-scheme:light; }
+ body { background:white; color:black; font-size:11pt; }
+ .shell { display:block; padding:0; }
+ main { max-width:none; }
+ aside,.controls,.mobile-nav,.pager,.skip { display:none !important; }
+ section[data-page][hidden] { display:block !important; }
+ section[data-page] { break-before:page; }
+ section[data-page]:first-child { break-before:auto; }
+ h1,h2,h3 { break-after:avoid; }
+ a,.meta,.summary,footer { color:#333; }
+ pre,.table-wrap { overflow:visible; white-space:pre-wrap; }
+ pre code { white-space:pre-wrap; overflow-wrap:anywhere; }
+ .callout,th,code,pre { background:#f3f4f6; color:black; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<div class="shell">
+<aside hidden id="sidebar"><div class="eyebrow">Reading notes</div><p class="toc-label">Contents</p><nav id="toc" aria-label="Sections"></nav></aside>
+<main id="content" tabindex="-1">
+<header>
+<div class="eyebrow">48 ymux · Proposal 004</div>
+<h1>Independent goals, responsive conversation</h1>
+<p class="summary">A proposed separation of the user-facing manager, goal coordination and durable execution.</p>
+<div class="meta">Created <time datetime="2026-10-15">October 15, 2026</time> · Draft for issue #31 · Not implemented</div>
+</header>
+<div class="mobile-nav" id="mobile-nav" hidden><label for="section-select">Contents</label><select id="section-select"></select></div>
+<div class="controls" id="controls" hidden><span id="status" role="status" aria-live="polite"></span><button id="view-toggle" type="button" aria-pressed="false">Show all</button></div>
+<div id="pages">
+<section data-page id="recommendation" aria-labelledby="recommendation-title">
+<h2 id="recommendation-title" tabindex="-1">Keep one front door; give goals independent sessions</h2>
+<p>The PR review and the cost-reporting question should progress independently. I recommend a persistent top manager for conversation and priorities, plus a separate, resumable coordinator conversation for each goal that needs sustained coordination. Start those coordinators lazily. Let short, isolated analyses use transient workers; do not copy the entire top-manager conversation for every event.</p>
+<div class="callout"><p><strong>Proposed behavior:</strong> the PR coordinator continues its review. Your cost-reporting request goes to the cost goal’s coordinator and updates that goal without waiting for the PR explanation. The top manager returns after routing and handles the next request. Each result appears on its goal with a link to the responsible conversation.</p></div>
+<p>This is a proposal for discussion, not an implemented architecture. The current application supports concurrent <em>sessions</em>, but each manager has one active turn. Goal reconciliation batches up to ten pending goals into that manager’s conversation and waits for it to be idle. An unresolved review on an active goal blocks further automatic reviews for that manager. Human steering can enter its existing turn, but does not create an independent reasoning process. These are concrete serialization points, not evidence of a measured maximum goal count. <a href="https://github.com/yixunx/ymux/blob/fa1791dea32dae0b7cb1858d44cd87725b394c95/Sources/YmuxCore/Goals.swift">Current goal scheduler</a>; <a href="https://github.com/yixunx/ymux/blob/fa1791dea32dae0b7cb1858d44cd87725b394c95/Sources/YmuxCore/Coordinator.swift">dispatch and steering</a>.</p>
+<p>We have not load-tested tens or hundreds of busy goals. More goals mainly increase queue delay, context pressure and coordination cost; isolated session state alone cannot guarantee that the model keeps up or interprets every instruction correctly.</p>
+</section>
+<section data-page id="industry" aria-labelledby="industry-title">
+<h2 id="industry-title" tabindex="-1">What established systems separate</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Primary-source concurrency comparison"><table><thead><tr><th>System</th><th>Documented approach</th><th>Implication for ymux</th></tr></thead><tbody>
+<tr><td><a href="https://www.anthropic.com/engineering/multi-agent-research-system">Anthropic Research</a></td><td>A lead delegates parallel research to focused subagents. Its engineering account also describes synchronous coordination as a bottleneck and the consistency/error-handling costs of moving to asynchronous execution.</td><td>Parallel workers help only if the conversation manager does not remain occupied waiting and narrating. Define task boundaries and compact result contracts.</td></tr>
+<tr><td><a href="https://code.claude.com/docs/en/agent-teams">Claude Code agent teams</a></td><td>Teammates have independent contexts and direct messaging; users can address them directly. The documentation calls teams experimental, notes resume/coordination limitations, and warns of greater token overhead.</td><td>Independent conversations and direct goal routing are useful. Copying a team interface does not solve durability or cost by itself.</td></tr>
+<tr><td><a href="https://docs.langchain.com/oss/python/langgraph/checkpointers">LangGraph checkpointers</a></td><td>Checkpoints persist graph state by execution step. Successful parallel tasks can retain their writes when another task fails, avoiding recomputation on resume. Replay can still repeat later API calls.</td><td>Persist events, ownership and outcomes independently of model context. Recovery must reconcile uncertain external actions, not simply run everything again.</td></tr>
+</tbody></table></div>
+<p>The recommendation here is an inference from those patterns and ymux’s current implementation, not a claim of industry consensus or a proven throughput improvement. Parallelism helps independent work; shared files, decisions and dependencies still require explicit coordination.</p>
+</section>
+<section data-page id="flow" aria-labelledby="flow-title">
+<h2 id="flow-title" tabindex="-1">The proposed request flow</h2>
+<ol>
+<li><strong>Record the request.</strong> Save a durable user message with its selected goal (when explicit), message ID and time. A goal reply already supplies its target, so it need not pass through the top manager.</li>
+<li><strong>Route briefly.</strong> For general chat, the top manager answers simple questions or selects/creates a goal and dispatches a bounded assignment. It returns without waiting on unrelated background work. Ambiguous routing gets a clarification; selected-goal input bypasses this inference.</li>
+<li><strong>Serialize within a goal.</strong> Its coordinator consumes new user feedback, worker evidence and due checks together. Different goals run concurrently. The same goal has one coordinator run at a time; independent subtasks can still use multiple workers.</li>
+<li><strong>Commit a small result.</strong> Publish next actions, checks, artifacts and completion evidence against the expected goal revision. The result includes what changed and what needs a decision. Routine worker activity stays in that goal’s conversation.</li>
+<li><strong>Surface the outcome.</strong> Update the goal immediately. Notify the top manager only of a decision, meaningful milestone, failure, or cross-goal conflict. Coalesce routine evidence rather than generating repeated status narration.</li>
+</ol>
+<p>One Codex terminal remains one conversation. We cannot safely pretend that sibling sessions’ assistant messages are turns in that terminal. In the first version, goal cards and a small ymux result feed link to each coordinator conversation; the top manager summarizes results when asked or when a decision matters. Seamlessly interleaving multiple agents in a single custom chat would be a separate UI project.</p>
+<p>Keep the user-facing goal ID and project associations stable. Add an explicit coordinator-session assignment and adapt the current owner checks to scoped goal authority. A coordinator may update its assigned goal and manage its reports; it does not become a second unrestricted top manager. Existing sandbox, approvals and newer human instructions remain in force.</p>
+</section>
+<section data-page id="consistency" aria-labelledby="consistency-title">
+<h2 id="consistency-title" tabindex="-1">Make concurrency safe to resume</h2>
+<ul>
+<li><strong>Durable event queue:</strong> record event ID, goal ID, observed revision, cause, delivery state and run ID. Acknowledge only the events actually consumed; events arriving during a run remain queued for the next pass. Coalesce repeated status signals while preserving every user message.</li>
+<li><strong>One writer per goal:</strong> a durable assignment/lease with a fencing generation prevents a delayed old coordinator from committing after reassignment. Expected revisions reject stale updates; a human edit wins over an old snapshot. Keep rejected evidence available for reconciliation.</li>
+<li><strong>Dispatch recovery:</strong> persist intent before calling Codex and bind the returned provider turn ID afterward. A lost response becomes uncertain, not an automatic retry. Reconcile the provider conversation before resubmitting. This does not promise exactly-once external side effects.</li>
+<li><strong>Fair scheduling:</strong> prioritize explicit human messages, then due checks and completion evidence. Schedule across goals rather than draining one noisy goal. Respect provider limits and a user-selected resource budget; introduce no arbitrary fixed worker-count ceiling. Show queued versus running work honestly.</li>
+<li><strong>Shared work:</strong> parallel model sessions do not isolate repository writes. Assign clear file/task ownership and coordinate dependent changes; require explicit dependencies where one goal needs another’s result. Serialize only the conflicting step, rather than all goals.</li>
+<li><strong>Lifecycle:</strong> snooze prevents new goal dispatch, done prevents new work, and active tasks are allowed to settle or are explicitly interrupted. A dead coordinator is replaced only after its prior turn and pending effects are reconciled.</li>
+</ul>
+<p>Reuse a goal coordinator while its conversation remains useful. Rotate to a fresh one when needed, carrying a versioned summary, current decisions, artifact links and unresolved messages. This avoids copying unrelated goals and retains a clear place for follow-up questions. Transient review sessions are suitable for bounded analysis; they should return a proposed patch to goal state rather than independently dispatching duplicate work.</p>
+</section>
+<section data-page id="rollout" aria-labelledby="rollout-title">
+<h2 id="rollout-title" tabindex="-1">A small first implementation and a decision</h2>
+<p><strong>First slice:</strong> opt two existing goals into separate coordinators, provide direct goal-addressed input, keep their identities/artifacts intact, and move their reconciliation off the top-manager thread. Reuse ymux sessions, durable inboxes, revision checks and safe retirement. The assignment model, goal-scoped authorization, event queue/leases and result presentation are new work; prompt changes alone are insufficient.</p>
+<p>Before wider rollout, replay the PR-review/cost-report example while checks arrive and the user edits a goal. Then exercise disconnection after dispatch, duplicate events, concurrent user edits, reassignment, snooze/done and restart. Verify no lost human feedback, no duplicate instruction, no stale goal overwrite, and no second writer for a goal.</p>
+<p>Measure user-message queue time, time to a substantive response, oldest pending event, retries/conflicts, tokens per goal and user corrections. Compare the current single-manager baseline against two and then more independent goals. Report tail latency and cost, not only average response time. Reserve interactive capacity where the provider/resource budget permits it; do not advertise a latency guarantee before measurement.</p>
+<div class="callout"><p><strong>Decision for iteration:</strong> should the first version use a resumable coordinator per active goal, with results on the goal and a linked conversation? I recommend that starting point. The alternative is a fresh transient review session for every event batch, with less retained context but more reconstruction and merging work.</p></div>
+<p>After agreement, implementation can be split into assignment/routing, durable scheduling and recovery, then UI and comparative evaluation. Related discussion: <a href="https://github.com/yixunx/ymux/issues/31">#31 concurrent goals</a>; <a href="https://github.com/yixunx/ymux/issues/35">#35 user goals versus internal subgoals</a>. This proposal does not decide the sidebar hierarchy on its own.</p>
+</section>
+
+</div>
+<nav class="pager" id="pager" aria-label="Section paging" hidden><button id="previous" type="button">← Previous</button><button id="next" type="button">Next →</button></nav>
+<footer>Standalone HTML · Dark reading theme · Responsive section navigation</footer>
+</main>
+</div>
+<script>
+(() => {
+ 'use strict';
+ const pages = [...document.querySelectorAll('#pages > section[data-page]')];
+ if (!pages.length) return;
+ const toc = document.getElementById('toc');
+ const select = document.getElementById('section-select');
+ const status = document.getElementById('status');
+ const toggle = document.getElementById('view-toggle');
+ const previous = document.getElementById('previous');
+ const next = document.getElementById('next');
+ let current = 0, showAll = false;
+ const links = pages.map((page, i) => {
+   const title = page.querySelector('h2').textContent;
+   const link = document.createElement('a');
+   link.href = '#' + encodeURIComponent(page.id);
+   link.textContent = `${String(i + 1).padStart(2, '0')}  ${title}`;
+   toc.append(link);
+   select.add(new Option(`${i + 1}. ${title}`, String(i)));
+   return link;
+ });
+ function targetFromHash() {
+   try { return document.getElementById(decodeURIComponent(location.hash.slice(1))); }
+   catch { return null; }
+ }
+ function render() {
+   pages.forEach((page, i) => { page.hidden = !showAll && i !== current; });
+   links.forEach((link, i) => {
+     if (i === current) link.setAttribute('aria-current', 'page');
+     else link.removeAttribute('aria-current');
+   });
+   select.value = String(current);
+   status.textContent = showAll ? `All ${pages.length} sections` : `Section ${current + 1} of ${pages.length}`;
+   previous.disabled = current === 0;
+   next.disabled = current === pages.length - 1;
+   document.getElementById('pager').hidden = showAll || pages.length < 2;
+   toggle.textContent = showAll ? 'Section view' : 'Show all';
+   toggle.setAttribute('aria-pressed', String(showAll));
+ }
+ function sync(moveFocus) {
+   const target = targetFromHash();
+   const index = pages.findIndex(page => page === target || page.contains(target));
+   if (index >= 0) current = index;
+   else if (!location.hash) current = 0;
+   render();
+   if (moveFocus && index >= 0) {
+     const destination = target === pages[current] ? pages[current].querySelector('h2') : target;
+     if (!destination.hasAttribute('tabindex')) destination.setAttribute('tabindex', '-1');
+     destination.focus({preventScroll:true});
+     destination.scrollIntoView({block:'start'});
+   }
+ }
+ function go(index) {
+   const hash = '#' + encodeURIComponent(pages[index].id);
+   if (location.hash === hash) sync(true);
+   else location.hash = hash;
+ }
+ previous.addEventListener('click', () => go(Math.max(0, current - 1)));
+ next.addEventListener('click', () => go(Math.min(pages.length - 1, current + 1)));
+ select.addEventListener('change', () => go(Number(select.value)));
+ toggle.addEventListener('click', () => { showAll = !showAll; render(); });
+ window.addEventListener('hashchange', () => sync(true));
+ const multiple = pages.length > 1;
+ ['sidebar','mobile-nav','controls'].forEach(id => { document.getElementById(id).hidden = !multiple; });
+ sync(Boolean(location.hash));
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>ymux · When agents receive messages</title>
+<style>
+:root { color-scheme: dark; --bg:#11151c; --surface:#1a212c; --text:#e7edf5; --muted:#a9b7c9; --accent:#94c4ff; --line:#344257; --radius:12px; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:17px/1.7 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere; }
+a { color:var(--accent); text-underline-offset:3px; }
+a:hover { text-decoration-thickness:2px; }
+:focus-visible { outline:3px solid var(--accent); outline-offset:4px; }
+.skip { position:fixed; top:-100px; left:16px; z-index:5; padding:12px; background:var(--surface); }
+.skip:focus { top:12px; }
+.shell { display:grid; grid-template-columns:250px minmax(0,1fr); gap:48px; max-width:1240px; margin:auto; padding:40px 32px; }
+.shell:has(> aside[hidden]) { display:block; }
+aside { position:sticky; top:32px; align-self:start; max-height:calc(100dvh - 64px); overflow:auto; }
+.eyebrow { color:var(--accent); font-size:.76rem; font-weight:700; letter-spacing:.12em; text-transform:uppercase; }
+.toc-label { margin:18px 0 12px; font-size:.9rem; color:var(--muted); }
+#toc { display:grid; gap:6px; }
+#toc a { display:block; padding:10px 12px; border:1px solid transparent; border-radius:8px; color:var(--muted); text-decoration:none; line-height:1.45; }
+#toc a[aria-current="page"] { background:var(--surface); border-color:var(--line); color:var(--text); }
+main { min-width:0; width:100%; max-width:78ch; }
+header { margin-bottom:30px; padding-bottom:26px; border-bottom:1px solid var(--line); }
+h1 { font-size:clamp(2rem,4.4vw,3.2rem); line-height:1.15; letter-spacing:-.035em; margin:12px 0 18px; }
+h2 { font-size:1.65rem; line-height:1.3; letter-spacing:-.02em; margin:0 0 20px; }
+h3 { font-size:1.12rem; margin-top:28px; }
+p { margin:0 0 18px; }
+.summary { color:var(--muted); font-size:1.1rem; }
+.meta { color:var(--muted); font-size:.85rem; }
+section[data-page] { margin-bottom:40px; scroll-margin-top:24px; }
+[hidden] { display:none !important; }
+.controls { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-bottom:26px; }
+button,select { font:inherit; font-size:.9rem; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:8px; min-height:44px; padding:8px 14px; }
+button { cursor:pointer; }
+button:hover:not(:disabled) { border-color:var(--accent); }
+button:disabled { opacity:.4; cursor:default; }
+#status { color:var(--muted); font-size:.9rem; flex:1; }
+.mobile-nav { display:none; }
+.pager { display:flex; justify-content:space-between; gap:12px; border-top:1px solid var(--line); padding-top:22px; }
+.callout { border-left:3px solid var(--accent); background:var(--surface); border-radius:0 var(--radius) var(--radius) 0; padding:18px 22px; margin:24px 0; }
+.callout p:last-child { margin-bottom:0; }
+code { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:.88em; background:var(--surface); border-radius:4px; padding:2px 5px; }
+pre { max-width:100%; overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:18px; line-height:1.6; }
+pre code { padding:0; background:none; }
+.table-wrap { overflow-x:auto; margin:24px 0; }
+table { border-collapse:collapse; width:100%; font-size:.95rem; }
+th,td { text-align:left; vertical-align:top; padding:12px 16px; border-bottom:1px solid var(--line); }
+th { background:var(--surface); }
+img,svg,video { max-width:100%; height:auto; }
+blockquote { margin-left:0; border-left:3px solid var(--line); padding-left:20px; color:var(--muted); }
+footer { color:var(--muted); font-size:.8rem; margin-top:34px; }
+@media(max-width:760px) {
+ .shell { display:block; padding:24px 20px; }
+ aside { display:none; }
+ body { font-size:16px; }
+ .mobile-nav:not([hidden]) { display:grid; gap:6px; margin-bottom:20px; }
+ .mobile-nav label { font-size:.85rem; color:var(--muted); }
+ select { width:100%; min-width:0; max-width:100%; }
+ h1 { font-size:2rem; }
+}
+@media print {
+ :root { color-scheme:light; }
+ body { background:white; color:black; font-size:11pt; }
+ .shell { display:block; padding:0; }
+ main { max-width:none; }
+ aside,.controls,.mobile-nav,.pager,.skip { display:none !important; }
+ section[data-page][hidden] { display:block !important; }
+ section[data-page] { break-before:page; }
+ section[data-page]:first-child { break-before:auto; }
+ h1,h2,h3 { break-after:avoid; }
+ a,.meta,.summary,footer { color:#333; }
+ pre,.table-wrap { overflow:visible; white-space:pre-wrap; }
+ pre code { white-space:pre-wrap; overflow-wrap:anywhere; }
+ .callout,th,code,pre { background:#f3f4f6; color:black; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<div class="shell">
+<aside hidden id="sidebar"><div class="eyebrow">Reading notes</div><p class="toc-label">Contents</p><nav id="toc" aria-label="Sections"></nav></aside>
+<main id="content" tabindex="-1">
+<header>
+<div class="eyebrow">48 ymux · Note 005</div>
+<h1>When ymux messages an agent</h1>
+<p class="summary">Automatic goal reviews, durable inbox mail and what actually starts a model turn.</p>
+<div class="meta">Updated <time datetime="2026-10-17">October 17, 2026</time> · Current behavior · About 3 minutes</div>
+</header>
+<div class="mobile-nav" id="mobile-nav" hidden><label for="section-select">Contents</label><select id="section-select"></select></div>
+<div class="controls" id="controls" hidden><span id="status" role="status" aria-live="polite"></span><button id="view-toggle" type="button" aria-pressed="false">Show all</button></div>
+<div id="pages">
+<section data-page id="messages" aria-labelledby="messages-title">
+<h2 id="messages-title" tabindex="-1">Two things can look like a new message</h2>
+<p><strong>A new model turn:</strong> ymux can send an automatic <em>“ymux goal reconciliation for IDs: …”</em> prompt to a goal’s owner. It asks the owner to inspect those goals, read relevant evidence and feedback, and record the next step. An unchanged active/waiting state is updated silently. The discussion receives actual user answers, material progress, new decisions or blockers, and completed outcomes. A manager can also explicitly assign work to a worker through its creation/instruction tools.</p>
+<p><strong>Inbox mail:</strong> worker results, input requests and peer messages are saved for a recipient. Ordinary mail never interrupts a model turn; an idle recipient's unread messages start one turn (below). User goal replies also queue immediate owner delivery. An agent sees it when it reads its inbox or its pending inbox wait returns.</p>
+<div class="callout"><p>A worker finishing can produce <em>both</em> an inbox report and a queued goal review. For a goal marked <strong>Your action</strong>, only the evidence is retained; it does not wake the owner. A plain peer message produces inbox mail only. This is why some events wake an idle owner and others do not.</p></div>
+<p>These prompts and reports do not grant new permissions. Agents must stay within the work you authorized and respect newer instructions.</p>
+</section>
+<section data-page id="reviews" aria-labelledby="reviews-title">
+<h2 id="reviews-title" tabindex="-1">When a goal review is queued</h2>
+<p><strong>Your action is a hold:</strong> worker results, subgoal events, scheduled checks and already-queued automatic reviews do not start owner turns. Their evidence stays available. Your discussion/action reply, action completion or <strong>Review goal</strong> explicitly returns responsibility to the agent.</p>
+<p>For other <strong>active goals</strong>, the current triggers are:</p>
+<ul>
+<li>An associated session finishes a turn—including failure or interruption—or needs human input.</li>
+<li>An <strong>External wait</strong> reaches a recorded next-check time, with no associated work running and no request already made for that check. Supplementary checks on agent-owned or human-waiting goals do not wake them.</li>
+<li>The goal has no active work, human action, external check or completion evidence, and no review is already queued or unresolved. This requests one repair per uncovered episode. Running that repair does not reset the limit; a recorded next step or actual report work must resolve the gap first.</li>
+<li>You create an agent-owned goal, choose <strong>Review goal</strong>, resume it, or its timed snooze expires. Resuming a human-waiting goal preserves that hold until you reply or request a review.</li>
+<li>You reply to or complete a human action; moving an associated session to another goal/manager also queues a review of the old goal.</li>
+</ul>
+<p><strong>Delivery goes to the goal owner:</strong> ymux creates or reuses that agent directly; the on-demand goal manager is free for cross-goal questions and routing. ymux must be open and connected. A new review waits for the owner to be idle with no pending input, in-flight dispatch or uncertain delivery. User discussion feedback can instead steer its running turn immediately. Pending review events coalesce.</p>
+<p>Snoozed and done goals do not start reviews. A due check fires once until the owner records its next schedule. The local maintenance loop runs roughly every two seconds; this is a readiness check, not a model call every two seconds. A separate 30-second status refresh for non-idle sessions recovers missed lifecycle events without prompting a model. Real completion/input events can queue a review; an unchanged running session cannot. There is no exact wake-time guarantee.</p>
+</section>
+<section data-page id="inbox" aria-labelledby="inbox-title">
+<h2 id="inbox-title" tabindex="-1">How inbox delivery works</h2>
+<p>Final results/failures and human-input requests go to the reporting manager. An agent can send an explicit message to another active session. Latest pending lifecycle reports from the same source may replace older ones; explicit peer messages are kept separately.</p>
+<p><strong>Waiting agent:</strong> agents wait by ending their turn. Older Codex conversations may still hold an inbox wait, which matching mail releases. <strong>Busy agent:</strong> session messages reach the next step without stopping the current tool call; if the turn ends first, idle delivery handles them. <strong>Idle agent:</strong> unread messages start one turn after a short grace period, carrying their text and IDs. Each message is pushed once; a lost response is marked unknown, never replayed. Snoozed/done goals do not trigger work. <strong>Front goal manager:</strong> messages never start a turn. Its sidebar row shows a pending inbox count; when the user next talks to it, application context names waiting senders/goals and asks it to read, handle and acknowledge them, mentioning relevant requests in its reply (<a href="https://github.com/yixunx/ymux/issues/349">#349</a>). A sender needing timely human attention should add a human action to its own goal. Messages from closed goals, replaced leads and archived/deleted senders retire from that queue with their text and retirement reason retained. Snoozing alone does not retire them. <strong>Urgent interruption:</strong> a manager can use <code>delivery: "now"</code> for its own report when the current step must stop. The old <code>queue</code> option now means normal delivery (<a href="https://github.com/yixunx/ymux/issues/244">#244</a>).</p>
+<p>Reads return up to 50 messages and do not consume them. The recipient acknowledges specific IDs on a later call. Saved mail survives reconnect.</p>
+<p>Your action replies/completions are labeled <strong>origin=user</strong> with the quoted goal/action; other reports are agent evidence. User feedback bypasses sender filters and is held while its goal is snoozed. Opening a session’s <strong>Inbox</strong> tab is read-only: it does not acknowledge mail. <strong>Update unconfirmed</strong> means ymux could not confirm the lead agent received its last update (the send was lost or its turn ended early). Inspect the lead agent's conversation, then use <strong>Resend update</strong> only if it never responded. If it did, <strong>Mark as received</strong> clears the warning without sending anything; updates queued since then are still delivered. A turn that runs to completion counts as received even if the agent records no goal update.</p>
+<p>Connection/status checks and role-instruction refreshes do not themselves send conversational prompts. Everything described here needs ymux running for delivery; this is not an operating-system notification service.</p>
+<p class="meta">Updated for <a href="https://github.com/yixunx/ymux/issues/66">issue #66</a>: <a href="https://github.com/yixunx/ymux/blob/main/Sources/YmuxCore/GoalOwnership.swift">owner provisioning and feedback</a>, <a href="https://github.com/yixunx/ymux/blob/main/Sources/YmuxCore/Goals.swift">goal scheduling</a> and <a href="https://github.com/yixunx/ymux/blob/main/Sources/YmuxCore/Inbox.swift">inbox delivery</a>. Earlier behavior was documented for <a href="https://github.com/yixunx/ymux/issues/34">issue #34</a>.</p>
+</section>
+
+</div>
+<nav class="pager" id="pager" aria-label="Section paging" hidden><button id="previous" type="button">← Previous</button><button id="next" type="button">Next →</button></nav>
+<footer>Standalone HTML · Dark reading theme · Responsive section navigation</footer>
+</main>
+</div>
+<script>
+(() => {
+ 'use strict';
+ const pages = [...document.querySelectorAll('#pages > section[data-page]')];
+ if (!pages.length) return;
+ const toc = document.getElementById('toc');
+ const select = document.getElementById('section-select');
+ const status = document.getElementById('status');
+ const toggle = document.getElementById('view-toggle');
+ const previous = document.getElementById('previous');
+ const next = document.getElementById('next');
+ let current = 0, showAll = false;
+ const links = pages.map((page, i) => {
+   const title = page.querySelector('h2').textContent;
+   const link = document.createElement('a');
+   link.href = '#' + encodeURIComponent(page.id);
+   link.textContent = `${String(i + 1).padStart(2, '0')}  ${title}`;
+   toc.append(link);
+   select.add(new Option(`${i + 1}. ${title}`, String(i)));
+   return link;
+ });
+ function targetFromHash() {
+   try { return document.getElementById(decodeURIComponent(location.hash.slice(1))); }
+   catch { return null; }
+ }
+ function render() {
+   pages.forEach((page, i) => { page.hidden = !showAll && i !== current; });
+   links.forEach((link, i) => {
+     if (i === current) link.setAttribute('aria-current', 'page');
+     else link.removeAttribute('aria-current');
+   });
+   select.value = String(current);
+   status.textContent = showAll ? `All ${pages.length} sections` : `Section ${current + 1} of ${pages.length}`;
+   previous.disabled = current === 0;
+   next.disabled = current === pages.length - 1;
+   document.getElementById('pager').hidden = showAll || pages.length < 2;
+   toggle.textContent = showAll ? 'Section view' : 'Show all';
+   toggle.setAttribute('aria-pressed', String(showAll));
+ }
+ function sync(moveFocus) {
+   const target = targetFromHash();
+   const index = pages.findIndex(page => page === target || page.contains(target));
+   if (index >= 0) current = index;
+   else if (!location.hash) current = 0;
+   render();
+   if (moveFocus && index >= 0) {
+     const destination = target === pages[current] ? pages[current].querySelector('h2') : target;
+     if (!destination.hasAttribute('tabindex')) destination.setAttribute('tabindex', '-1');
+     destination.focus({preventScroll:true});
+     destination.scrollIntoView({block:'start'});
+   }
+ }
+ function go(index) {
+   const hash = '#' + encodeURIComponent(pages[index].id);
+   if (location.hash === hash) sync(true);
+   else location.hash = hash;
+ }
+ previous.addEventListener('click', () => go(Math.max(0, current - 1)));
+ next.addEventListener('click', () => go(Math.min(pages.length - 1, current + 1)));
+ select.addEventListener('change', () => go(Number(select.value)));
+ toggle.addEventListener('click', () => { showAll = !showAll; render(); });
+ window.addEventListener('hashchange', () => sync(true));
+ const multiple = pages.length > 1;
+ ['sidebar','mobile-nav','controls'].forEach(id => { document.getElementById(id).hidden = !multiple; });
+ sync(Boolean(location.hash));
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,623 @@
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
+import Foundation
+
+/// Claude never connected, so nothing queued for it was delivered.
+struct ClaudeNotConnected: LocalizedError, NothingDelivered {
+    let message: String
+    /// The CLI process ended, rather than not connecting in time.
+    var exited = false
+    var errorDescription: String? { message }
+}
+/// A dialog Claude Code shows before it loads ymux's plugin, as its terminal shows it (#405): the
+/// workspace trust question or the login method choice of Claude Code 2.1.332. Its screen moves the
+/// cursor instead of writing spaces, so text is compared without whitespace, near the screen's end.
+enum ClaudeStartDialog: Equatable {
+    case trust, login
+    static func seen(on screen: String?) -> ClaudeStartDialog? {
+        guard let screen else { return nil }
+        let text = String(screen.suffix(4000)).lowercased().filter { !$0.isWhitespace }
+        if ["yes,itrustthisfolder", "doyoutrustthefilesinthisfolder"].contains(where: text.contains) { return .trust }
+        if ["selectloginmethod", "pastecodehere"].contains(where: text.contains) { return .login }
+        return nil
+    }
+    func message(_ s: Session) -> String {
+        switch self {
+        case .trust: return "\(s.provider.title) is asking in \(s.title)'s terminal whether to trust this folder. Answer it there to continue."
+        case .login: return "\(s.provider.title) is asking in \(s.title)'s terminal to log in. Log in there to continue."
+        }
+    }
+}
+/// The plugin answered that it didn't carry out a command, for example because
+/// Claude was busy, or ymux couldn't stop the turn it was going to replace.
+struct ClaudeRefused: LocalizedError, NothingDelivered {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+extension Coordinator {
+    func detachCodexTerminals() {
+        for session in state.sessions where session.provider == .codex { terminals?.stop(session.id) }
+    }
+    func prepareTerminalCLI(_ session: Session) async throws {
+        guard !session.isHistoryOnly else { throw YmuxError.message("Migrated sessions are history-only") }
+        if claudeTransport == nil {
+            let transport = try ClaudeTransport()
+            transport.onRequest = { [weak self] id, operation, body in
+                guard let self else { throw YmuxError.message("ymux closed") }
+                return try await self.terminalCLIRequest(id, operation: operation, body: body)
+            }
+            try await transport.start()
+            if claudeTransport == nil { claudeTransport = transport } else { transport.stop() }
+        }
+        if claudePlugins[session.id] == nil {
+            if session.provider == .pi {
+                if let problem = providerProblem(.pi) { throw YmuxError.message(problem) }
+                let executable = piExecutable, environment = await loadTerminalEnvironment()
+                _ = try await Task.detached { try PiCatalog.version(executable: executable, environment: environment) }.value
+                // Version discovery yields. Restore and a selected terminal can prepare
+                // together; never replace the nonce of the extension the first one launched.
+                if claudePlugins[session.id] == nil {
+                    claudePlugins[session.id] = try claudeTransport!.installPiExtension(session: session, directory: directory)
+                }
+            } else { claudePlugins[session.id] = try claudeTransport!.installPlugin(session: session, directory: directory) }
+        }
+    }
+    /// The `zsh -f` command line that starts this session's Claude (`claudeArguments`
+    /// as a `LaunchPlan` script); the environment goes to the terminal separately.
+    func claudeTerminalCommand(_ session: Session) throws -> String {
+        let plan = LaunchPlan(arguments: try claudeArguments(session), workingDirectory: session.workspace, environment: [:],
+                              unsetting: Self.inheritedClaudeSessionVariables, setting: [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")])
+        return try shellCommand(for: plan, sessionID: session.id)
+    }
+    /// The Claude Code command line for this session: its plugin, its conversation
+    /// (resumed once it has any) and model. Before a first prompt it may replace the
+    /// conversation ID, which Claude refuses to reuse once its process has started.
+    func claudeArguments(_ session: Session, history: ClaudeModeHistory.Reading? = nil) throws -> [String] {
+        guard let plugin = claudePlugins[session.id], let choice = session.modelChoice, !session.archived else { throw YmuxError.message("Prepare this Claude session before attaching") }
+        guard FileManager.default.isExecutableFile(atPath: claudeExecutable) else { throw YmuxError.message("Select the installed Claude Code CLI in Settings") }
+        let snapshot = directory.appendingPathComponent("claude/\(session.id)/transcript.json")
+        let saved = (try? Data(contentsOf: snapshot)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? Object } ?? [:]
+        var session = session
+        var persisted = session.reportedTurnID != nil || (string(saved["threadId"]) == session.threadID && !(saved["messages"] as? [Object] ?? []).isEmpty)
+        // Claude records a conversation as soon as its terminal starts, before
+        // any prompt, and then refuses `--session-id` for it ("already in use").
+        if !persisted, let native = claudeNativeTranscript(session.threadID) {
+            if Self.claudeTranscriptHasConversation(native) { persisted = true } else if let i = state.sessions.firstIndex(where: { $0.id == session.id }) {
+                // Nothing was said in it, so a new conversation loses nothing.
+                session.threadID = UUID().uuidString.lowercased()
+                state.sessions[i].threadID = session.threadID; state.sessions[i].threadStartedAt = Date()
+                try persist("claude.thread_replaced")
+            }
+        }
+        var args = [claudeExecutable, "--plugin-dir", plugin.path, persisted ? "--resume" : "--session-id", session.threadID, "--model", choice.model]
+        if !choice.effort.isEmpty { args += ["--effort", choice.effort] }
+        // A resumed conversation keeps the permission mode it had; a new one starts in the settings' (#390).
+        if persisted, let mode = claudePermissionModeToRestore(session, history: history) { args += ["--permission-mode", mode] }
+        // A read-only Claude session has only inspection tools. In particular,
+        // no shell or execution tool can bypass that restriction.
+        if session.readOnly { args += ["--tools", "Read,Glob,Grep", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}"] }
+        // The goal manager's and quick chat's attachments are in ymux's data folder, outside their
+        // project (#325): without this Claude Code asks before reading each one. Only that folder.
+        // --add-dir asks for trust on every launch in 2.1.326; settings avoids that prompt (#338).
+        if let kind = discussionKind(session.id), let folder = discussionAttachmentDirectory(kind) {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            args += ["--settings", try Self.claudeSettings(additionalDirectories: [folder.path])]
+        }
+        // A ymux started from inside Claude Code (for example `open` run by an agent)
+        // passes that session's identity on; a lead that inherits it doesn't save its
+        // transcript and can't be resumed, so the plan unsets those variables.
+        // Configuration variables stay.
+        return args
+    }
+    /// Build the single settings value used by both Mac and headless Claude launches.
+    /// Keep future launch settings here too: repeated --settings values can override one another.
+    /// JSON serialization preserves paths containing quotes, backslashes or newlines (#338).
+    static func claudeSettings(_ settings: Object = [:], additionalDirectories: [String]) throws -> String {
+        var settings = settings
+        var permissions = object(settings["permissions"])
+        var directories = permissions["additionalDirectories"] as? [String] ?? []
+        for directory in additionalDirectories where !directories.contains(directory) { directories.append(directory) }
+        permissions["additionalDirectories"] = directories
+        settings["permissions"] = permissions
+        return String(decoding: try JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys]), as: UTF8.self)
+    }
+    /// Variables Claude Code sets for its own session and child processes.
+    nonisolated static let inheritedClaudeSessionVariables = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_PID", "CLAUDE_EFFORT"]
+    func claudeNativeTranscript(_ threadID: String) -> URL? {
+        guard !threadID.isEmpty, let folders = try? FileManager.default.contentsOfDirectory(at: claudeProjectsDirectory, includingPropertiesForKeys: nil) else { return nil }
+        return folders.lazy.map { $0.appendingPathComponent(threadID + ".jsonl") }.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+    /// Whether a Claude Code transcript holds any message, not just startup metadata.
+    static func claudeTranscriptHasConversation(_ url: URL) -> Bool {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return true }
+        return text.split(separator: "\n").contains { line in
+            let type = (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? Object).map { string($0["type"]) }
+            return type == "user" || type == "assistant"
+        }
+    }
+    func ensureTerminalCLI(_ id: String, timeout: TimeInterval? = nil) async throws {
+        let timeout = timeout ?? terminalConnectTimeout
+        guard let s = state.sessions.first(where: { $0.id == id }), s.provider.terminalHosted, !s.archived else { throw YmuxError.message("Choose an active terminal-hosted session") }
+        if claudeReady.contains(id), Date().timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10 { claudeStartProblems[id] = nil; return }
+        do { try await prepareTerminalCLI(s) }
+        catch { claudeStartProblems[id] = error.localizedDescription; throw ClaudeNotConnected(message: error.localizedDescription) }
+        guard let terminals else { throw YmuxError.message("\(s.provider.title) needs its interactive terminal to connect") }
+        claudeLaunchFailures[id] = nil
+        do { try await terminals.launch(s, plan: { [unowned self] in try await self.terminalCLILaunchPlan(id) }) } catch { claudeStartProblems[id] = error.localizedDescription; throw ClaudeNotConnected(message: error.localizedDescription) }
+        let start = Date(), deadline = start.addingTimeInterval(timeout)
+        while Date() < deadline {
+            if claudeReady.contains(id), Date().timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10 { claudeStartProblems[id] = nil; claudeNotConnected.remove(id); return }
+            if let failure = claudeLaunchFailures.removeValue(forKey: id) { claudeStartProblems[id] = nil; throw ClaudeNotConnected(message: failure, exited: true) }
+            // Normally it connects within a few seconds. Login or workspace trust is named only once its
+            // terminal shows that dialog (#405): a guess sent people to the wrong fix.
+            if Date().timeIntervalSince(start) > 8, let dialog = ClaudeStartDialog.seen(on: terminals.screenText(id)) {
+                let message = dialog.message(s)
+                if claudeStartProblems[id] != message { claudeStartProblems[id] = message }
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        if let dialog = ClaudeStartDialog.seen(on: terminals.screenText(id)) { claudeStartProblems[id] = dialog.message(s); throw ClaudeNotConnected(message: dialog.message(s)) }
+        // Its process runs on and nothing reaches it: only a restart helps (#405), which the watchdog
+        // does by itself (#406), so the goal asks nothing of the user.
+        claudeNotConnected.insert(id)
+        throw ClaudeNotConnected(message: Self.notConnectedMessage(s))
+    }
+    /// Why a start failed when its Claude Code started but didn't connect (#405).
+    static func notConnectedMessage(_ s: Session) -> String {
+        s.coordinatorGoalID != nil
+            ? "The lead agent's \(s.provider.title) started but didn't connect to ymux, so nothing ymux sends can reach it; the messages for it stay pending. Restart lead to start it again."
+            : "\(s.provider.title) started for \(s.title) but didn't connect to ymux, so nothing ymux sends can reach it; what's waiting for it stays pending. Type /exit in its terminal to end it, and ymux starts it again when there's work for it."
+    }
+    static func claudeLaunchFailure(status: UInt32?, output: String) -> String {
+        // The terminal runs Claude through login and zsh, which can report 0 when
+        // Claude failed, so only a nonzero status is informative.
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && !$0.hasPrefix("Last login:") }
+        let tail = lines.suffix(12).joined(separator: "\n")
+        return "Claude Code exited before connecting to ymux" + (status.flatMap { $0 == 0 ? nil : " (exit status \($0))" } ?? "") + (tail.isEmpty ? "." : ". Last terminal output:\n" + String(tail.suffix(2000)))
+    }
+    func refreshTerminalCLI(_ session: Session) async throws -> Object {
+        try await ensureTerminalCLI(session.id)
+        guard let current = state.sessions.first(where: { $0.id == session.id }) else { return [:] }
+        // The plugin reports every turn's end (and `ready` settles a turn the
+        // previous process never finished), so the saved status is Claude's own.
+        var turns: [Object] = []
+        if let turn = current.reportedTurnID, let status = current.reportedTurnStatus { turns.append(["id": turn, "status": status]) }
+        if let active = current.activeTurn { turns.append(["id": active, "status": "inProgress"]) }
+        return ["thread": ["id": current.threadID, "status": ["type": current.activeTurn == nil ? "idle" : "active"], "turns": turns]]
+    }
+    /// Binds the session to the conversation Claude switched to, keeping the old one in history.
+    func followClaudeThread(_ index: Int, to thread: String) {
+        let session = state.sessions[index]
+        state.sessions[index].previousThreadIDs = (session.previousThreadIDs ?? []) + [session.threadID]
+        state.sessions[index].threadID = thread; state.sessions[index].threadStartedAt = Date(); state.sessions[index].reportedTurnID = nil
+        state.sessions[index].handoffContext = nil
+    }
+    static func contextDigest(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
+    func claudeContext(_ session: Session) -> String {
+        currentInstructions(session) + (session.provider == .pi ? "\n\nPi has no native background-task reporting to ymux. Keep commands in the current turn; do not invent background tasks or expect a task completion to wake a later turn." : "") + (session.manager ? "\n\n" + modelGuidanceForAgents : "") + (session.handoffContext.map { "\n\n" + $0 } ?? "") + (managerInboxPrompt(session).map { "\n\n" + $0 } ?? "")
+    }
+    func piToolCatalog(_ session: Session, reported: String?) -> Object {
+        let tools = Self.dynamicTools(for: session, localTasks: offersLocalTasks)
+        let data = (try? JSONSerialization.data(withJSONObject: tools, options: [.sortedKeys])) ?? Data()
+        let revision = Self.contextDigest(String(decoding: data, as: UTF8.self))
+        return reported == revision ? [:] : ["toolRevision": revision, "tools": tools]
+    }
+    func claudeConfiguration(_ session: Session) -> Object {
+        ["model": session.modelChoice?.model ?? "", "effort": session.modelChoice?.effort ?? ""]
+    }
+    func terminalCLIRequest(_ id: String, operation: String, body: Object) async throws -> Object {
+        guard let index = state.sessions.firstIndex(where: { $0.id == id }), !state.sessions[index].archived, state.sessions[index].provider.terminalHosted else { throw YmuxError.message("This terminal CLI connection is no longer active") }
+        var session = state.sessions[index]
+        guard string(body["binding"]) == claudePlugins[id]?.lastPathComponent else { throw YmuxError.message("This \(session.provider.title) terminal belongs to an earlier connection") }
+        claudeHeartbeats[id] = Date()
+        if body["starting"] as? Bool == true { noteClaudeTurnStarting(id) }
+        switch operation {
+        case "ready":
+            if session.provider == .pi, string(body["threadId"]) != session.threadID,
+               ["new", "resume", "fork"].contains(string(body["reason"])), !string(body["threadId"]).isEmpty {
+                followClaudeThread(index, to: string(body["threadId"]))
+                state.sessions[index].piSessionFile = nil
+                forgetContext(index); state.sessions[index].claudeHeldContext = nil
+                if string(body["reason"]) == "new", hasDiscussion(id) { clearSessionDiscussion(id) }
+            }
+            guard string(body["threadId"]) == state.sessions[index].threadID else { throw YmuxError.message("\(session.provider.title) opened a different conversation; reconnect this session") }
+            if session.provider == .pi, !string(body["model"]).isEmpty, !string(body["effort"]).isEmpty {
+                try recordPiConfiguration(index, model: string(body["model"]), effort: string(body["effort"]))
+            }
+            if session.provider == .pi, let file = body["sessionFile"] as? String, file.hasPrefix("/") { state.sessions[index].piSessionFile = file }
+            session = state.sessions[index]
+            // Reloaded within its process, the plugin has forgotten what it followed there.
+            let reloaded = claudeReady.contains(id)
+            claudeReady.insert(id); claudeBackgroundTasks[id] = nil; claudeBackgroundTaskIDs[id] = nil; claudeQueued[id] = nil; claudeSkippedHooks[id] = nil; claudeWorkReports[id] = nil; claudePluginFeatures[id] = nil; clearClaudeTurnStarting(id)
+            claudePluginFeatures[id] = Set(body["features"] as? [String] ?? [])
+            hibernationRecheck(id)
+            let turnEnds = session.provider == .claude ? recoverClaudeTurnEnds(index) : []
+            if let interrupted = state.sessions[index].activeTurn { returnLostTurn(id, turnID: interrupted); observe("turn/completed", ["threadId": session.threadID, "turn": ["id": interrupted, "status": "interrupted", "items": []]]) }
+            state.sessions[index].activity = "Idle"; state.sessions[index].activeTurn = nil
+            // What the last process's end left isn't true of this one (#391).
+            if state.sessions[index].lastOutcome.hasSuffix(Self.disconnectedOutcomeSuffix) { state.sessions[index].lastOutcome = "" }
+            // A woken agent counts as connected at its plugin's first heartbeat, which comes only once this
+            // answer reached it (#405). Answered after the plugin gave up (a Mac asleep in between), it never does.
+            if state.sessions[index].isHibernated {
+                claudeAwaitingHeartbeat.insert(id)
+                logHibernation(id, "its plugin said it's ready; waiting for its first heartbeat")
+            } else { noteConnected(index) }
+            try persist("claude.connected")
+            for file in turnEnds { try? FileManager.default.removeItem(at: file) }
+            // Claude registers these tools again at every connect (R23-8).
+            state.sessions[index].reviewToolRevision = Self.reviewToolRevision
+            var response: Object = ["configuration": claudeConfiguration(session), "tools": Self.dynamicTools(for: session, localTasks: offersLocalTasks)]
+            if session.provider == .pi { response.merge(piToolCatalog(session, reported: nil)) { _, new in new } }
+            if session.provider == .claude, !reloaded, let work = claudeWorkForNewProcess(session) { response["work"] = work }
+            if session.provider == .claude, reloaded { response["reloaded"] = true }
+            // The conversation outlives this plugin process: tell it which context it already holds.
+            let context = claudeContext(session)
+            if session.claudeHeldContext == HeldContext(threadID: session.threadID, digest: Self.contextDigest(context)) { response["heldContext"] = context }
+            return response
+        case "context":
+            let held = (body["text"] as? String).map { HeldContext(threadID: string(body["threadId"]), digest: Self.contextDigest($0)) }
+            // Claude reports losing its context this way after compaction.
+            if held == nil { forgetDeliveredContext(threadID: string(body["threadId"])); if string(body["threadId"]) == session.threadID { forgetContext(index) } }
+            if state.sessions[index].claudeHeldContext != held { state.sessions[index].claudeHeldContext = held; saveUI() }
+            return [:]
+        case "checkpoint-start", "checkpoint-chunk", "checkpoint-finish":
+            return try receiveClaudeCheckpoint(session, operation: operation, body: body)
+        case "configuration": return ["configuration": claudeConfiguration(session)]
+        case "pi-configuration":
+            guard session.provider == .pi else { throw YmuxError.message("Unsupported operation") }
+            guard string(body["threadId"]) == session.threadID else { return [:] }
+            try recordPiConfiguration(index, model: string(body["model"]), effort: string(body["effort"]))
+            return [:]
+        case "poll":
+            // Its plugin had ymux's answer to `ready`: the woken agent is connected (#405).
+            if claudeAwaitingHeartbeat.remove(id) != nil { noteConnected(index); try persist("claude.awake") }
+            if session.provider == .pi, string(body["threadId"]) == session.threadID, !string(body["model"]).isEmpty {
+                // The heartbeat repairs a model event missed during a transport outage.
+                try recordPiConfiguration(index, model: string(body["model"]), effort: string(body["effort"]))
+            }
+            if session.provider == .pi, body["idle"] as? Bool == true, state.sessions[index].activeTurn == nil, state.sessions[index].activity == "Unknown", state.sessions[index].lastOutcome.hasPrefix("Pi model change outcome unknown"), !switchingModels.contains(id) {
+                state.sessions[index].activity = "Idle"; saveUI()
+            }
+            // A failed or timed-out dispatch can't hide the turn the plugin says is running (#378).
+            if session.provider == .claude, let turn = session.activeTurn, !turn.isEmpty, string(body["turnId"]) == turn, state.sessions[index].activity == "Unknown" {
+                state.sessions[index].activity = "Running"; saveUI()
+            }
+            if session.provider == .claude { noteSettledClaudeWork(index, body); recoverConfirmedIdle(index, body: body) }
+            if let output = body["output"] as? String, session.activeTurn != nil, !output.isEmpty { streamOutput(index, output) }
+            var response: Object = ["configuration": claudeConfiguration(session)]
+            if session.provider == .pi { response.merge(piToolCatalog(state.sessions[index], reported: body["toolRevision"] as? String)) { _, new in new } }
+            if let command = claudeCommands[id]?.first { response["command"] = command }
+            return response
+        case "ack":
+            let commandID = string(body["id"])
+            if claudeCommands[id]?.contains(where: { string($0["id"]) == commandID }) == true {
+                claudeAcknowledgements[commandID] = body
+                claudeCommands[id]?.removeAll { string($0["id"]) == commandID }
+            }
+            return [:]
+        case "prompt":
+            // Only the person's prompts are their messages and instructions (#381). Claude Code's own
+            // aren't refused either: it doesn't send a dropped notification again.
+            let person = PromptAuthor.isPerson(origin: body["origin"], isMeta: body["isMeta"] as? Bool == true)
+            if person {
+                guard !switchingModels.contains(id), !inFlight.contains(id) else { throw YmuxError.message("Wait for the pending dispatch or model change to finish") }
+                try validateGoalSessionProject(session)
+            }
+            let thread = string(body["threadId"])
+            if thread != session.threadID {
+                let settled = session.activeTurn == nil && !inFlight.contains(id) && !switchingModels.contains(id) && !thread.isEmpty
+                guard settled || !person else { throw YmuxError.message("Settle the current conversation before switching it in Claude") }
+                // Its turn's own events follow the conversation when this can't.
+                if settled { followClaudeThread(index, to: thread); if !person { try persist("claude.thread") } }
+            }
+            // A message that starts a turn leaves the queue without a record of its own (#378).
+            if body["pending"] as? Int == 0 { claudeQueued[id] = nil }
+            if person {
+                let text = string(body["text"])
+                if text != state.sessions[index].intent { state.sessions[index].intent = text; state.sessions[index].revision += 1 }
+                // A prompt typed in the goal manager's or quick chat's terminal (#280, #303); ymux's own prompts don't come here.
+                recordDiscussionUserMessage(id, text: text, typed: true)
+            }
+            // Any prompt that reaches the model means its wait is over; keeping one could only leave it hanging.
+            finishInboxWait(id, reason: person ? "New input received" : "Claude Code delivered a message to you")
+            if person { try persist("claude.prompt") }
+            let context = claudeContext(state.sessions[index])
+            return ["configuration": claudeConfiguration(session), "context": context]
+        case "event":
+            var session = session
+            let turn = string(body["turnId"]), thread = string(body["threadId"])
+            // After `/clear`, a prompt ymux submitted runs in Claude's new
+            // conversation; no typed prompt reports it, so its turn events do.
+            if !thread.isEmpty, thread != session.threadID, !(session.previousThreadIDs ?? []).contains(thread),
+               ["started", "completed"].contains(string(body["kind"])) {
+                followClaudeThread(index, to: thread); session = state.sessions[index]
+                try persist("claude.thread")
+            }
+            if ["started", "completed"].contains(string(body["kind"])) { hibernationRecheck(id) }
+            switch string(body["kind"]) {
+            case "started":
+                clearClaudeTurnStarting(id)
+                if session.claudePermissionMode != nil { state.sessions[index].claudePermissionMode = nil }
+                // A typed message that starts a turn leaves the queue without a record of its own (#381).
+                if body["pending"] as? Int == 0 { claudeQueued[id] = nil }
+                let row = string(body["row"])
+                if session.provider == .claude { state.sessions[index].claudeTurnPrompt = row.isEmpty ? nil : ClaudeTurnPrompt(turnID: turn, row: row) }
+                // The plugin names what started a turn that the person didn't (#381).
+                let starter = string(body["startedBy"]), selfStarted = !starter.isEmpty && !PromptAuthor.personOrigins.contains(starter)
+                observe("turn/started", ["threadId": session.threadID, "turn": ["id": turn, "selfStarted": selfStarted] as Object])
+                if selfStarted { noteDiscussionTurnTrigger(id, trigger: PromptAuthor.trigger(starter)) }
+            case "completed":
+                // Once this is saved, its file isn't needed (#384), nor is one a slow write left for the turn before.
+                recordTerminalTurnEnd(index, body)
+                if session.provider == .claude { discardClaudeTurnEnds(id, turns: [turn, string(body["previous"])]) }
+            case "ended":
+                if string(body["reason"]) == "clear", hasDiscussion(id) { clearSessionDiscussion(id); try persist("discussion.cleared") }
+                if !["clear", "resume", "new", "fork", "reload"].contains(string(body["reason"])) { claudeTerminalExited(id) }
+            default: break
+            }
+            return [:]
+        case "background":
+            guard session.provider == .claude else { throw YmuxError.message("Pi has no native background-task reports") }
+            guard string(body["threadId"]) == session.threadID else { return [:] }
+            let tasks = (body["tasks"] as? [Any] ?? []).map { String(describing: $0) }
+            let ids = (body["taskIds"] as? [Any] ?? []).map { String(describing: $0) }
+            if (claudeBackgroundTasks[id] ?? []) != tasks { claudeBackgroundTasks[id] = tasks.isEmpty ? nil : tasks }
+            claudeBackgroundTaskIDs[id] = tasks.isEmpty ? nil : tasks.indices.map { ids.indices.contains($0) ? ids[$0] : "" }
+            noteClaudeWork(index, body)
+            hibernationRecheck(id)
+            return [:]
+        case "process":
+            if let pid = body["pid"] as? Int { noteAgentProcess(session, pid: pid) }
+            return [:]
+        case "queued":
+            guard session.provider == .claude else { throw YmuxError.message("Pi uses native steering/follow-up delivery, not Claude background notifications") }
+            guard string(body["threadId"]) == session.threadID else { return [:] }
+            hibernationRecheck(id)
+            // A task's end notification can stay queued without starting a turn
+            // (a shell stopped in /tasks), so the task leaves the background
+            // work now rather than at the next Stop (#253).
+            if string(body["kind"]) == "task-notification", ["completed", "failed", "killed"].contains(string(body["taskStatus"])) {
+                finishClaudeBackgroundTask(id, taskID: string(body["taskId"]))
+            }
+            if body["removed"] as? Bool == true {
+                if body["pending"] as? Int == 0 { claudeQueued[id] = nil }
+                return [:]
+            }
+            let reason = string(body["kind"]) == "task-notification"
+                ? "A Claude Code background task finished; its notification arrives when this call returns"
+                : "Claude Code queued a message for you; it arrives when this call returns"
+            // A message queued between tool calls is still waiting when the
+            // next wait starts, so that wait returns at once (#184). Plugins
+            // without `pending` also report removals as new records.
+            if inboxWaits[id] != nil { finishInboxWait(id, reason: reason) }
+            else if body["pending"] != nil { claudeQueued[id] = reason }
+            return [:]
+        case "hook-skipped":
+            // A diagnostic only: background work no longer depends on Stop (#272).
+            guard string(body["threadId"]) == session.threadID else { return [:] }
+            let by = string(body["by"]), entry = string(body["event"]) + (by.isEmpty ? "" : " (\(by))")
+            if !(claudeSkippedHooks[id] ?? []).contains(entry) { claudeSkippedHooks[id, default: []].append(entry) }
+            return [:]
+        case "attention":
+            let key = "\(session.provider.rawValue):\(id):\(string(body["dialogId"]).isEmpty ? string(body["tool"]) : string(body["dialogId"]))"
+            if !attention.contains(where: { $0.id == key }) {
+                // Attention.title reads Question, Input needed (an MCP server's or Claude Code's own dialog) or Approval needed.
+                let method = session.provider.rawValue + "/" + (["Question": "requestUserInput", "Input needed": "requestInput"][string(body["title"])] ?? "requestApproval")
+                attention.append(Attention(id: key, wireID: key, method: method, params: ["tool": string(body["tool"])], sessionID: id, generation: 0))
+                enqueueUpdate(from: id, kind: "Needs human input", detail: "Answer in the \(session.provider.title) terminal: " + string(body["tool"]))
+                saveUI()
+            }
+            return [:]
+        case "next-step-mail":
+            guard string(body["threadId"]) == session.threadID, let text = claudeNextStepMail(session) else { return [:] }
+            return ["text": text]
+        case "attention-resolved":
+            let key = "\(session.provider.rawValue):\(id):\(string(body["dialogId"]).isEmpty ? string(body["tool"]) : string(body["dialogId"]))"
+            if attention.contains(where: { $0.id == key }) { attention.removeAll { $0.id == key }; saveUI() }
+            return [:]
+        case "tool":
+            let callID = string(body["id"])
+            guard !callID.isEmpty else { throw YmuxError.message("Claude tool call has no identity") }
+            let key = "\(session.provider.rawValue):\(session.threadID):\(callID)"
+            if !claudeToolTasks.contains(key), state.toolResults[key] == nil {
+                claudeToolTasks.insert(key)
+                let params: Object = ["threadId": session.threadID, "callId": key, "tool": string(body["name"]), "arguments": Self.toolArguments(object(body["arguments"]))]
+                Task { let result = await self.executeTool(id: key, params: params); self.state.toolResults[key] = jsonText(result); self.claudeToolTasks.remove(key) }
+            }
+            return [:]
+        case "tool-abort":
+            guard session.provider == .pi else { throw YmuxError.message("Unsupported operation") }
+            finishInboxWait(id, reason: "Pi aborted this tool call")
+            return [:]
+        case "result":
+            // Long poll: the plugin's hook budget excludes requests in flight (#125).
+            let key = "\(session.provider.rawValue):\(session.threadID):\(string(body["id"]))"
+            let deadline = Date().addingTimeInterval(claudeResultWait)
+            while true {
+                if let result = state.toolResults[key], result != "pending", let data = result.data(using: .utf8), let value = try? JSONSerialization.jsonObject(with: data) { return ["result": value] }
+                // A call ymux is no longer running (for example, across a restart) never finishes.
+                guard claudeToolTasks.contains(key) else { return ["result": Self.toolFailure("ymux has no record of this tool call finishing, so its outcome is unknown. Inspect the affected sessions before retrying.")] }
+                guard Date() < deadline else { return [:] }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+        default: throw YmuxError.message("Unknown \(session.provider.title) operation")
+        }
+    }
+    /// Its plugin connected: one that didn't in time and connects late has no problem any more (#405). The caller saves.
+    func noteConnected(_ index: Int) {
+        let s = state.sessions[index]
+        if claudeNotConnected.remove(s.id) != nil, claudeStartProblems[s.id] == Self.notConnectedMessage(s) { claudeStartProblems[s.id] = nil }
+        noteAwake(index)
+    }
+    /// Records a turn's end, as the plugin reported it. One that was recorded before, belongs
+    /// to another conversation or isn't the running turn's changes nothing.
+    @discardableResult func recordTerminalTurnEnd(_ index: Int, _ body: Object) -> Bool {
+        let session = state.sessions[index], id = session.id, turn = string(body["turnId"])
+        guard body["threadId"] == nil || string(body["threadId"]) == session.threadID else { return false }
+        guard !turn.isEmpty, session.reportedTurnID != turn,
+              session.activeTurn == nil || session.activeTurn == turn else { return false }
+        attention.removeAll { $0.sessionID == id }
+        state.sessions[index].lastModelUsed = string(body["model"])
+        let reason = string(body["reason"])
+        let reachedOutputLimit = session.provider == .pi && reason == "length"
+        let failed = reachedOutputLimit || ["error", "refusal"].contains(reason)
+        let status = body["aborted"] as? Bool == true ? "interrupted" : failed ? "failed" : "completed"
+        let answer = string(body["answer"])
+        let limitMessage = "Pi stopped because the model reached its output token limit (maxTokens) before it finished."
+        let output: String
+        if status == "failed", reachedOutputLimit, answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            output = limitMessage + " Reply in this discussion to continue, or raise the model's maxTokens in pi."
+        } else {
+            output = failed && answer.isEmpty ? "\(session.provider.title) ended with \(reason); inspect its terminal before retrying." : answer
+        }
+        var completed: Object = ["id": turn, "status": status, "items": [["type": "agentMessage", "text": output]]]
+        if session.provider == .pi && status == "failed" {
+            completed["error"] = ["message": reachedOutputLimit ? limitMessage : output]
+        }
+        observe("turn/completed", ["threadId": session.threadID, "turn": completed])
+        // A message still queued starts the next turn.
+        if body["starting"] as? Bool == true { noteClaudeTurnStarting(id) }
+        if session.provider == .pi { setContext(index, tokens: body["tokens"] as? Int) } else { measureClaudeContext(id) }
+        return true
+    }
+    /// The plugin said Claude Code is about to start a turn by itself, for a queued
+    /// message or one it has just taken out of the queue (#378). Its heartbeat repeats
+    /// this until the turn starts.
+    func noteClaudeTurnStarting(_ id: String) {
+        guard state.sessions.first(where: { $0.id == id })?.activeTurn == nil else { return }
+        claudeTurnStartingAt[id] = Date()
+        if !claudeStartingTurns.contains(id) { claudeStartingTurns.insert(id) }
+    }
+    func clearClaudeTurnStarting(_ id: String) {
+        claudeTurnStartingAt[id] = nil
+        if claudeStartingTurns.contains(id) { claudeStartingTurns.remove(id) }
+    }
+    /// Stops expecting a turn that the plugin no longer reports and that never started.
+    func expireClaudeStartingTurns(now: Date) {
+        for (id, reported) in claudeTurnStartingAt where now.timeIntervalSince(reported) > Self.claudeTurnStartingGrace { clearClaudeTurnStarting(id) }
+    }
+    static let claudeTurnStartingGrace: TimeInterval = 5
+    /// Removes one ended task from a session's background work (#253). A task
+    /// the list doesn't name by ID (an older plugin's report) waits for `Stop`.
+    func finishClaudeBackgroundTask(_ id: String, taskID: String) {
+        guard !taskID.isEmpty, var tasks = claudeBackgroundTasks[id], var ids = claudeBackgroundTaskIDs[id],
+              ids.count == tasks.count, let index = ids.firstIndex(of: taskID) else { return }
+        tasks.remove(at: index); ids.remove(at: index)
+        claudeBackgroundTasks[id] = tasks.isEmpty ? nil : tasks
+        claudeBackgroundTaskIDs[id] = tasks.isEmpty ? nil : ids
+    }
+    /// `exited` is set when the terminal's process ended by itself, with its
+    /// status and last screen text; a terminal ymux closed passes nothing.
+    public func claudeTerminalExited(_ id: String, exited: (status: UInt32?, output: String)? = nil) {
+        let connected = claudeReady.contains(id)
+        // A relaunched terminal must not receive commands the lost process may
+        // already have applied. Waiters retain an unknown outcome, never replay.
+        claudeCommands[id] = nil
+        claudeReady.remove(id); claudeHeartbeats[id] = nil; claudePlugins[id] = nil; claudeCheckpoints[id] = nil; claudeBackgroundTasks[id] = nil; claudeBackgroundTaskIDs[id] = nil; claudeQueued[id] = nil; claudeSkippedHooks[id] = nil; claudeWorkReports[id] = nil; claudePluginFeatures[id] = nil; clearClaudeTurnStarting(id)
+        claudeAwaitingHeartbeat.remove(id)
+        // A process that never connected is gone: what its problem said no longer holds (#405).
+        if claudeNotConnected.remove(id) != nil {
+            if let s = state.sessions.first(where: { $0.id == id }), claudeStartProblems[id] == Self.notConnectedMessage(s) { claudeStartProblems[id] = nil }
+            hibernation.failures[id] = nil
+        }
+        if parkingTerminals.contains(id) { return }
+        // A hibernated agent has no process to lose: one that ended was being started again (#390).
+        if let s = state.sessions.first(where: { $0.id == id }), s.isHibernated {
+            if let exited, !connected { claudeLaunchFailures[id] = Self.claudeLaunchFailure(status: exited.status, output: exited.output) }
+            finishInboxWait(id, reason: "Claude terminal disconnected"); return
+        }
+        // ymux closed a settled finished-goal agent (for example at quit): nothing
+        // was running, so it stays as it was instead of needing reconciliation (#210).
+        if exited == nil, let s = state.sessions.first(where: { $0.id == id }), waitsForFinishedGoal(s) {
+            finishInboxWait(id, reason: "Claude terminal disconnected"); return
+        }
+        let provider = state.sessions.first(where: { $0.id == id })?.provider ?? .claude
+        var outcome = "\(provider == .claude ? "Claude" : provider.title) terminal disconnected; refresh to resume and reconcile before dispatch"
+        if let exited, !connected {
+            outcome = Self.claudeLaunchFailure(status: exited.status, output: exited.output)
+            if state.sessions.first(where: { $0.id == id })?.provider == .pi { outcome = outcome.replacingOccurrences(of: "Claude Code", with: "Pi") }
+            claudeLaunchFailures[id] = outcome
+        }
+        if let i = state.sessions.firstIndex(where: { $0.id == id && $0.provider.terminalHosted }), !switchingModels.contains(id) {
+            state.sessions[i].activity = "Unknown"
+            state.sessions[i].lastOutcome = outcome
+            saveUI()
+        }
+        finishInboxWait(id, reason: "Claude terminal disconnected")
+    }
+    func claudeCommand(_ id: String, operation: String, fields: Object = [:], timeout: TimeInterval = 60) async throws -> Object {
+        // Once more if ymux stopped it just as it was found connected; nothing else waits in between.
+        repeat { try await ensureTerminalCLI(id) } while !claudeReady.contains(id)
+        let key = UUID().uuidString
+        var command = fields; command["id"] = key; command["operation"] = operation
+        if command["threadId"] == nil { command["threadId"] = state.sessions.first { $0.id == id }?.threadID ?? "" }
+        claudeCommands[id, default: []].append(command)
+        let deadline = Date().addingTimeInterval(timeout)
+        defer { claudeAcknowledgements[key] = nil; claudeCommands[id]?.removeAll { string($0["id"]) == key } }
+        while Date() < deadline {
+            if let response = claudeAcknowledgements.removeValue(forKey: key) {
+                if response["unknown"] as? Bool == true { throw YmuxError.message("The agent already claimed this command; its outcome is unknown. Inspect the conversation before retrying.") }
+                if let error = response["error"] as? String { throw ClaudeRefused(message: error) }
+                return object(response["result"])
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        claudeCommands[id]?.removeAll { string($0["id"]) == key }
+        throw YmuxError.message("\(state.sessions.first { $0.id == id }?.provider.title ?? "Agent") did not acknowledge \(operation) in time; ymux takes it as not delivered.")
+    }
+    func providerTurn(_ session: Session, text: String, human: Bool) async throws -> Object {
+        if session.provider.terminalHosted {
+            var fields: Object = ["text": text, "human": human, "context": claudeContext(session)]
+            // The plugin refuses it over text in the prompt box (#393): only the goal manager's mail asks.
+            if emptyPromptBoxPrompts.contains(session.id) { fields["emptyPromptBox"] = true }
+            return try await claudeCommand(session.id, operation: "prompt", fields: fields, timeout: terminalPromptAckTimeout)
+        }
+        var session = session
+        if deferredThreads.contains(session.id) {
+            // Launch didn't resume this finished goal's thread (#210).
+            try await refresh(session.id)
+            session = state.sessions.first(where: { $0.id == session.id }) ?? session
+        }
+        var (params, sendsPolicy) = turnParameters(["threadId": session.threadID, "input": [["type": "text", "text": text]]], session: session)
+        var context = object(params["additionalContext"])
+        addModelGuidance(session, to: &context)
+        if let handoff = session.handoffContext { context["ymux.handoff"] = ["kind": "application", "value": handoff] }
+        params["additionalContext"] = context
+        let result = try await client.call("turn/start", params)
+        if sendsPolicy { notePolicy(session, threadID: session.threadID, viaTurn: true) }
+        return result
+    }
+    func interruptAndWait(_ id: String) async throws {
+        if state.sessions.first(where: { $0.id == id })?.activeTurn == nil { return }
+        do { try await interrupt(id) }
+        catch {
+            guard state.sessions.first(where: { $0.id == id })?.provider == .codex,
+                  error.localizedDescription.contains("no active turn") else { throw error }
+            _ = try await refresh(id)
+            if let settled = state.sessions.first(where: { $0.id == id }), settled.activeTurn == nil, settled.activity == "Idle" { return }
+            try await Task.sleep(nanoseconds: 100_000_000)
+            try await interrupt(id)
+        }
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            if let session = state.sessions.first(where: { $0.id == id }), session.activeTurn == nil, session.activity == "Idle" { return }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw YmuxError.message("Interruption is not confirmed. Reconcile this session before changing its model.")
+    }
+}
+
+extension Coordinator {
+    func prepareClaude(_ session: Session) async throws { try await prepareTerminalCLI(session) }
+    func ensureClaude(_ id: String, timeout: TimeInterval = 60) async throws { try await ensureTerminalCLI(id, timeout: timeout) }
+    func refreshClaude(_ session: Session) async throws -> Object { try await refreshTerminalCLI(session) }
+    func claudeRequest(_ id: String, operation: String, body: Object) async throws -> Object { try await terminalCLIRequest(id, operation: operation, body: body) }
+    /// Claude Code's keys in a `tool.call` event beside the tool's own arguments. A plugin from
+    /// before #395, still running in its process, sends the whole event as the arguments; no ymux
+    /// tool takes an argument by these names.
+    nonisolated static let toolCallEventKeys: Set<String> = ["tool", "tool_use_id", "agentId", "requestMeta"]
+    nonisolated static func toolArguments(_ arguments: Object) -> Object { arguments.filter { !toolCallEventKeys.contains($0.key) } }
+}

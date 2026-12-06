@@ -1,0 +1,204 @@
+import Foundation
+import YmuxProtocol
+
+/// Protocol 2's DTOs (`HostWorkspace.swift`) from the host's state, and the client's
+/// `WorkspaceView` back from them (docs/architecture.md, "What a remote host sends").
+/// Both directions live here so a field added to one is added to the other.
+enum HostWorkspaceMapping {
+    // MARK: Host → wire
+
+    static func ref(_ choice: ModelChoice?) -> HostAPI.ModelRef? {
+        choice.map { HostAPI.ModelRef(provider: $0.provider.rawValue, model: $0.model, effort: $0.effort) }
+    }
+    static func model(_ choice: ModelChoice) -> HostAPI.Model {
+        HostAPI.Model(id: choice.id, label: choice.label, provider: choice.provider.rawValue, model: choice.model, effort: choice.effort)
+    }
+
+    /// A Mac's model settings as it sends them to a remote host (#273).
+    static func modelSettings(_ m: ClientModelSettings) -> HostAPI.ModelSettings {
+        HostAPI.ModelSettings(disabled: m.disabled.compactMap { ref($0) }, defaultModel: ref(m.defaultModel), enabledPi: m.enabledPi.map { $0.compactMap { ref($0) } })
+    }
+
+    static func goal(_ g: Goal) -> HostAPI.WorkspaceGoal {
+        let entries = g.ledgerEntries ?? []
+        var goal = HostAPI.WorkspaceGoal(
+            id: g.id, managerID: g.managerID, automaticOwner: g.automaticOwner == true, ownerModel: ref(g.ownerModelChoice), ownerSetupError: g.ownerSetupError,
+            parentGoalID: g.parentGoalID, requiresHumanCompletion: g.requiresHumanCompletion != false, title: g.title, detail: g.detail,
+            humanActions: g.humanActions, projectIDs: g.projectIDs ?? [], newProjectRequested: g.newProjectRequested == true, workState: g.workState ?? "agent",
+            artifacts: (g.artifacts ?? []).map { HostAPI.WorkspaceArtifact(title: $0.title, url: $0.url, detail: $0.detail, worktree: $0.worktree, updatedAt: $0.updatedAt, addedAt: $0.addedAt, finishedAt: $0.finishedAt, pinnedAt: $0.pinnedAt) },
+            checks: g.checks.map {
+                var check = HostAPI.WorkspaceCheck(id: $0.id, condition: $0.condition, method: $0.method, nextCheck: $0.nextCheck, requestedAt: $0.requestedAt, askCount: $0.askCount, pullRequestURL: $0.prWatch?.url)
+                check.consecutiveAskFailures = $0.consecutiveAskFailures; check.lastAskFailureAt = $0.lastAskFailureAt
+                check.trigger = $0.trigger.map { $0.name + ($0.args.isEmpty ? "" : " · " + $0.args.summary) }
+                return check
+            },
+            completionEvidence: g.completionEvidence, coordinatorResult: g.coordinatorResult, status: g.status, completedAt: g.completedAt,
+            snoozedUntil: g.snoozedUntil, unseenUpdateAt: g.unseenUpdateAt, unseenReplyAt: g.unseenReplyAt, starred: g.starred == true,
+            revision: g.revision, updatedAt: g.updatedAt, reviewState: g.reviewState, reviewReason: g.reviewReason,
+            discussionTotal: entries.count, recentEntries: entries.suffix(HostAPI.recentEntryLimit).map(HostService.wireEntry))
+        goal.coordinatorGeneration = g.coordinatorGeneration
+        goal.completionEvidenceAt = g.completionEvidenceAt; goal.lastUserFeedbackAt = g.recordedUserFeedbackAt
+        goal.reviewGuides = HostReviewMapping.wire(g.reviewGuides); goal.reviewGuideOrder = g.reviewGuideOrder; goal.shownReviewGuideID = g.shownReviewGuideID
+        goal.spunOffFrom = g.spunOffFrom
+        goal.background = g.background
+        goal.checkRetryFailure = g.checkRetryFailure
+        goal.checkRetryFailureOccurrence = g.checkRetryFailureOccurrence
+        goal.checkAskTurnKey = g.checkAskTurnKey ?? g.checks.compactMap(\.pendingAsk?.turnID).first.map {
+            Goal.checkTurnKey(leadID: g.managerID, turnID: $0)
+        }
+        goal.unboundCheckDispatch = g.hasUnboundCheckDispatch ? true : nil
+        goal.dismissedBackgroundProblemKeys = g.dismissedBackgroundProblemKeys
+        goal.lastDismissedBackgroundProblemKey = g.lastDismissedBackgroundProblemKey
+        goal.backgroundProblems = g.backgroundProblems?.map { HostAPI.BackgroundProblem(kind: $0.kind, key: $0.key, reason: $0.reason, since: $0.since) }
+        goal.closedInBackground = g.closedInBackground
+        goal.move = g.move
+        goal.localTasks = g.localTasks.flatMap { $0.isEmpty ? nil : $0 }
+        goal.freshLead = g.freshLead; goal.freshLeadThreshold = g.freshLeadThreshold
+        goal.actionChoices = HostService.wireChoices(g)
+        return goal
+    }
+
+    static func session(_ s: Session) -> HostAPI.WorkspaceSession {
+        var session = HostAPI.WorkspaceSession(
+            id: s.id, projectID: s.projectID, title: s.title, threadID: s.threadID, model: ref(s.modelChoice), lastModelUsed: s.lastModelUsed,
+            manager: s.manager, standalone: s.isStandalone, quickChat: s.quickChat == true, sideChatGoalID: s.sideChatGoalID, goalID: s.goalID,
+            coordinatorGoalID: s.coordinatorGoalID, coordinatorGeneration: s.coordinatorGeneration, parentID: s.parentID, workspace: s.workspace,
+            readOnly: s.readOnly, intent: s.intent, revision: s.revision, activeTurn: s.activeTurn, activity: s.activity, lastOutcome: s.lastOutcome,
+            archived: s.archived, retired: s.isHistoryOnly, unread: s.unread, handoff: s.handoffContext != nil, x: s.x, y: s.y, updatedAt: s.updatedAt)
+        session.selfStartedTurnID = s.selfStartedTurnID
+        session.reportedTurnID = s.reportedTurnID; session.reportedTurnStatus = s.reportedTurnStatus
+        session.contextTokens = s.contextTokens; session.replacedReason = s.replacedReason
+        return session
+    }
+
+    static func attention(_ a: Attention) -> HostAPI.WorkspaceAttention {
+        HostAPI.WorkspaceAttention(id: a.id, sessionID: a.sessionID, method: a.method, params: HostAPI.JSONValue(any: a.params), generation: a.generation, receivedAt: a.receivedAt)
+    }
+
+    @MainActor static func hostStatus(_ c: Coordinator) -> HostAPI.HostStatus {
+        HostAPI.HostStatus(connection: c.connection, connectionDetail: c.connectionDetail, codexConnected: c.client.connected, claudeInstalled: c.claudeInstalled(),
+                           draining: c.hostDraining, busy: c.busy, restoringSessionIDs: c.restoringSessionIDs.sorted(), waitingSessionIDs: c.waitingSessionIDs.sorted(),
+                           claudeStartProblems: c.claudeStartProblems, claudeBackgroundTasks: c.claudeBackgroundTasks, restorationStatus: c.sessionRestoration?.status, piInstalled: c.piInstalled(), claudeStartingTurns: c.claudeStartingTurns.isEmpty ? nil : c.claudeStartingTurns.sorted())
+    }
+    @MainActor static func settings(_ c: Coordinator) -> HostAPI.WorkspaceSettings {
+        HostAPI.WorkspaceSettings(metaProject: c.state.settings.metaProject, quickChatProjectID: c.state.settings.quickChatProjectID, defaultModel: ref(c.view.defaultModelChoice))
+    }
+    @MainActor static func projects(_ c: Coordinator) -> [HostAPI.WorkspaceProject] {
+        c.projects.map { HostAPI.WorkspaceProject(id: $0.id, name: $0.name, suggestedIconID: $0.suggestedIconID, archived: c.isProjectArchived($0.id) ? true : nil) }
+    }
+
+    // MARK: Wire → client
+
+    static func choice(_ ref: HostAPI.ModelRef?) -> ModelChoice? {
+        ref.flatMap { r in AgentProvider(rawValue: r.provider).map { ModelChoice(provider: $0, model: r.model, effort: r.effort) } }
+    }
+    /// What a host keeps of a client's model settings: choices of a provider it doesn't know are dropped.
+    static func modelSettings(_ m: HostAPI.ModelSettings) -> ClientModelSettings {
+        ClientModelSettings(disabled: m.disabled.compactMap { choice($0) }, defaultModel: choice(m.defaultModel), enabledPi: m.enabledPi.map { $0.compactMap { choice($0) }.filter { $0.provider == .pi } })
+    }
+    static func ledgerEntry(_ e: HostAPI.Entry) -> GoalLedgerEntry {
+        var entry = GoalLedgerEntry(id: e.id, author: e.author, authorID: e.authorID, kind: e.kind, body: e.markdown, actions: e.actions, quotedAction: e.quotedAction,
+                                    createdAt: e.createdAt, revision: e.revision, editedAt: e.editedAt, deletedAt: e.deletedAt)
+        entry.actionChoices = e.actionChoices
+        return entry
+    }
+
+    /// `entries` oldest first: the goal's whole discussion when the client has it, else its recent entries.
+    static func goal(_ d: HostAPI.WorkspaceGoal, entries: [HostAPI.Entry]) -> Goal {
+        var g = Goal(managerID: d.managerID, title: d.title)
+        g.id = d.id; g.automaticOwner = d.automaticOwner; g.ownerModelChoice = choice(d.ownerModel); g.ownerSetupError = d.ownerSetupError
+        g.coordinatorGeneration = d.coordinatorGeneration
+        g.spunOffFrom = d.spunOffFrom
+        g.parentGoalID = d.parentGoalID; g.requiresHumanCompletion = d.requiresHumanCompletion; g.detail = d.detail; g.humanActions = d.humanActions
+        g.projectIDs = d.projectIDs; g.newProjectRequested = d.newProjectRequested ? true : nil; g.workState = d.workState
+        g.artifacts = d.artifacts.map { a in
+            var artifact = a.worktree.map { GoalArtifact(title: a.title, worktree: $0, detail: a.detail, updatedAt: a.updatedAt) } ?? GoalArtifact(title: a.title, url: a.url, detail: a.detail, updatedAt: a.updatedAt)
+            artifact.url = a.url; artifact.addedAt = a.addedAt; artifact.finishedAt = a.finishedAt; artifact.pinnedAt = a.pinnedAt
+            return artifact
+        }
+        g.checks = d.checks.map { c in
+            var check = GoalCheck(condition: c.condition, method: c.method, nextCheck: c.nextCheck)
+            check.id = c.id; check.requestedAt = c.requestedAt; check.askCount = c.askCount
+            check.consecutiveAskFailures = c.consecutiveAskFailures; check.lastAskFailureAt = c.lastAskFailureAt
+            return check
+        }
+        g.completionEvidenceAt = d.completionEvidenceAt; g.lastUserFeedbackAt = d.lastUserFeedbackAt
+        g.completionEvidence = d.completionEvidence; g.coordinatorResult = d.coordinatorResult; g.status = d.status; g.completedAt = d.completedAt
+        g.snoozedUntil = d.snoozedUntil; g.unseenUpdateAt = d.unseenUpdateAt; g.unseenReplyAt = d.unseenReplyAt; g.starred = d.starred ? true : nil
+        g.revision = d.revision; g.updatedAt = d.updatedAt; g.reviewState = d.reviewState; g.reviewReason = d.reviewReason
+        g.ledgerEntries = entries.map(ledgerEntry)
+        g.reviewGuides = HostReviewMapping.guides(d.reviewGuides); g.reviewGuideOrder = d.reviewGuideOrder; g.shownReviewGuideID = d.shownReviewGuideID
+        g.background = d.background == true ? true : nil
+        g.checkRetryFailure = d.checkRetryFailure
+        g.checkRetryFailureOccurrence = d.checkRetryFailureOccurrence
+        g.checkAskTurnKey = d.checkAskTurnKey
+        g.dismissedBackgroundProblemKeys = d.dismissedBackgroundProblemKeys
+        g.lastDismissedBackgroundProblemKey = d.lastDismissedBackgroundProblemKey
+        g.backgroundProblems = d.backgroundProblems.flatMap { $0.isEmpty ? nil : $0.map { BackgroundProblem(kind: $0.kind, key: $0.key, reason: $0.reason, since: $0.since) } }
+        g.closedInBackground = d.closedInBackground == true ? true : nil
+        g.move = d.move
+        g.localTasks = d.localTasks.flatMap { $0.isEmpty ? nil : $0 }
+        g.freshLead = d.freshLead; g.freshLeadThreshold = d.freshLeadThreshold
+        g.humanActionChoices = d.actionChoices
+        g.pruneActionChoices()
+        return g
+    }
+
+    static func session(_ d: HostAPI.WorkspaceSession) -> Session {
+        var s = Session(projectID: d.projectID, title: d.title, workspace: d.workspace, manager: d.manager, readOnly: d.readOnly)
+        s.id = d.id; s.threadID = d.threadID; s.modelChoice = choice(d.model); s.lastModelUsed = d.lastModelUsed
+        s.standalone = d.standalone; s.quickChat = d.quickChat ? true : nil; s.sideChatGoalID = d.sideChatGoalID; s.goalID = d.goalID
+        s.coordinatorGoalID = d.coordinatorGoalID; s.coordinatorGeneration = d.coordinatorGeneration; s.parentID = d.parentID
+        s.intent = d.intent; s.revision = d.revision; s.activeTurn = d.activeTurn; s.activity = d.activity; s.lastOutcome = d.lastOutcome
+        s.selfStartedTurnID = d.selfStartedTurnID
+        s.reportedTurnID = d.reportedTurnID; s.reportedTurnStatus = d.reportedTurnStatus
+        s.archived = d.archived; s.retiredAt = d.retired ? d.updatedAt : nil; s.unread = d.unread; s.handoffContext = d.handoff ? "" : nil
+        s.x = d.x; s.y = d.y; s.updatedAt = d.updatedAt
+        s.context = d.contextTokens.map { ContextUsage(threadID: d.threadID, tokens: $0, measuredAt: d.updatedAt) }; s.replacedReason = d.replacedReason
+        return s
+    }
+
+    static func attention(_ d: HostAPI.WorkspaceAttention) -> Attention {
+        // The host's wire ID stays there; the client answers by `id`.
+        var a = Attention(id: d.id, wireID: d.id, method: d.method, params: d.params.any as? Object ?? [:], sessionID: d.sessionID, generation: d.generation)
+        a.receivedAt = d.receivedAt
+        return a
+    }
+
+    /// The client's view of a remote host's workspace. `settings` is this client's own
+    /// (appearance, text sizes); the host's behavior settings are laid over it.
+    /// `discussions` holds the goals whose whole discussion is cached (oldest first).
+    static func view(_ w: HostAPI.Workspace, discussions: [String: [HostAPI.Entry]], settings base: Settings, connected: Bool, offline: String?) -> WorkspaceView {
+        var settings = base
+        settings.metaProject = w.settings.metaProject
+        settings.quickChatProjectID = w.settings.quickChatProjectID
+        settings.defaultModel = choice(w.settings.defaultModel)
+        settings.projectRoot = ""
+        var snapshot = Snapshot()
+        snapshot.settings = settings
+        snapshot.sessions = w.sessions.map(session)
+        snapshot.goals = w.goals.map { goal($0, entries: discussions[$0.id] ?? $0.recentEntries) }
+        snapshot.goalOrder = w.goalOrder
+        snapshot.goalPinnedSessionIDs = w.pinnedSessions
+        snapshot.projectIcons = w.projectIcons
+        // Only that it's archived crosses the wire, not when (#298).
+        let archived = w.projects.filter { $0.archived == true }
+        snapshot.archivedProjects = archived.isEmpty ? nil : Dictionary(archived.map { ($0.id, Date(timeIntervalSince1970: 0)) }, uniquingKeysWith: { a, _ in a })
+        snapshot.workspaceBindings = [:]
+        snapshot.scheduledGoals = []
+        let projects = w.projects.map { Project(name: $0.name, path: $0.id, workspaces: [], suggestedIconID: $0.suggestedIconID) }
+        let host = w.host
+        // Offline, nothing can start: the view says so the way a disconnected local host does.
+        let live = connected
+        let view = WorkspaceView(
+            state: WorkspaceView.State(snapshot), projects: projects, attention: live ? w.attention.map(attention) : [],
+            waitingSessionIDs: Set(host.waitingSessionIDs), claudeBackgroundTasks: host.claudeBackgroundTasks, claudeStartProblems: host.claudeStartProblems,
+            restoringSessionIDs: live ? Set(host.restoringSessionIDs) : [], connection: offline ?? host.connection, connectionDetail: offline == nil ? host.connectionDetail : "",
+            sessionRestoration: nil, hostDraining: host.draining, busy: host.busy,
+            host: WorkspaceView.Host(codexConnected: live && host.codexConnected, claudeInstalled: live && host.claudeInstalled, piInstalled: live && host.piInstalled == true))
+        view.storage.modelChoices = w.models.compactMap { m in AgentProvider(rawValue: m.provider).map { ModelChoice(provider: $0, model: m.model, effort: m.effort) } }
+        view.storage.claudeStartingTurns = Set(host.claudeStartingTurns ?? [])
+        view.storage.remote = true
+        return view
+    }
+}

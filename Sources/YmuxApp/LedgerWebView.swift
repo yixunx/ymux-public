@@ -1,0 +1,691 @@
+import SwiftUI
+import WebKit
+import UniformTypeIdentifiers
+import YmuxCore
+import YmuxCanvas
+import YmuxMac
+import YmuxProtocol
+
+struct GoalCommentEditor: View {
+    @ObservedHost var model: any WorkspaceHost
+    private var workspaceView: WorkspaceView { model.view }
+    let goalID: String
+    let entry: GoalLedgerEntry
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var preview = false
+    @State private var error: String?
+    @State private var importing = false
+    @State private var attachmentEditor = AttachmentTextEditor.Handle()
+    @Environment(\.workspaceTheme) private var theme
+    @State private var focused = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Edit comment").font(.title2.weight(.semibold))
+            Text("Original author: " + entry.author).font(.caption).foregroundStyle(.secondary)
+            Picker("Comment editor", selection: $preview) { Text("Write").tag(false); Text("Preview").tag(true) }.pickerStyle(.segmented).labelsHidden().frame(width: 160)
+            if preview {
+                LedgerWebView(html: LedgerMarkdown.document(LedgerMarkdown.render(text), theme: workspaceView.state.settings.workspaceTheme, fontSize: workspaceView.state.settings.discussionTextSize), assetDirectory: model.goalLedgerURL(goalID)?.deletingLastPathComponent(), identity: "edit-" + entry.id, entryCount: 0, onLink: { LocalLinks.openGoalLink($0, model: model, goalID: goalID) }, onAction: { _, _, _ in }).frame(minHeight: 220)
+            } else {
+                // Takes pasted, dropped and attached files as the reply box does (#325).
+                AttachmentTextEditor(text: $text, focused: $focused, fontSize: workspaceView.state.settings.discussionTextSize, label: "Edit comment Markdown", handle: attachmentEditor, attachmentPaste: { board in
+                    do { let result = try model.importGoalLedgerPasteboard(goalID, pasteboard: board); error = nil; return result }
+                    catch { self.error = error.localizedDescription; throw error }
+                })
+                .frame(minHeight: 220)
+                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(theme.borderColor))
+            }
+            Text("Updates saved discussion history. Send a new reply to change the agent's instructions.").font(.caption).foregroundStyle(.secondary)
+            if let error { Text(error).font(.caption).foregroundStyle(theme.dangerColor).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Text("\(text.count) / 32,000").font(.caption).foregroundStyle(text.count > 32000 ? theme.dangerColor : .secondary)
+                Button { importing = true } label: { Image(systemName: "paperclip") }.buttonStyle(.borderless).help("Attach files").disabled(preview)
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save changes") {
+                    do { try model.editGoalLedgerComment(goalID, entryID: entry.id, text: text, expectedRevision: entry.revision ?? 0); dismiss() }
+                    catch { self.error = error.localizedDescription }
+                }.keyboardShortcut(.defaultAction).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.count > 32000)
+            }
+        }.padding(20).frame(width: 600, height: 430)
+        .onAppear { text = entry.body; focused = true }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true, onCompletion: attach)
+    }
+    /// The paperclip's files, into the goal's discussion folder.
+    private func attach(_ result: Result<[URL], Error>) {
+        do {
+            let urls = try result.get()
+            guard urls.count <= 20 else { throw YmuxError.message("Attach up to 20 files at a time") }
+            let markdown = try urls.map { try model.importGoalLedgerFile(goalID, url: $0) }.joined(separator: "\n\n")
+            if !attachmentEditor.insertAttachment(markdown) {
+                text += (text.isEmpty ? "" : "\n\n") + markdown + "\n"
+            }
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// Ledger HTML is never editable, but WebKit still sends -discardMarkedText to
+/// its base input context when it resigns first responder. That activates an
+/// input-method session for the web view; Sogou then queries its selection
+/// while AppKit synchronously activates the reply editor, so both wait for the
+/// 3-second input-method timeout (#65). Without that context the transition
+/// matches a native read-only view. `_web_superInputContext` is private WebKit
+/// API: if it is renamed, this override becomes inert and the old behavior returns.
+///
+/// ← and → (no modifiers) move to the previous or next message, stopping at
+/// "Show earlier messages", where Return loads them. ↑/↓ and the other keys
+/// keep WebKit's behavior.
+final class ReadOnlyWebView: WKWebView {
+    @objc func _web_superInputContext() -> NSTextInputContext? { nil }
+    /// A discussion's spare view (#270): it never takes focus, clicks or VoiceOver, also while
+    /// it's being prepared (unhidden at alpha 0, above the shown one).
+    var isSpare = false
+    override var acceptsFirstResponder: Bool { !isSpare && super.acceptsFirstResponder }
+    override func becomeFirstResponder() -> Bool { !isSpare && super.becomeFirstResponder() }
+    override func hitTest(_ point: NSPoint) -> NSView? { isSpare ? nil : super.hitTest(point) }
+    // A click from the reply editor should reach the discussion even if a
+    // different window is key. Keep WebKit's focus and mouse handling.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard !isSpare else { return false }
+        if event?.type == .leftMouseDown, window?.firstResponder is AttachmentTextView { return true }
+        return super.acceptsFirstMouse(for: event)
+    }
+    override func mouseUp(with event: NSEvent) {
+        clearHighlight()
+        super.mouseUp(with: event)
+        guard !isSpare, let window = window as? MouseGestureWindow, window.holdsMouseGestureLayout else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let y = isFlipped ? point.y : bounds.height - point.y
+        evaluateJavaScript(DiscussionPatch.blankClickScript(x: point.x, y: y)) { [weak window] value, _ in
+            if value as? Bool == true { window?.finishBlankClick(event) }
+        }
+    }
+    override func isAccessibilityHidden() -> Bool { isSpare || super.isAccessibilityHidden() }
+    func clearHighlight() {
+        guard !isSpare else { return }
+        highlighted = nil
+        evaluateJavaScript(DiscussionPatch.clearHighlightScript(), completionHandler: nil)
+    }
+    /// The element ←/→ last highlighted, so Return is taken only on the gap.
+    var highlighted: String?
+    /// Told when the view is hidden or shown, so the inline apps over it follow (#356).
+    var onVisibility: (() -> Void)?
+    override var alphaValue: CGFloat { didSet { onVisibility?() } }
+    override var isHidden: Bool { didSet { onVisibility?() } }
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard modifiers.isEmpty else { super.keyDown(with: event); return }
+        switch event.keyCode {
+        case 53:
+            clearHighlight()
+            super.keyDown(with: event)
+        case 123, 124:
+            evaluateJavaScript(DiscussionPatch.stepScript(event.keyCode == 124 ? 1 : -1)) { [weak self] value, _ in self?.highlighted = value as? String }
+        case 36 where highlighted == "gap", 76 where highlighted == "gap":
+            guard let bridge = navigationDelegate as? LedgerWebView.Bridge else { return }
+            evaluateJavaScript(LedgerWebView.Bridge.gapScript) { value, _ in
+                guard let found = value as? [String: Any], let link = found["href"] as? String, let url = URL(string: link) else { return }
+                bridge.pendingExpand = found["next"] as? String ?? ""
+                bridge.open(url)
+            }
+        default: super.keyDown(with: event)
+        }
+    }
+}
+
+struct LedgerScrollTarget: Equatable {
+    let entryID: String
+    private let request = UUID()
+    var action: String? = nil
+}
+
+/// A discussion search. The page holds only part of a long discussion, so the
+/// page searches the saved entries and names the message to show; the page marks the
+/// query inside it (#237). `request` increments for each step and each new message.
+struct LedgerFind: Equatable {
+    var query = ""
+    var step = 0
+    var request = 0
+    var entryID: String?
+    /// Which match of the message to start on: its first, or its last when stepping back.
+    var arrivesAtEnd = false
+}
+
+struct LedgerWebView: NSViewRepresentable {
+    let html: String
+    /// When set, `html` is these blocks inside `<main id="thread">`, and changes
+    /// that keep the head are applied as a patch instead of a reload (#121).
+    var patchable: (head: String, blocks: [DiscussionPatch.Block])? = nil
+    let assetDirectory: URL?
+    let identity: String
+    let entryCount: Int
+    var opensAtBottom = false
+    var revealNewEntry = false
+    var opensTallIncomingAtStart = false
+    var scrollTarget: LedgerScrollTarget?
+    var highlightScrollTarget = true
+    var find: LedgerFind?
+    /// A step ran past the current message's matches, in this direction.
+    var onFindEdge: ((Int) -> Void)?
+    /// A remote goal's images and file links: fetches `assets/…` into `assetDirectory` when it isn't there.
+    var fetchAsset: (@MainActor (String) async -> Bool)? = nil
+    var onAttachmentError: ((String) -> Void)? = nil
+    var onLink: ((URL) -> Void)? = nil
+    /// The window's goal discussion registers here, so a goal switch can show the next
+    /// goal's page in it before the rest of the window changes (#270).
+    var handle: DiscussionHandle? = nil
+    /// The page's inline apps (#356), shown over their slots; nil for pages without apps.
+    var apps: InlineAppPage? = nil
+    /// Returns the entry ID of a sent reply so the patch can keep the asking post in place.
+    var onChoice: ((String, Int, [String]) -> String?)? = nil
+    let onAction: (String, String, String) -> Void
+    func makeCoordinator() -> Bridge { Bridge() }
+    func makeNSView(context: Context) -> LedgerStack {
+        PerfMarks.mark("web.make.begin"); defer { PerfMarks.mark("web.make.end") }
+        return LedgerStack(bridge: context.coordinator, spare: handle != nil)
+    }
+    func updateNSView(_ stack: LedgerStack, context: Context) {
+        if let handle { handle.stack = stack }
+        stack.appPage = apps
+        // A goal switch whose page is ready in the spare view (#270): show it in this update,
+        // the one that changes the rest of the window, so they change in the same frame.
+        if let patchable, let spare = stack.spareBridge, spare.ready, spare.identity == identity, spare.head == patchable.head, spare.blocks == patchable.blocks {
+            stack.flip(); PerfMarks.mark("web.flipped")
+        }
+        let view = stack.current, bridge = stack.currentBridge
+        bridge.onChoice = onChoice
+        bridge.assets = assetDirectory; bridge.onAction = onAction; bridge.onFindEdge = onFindEdge; bridge.fetchAsset = fetchAsset; bridge.onAttachmentError = onAttachmentError; bridge.onLink = onLink
+        let target = scrollTarget != bridge.target ? scrollTarget : nil
+        let clearReveal = bridge.targetHighlighted && !highlightScrollTarget
+        bridge.target = scrollTarget
+        bridge.targetHighlighted = highlightScrollTarget
+        if clearReveal {
+            view.evaluateJavaScript(DiscussionPatch.clearHighlightScript(onlyReveal: true), completionHandler: nil)
+        }
+        let findChanged = find != bridge.find
+        let step = findChanged && find?.query == bridge.find?.query && find?.entryID == bridge.find?.entryID ? find?.step ?? 0 : 0
+        if findChanged, step == 0 { bridge.findIndex = find?.arrivesAtEnd == true ? LedgerFindScript.lastMatch : LedgerFindScript.firstMatch }
+        bridge.find = find
+        let unchanged = patchable.map { bridge.head == $0.head && bridge.blocks == $0.blocks } ?? (bridge.html == html)
+        guard !unchanged || bridge.identity != identity else {
+            if let target {
+                if bridge.loading { bridge.anchor = target.entryID }
+                else { bridge.reveal(view, entryID: target.entryID) }
+            }
+            if findChanged { bridge.runFind(view, step: step, reveal: true) }
+            return
+        }
+        let same = bridge.identity == identity, appended = entryCount > bridge.entryCount
+        let incoming = opensTallIncomingAtStart && same && appended && !revealNewEntry ? patchable?.blocks.last?.id : nil
+        if same, !bridge.loading, let patchable, let shown = bridge.blocks, bridge.head == patchable.head,
+           let operations = DiscussionPatch.operations(from: shown, to: patchable.blocks), operations.count <= 200 {
+            let expected = patchable.blocks.map(\.id)
+            let asked = expected.compactMap { bridge.choiceReplies.removeValue(forKey: $0) }.last
+            bridge.entryCount = entryCount; bridge.html = html; bridge.blocks = patchable.blocks
+            bridge.patches += 1
+            let generation = bridge.patches
+            let expand = bridge.pendingExpand; bridge.pendingExpand = nil
+            view.evaluateJavaScript(DiscussionPatch.script(operations, container: "thread", reveal: appended && revealNewEntry, keeping: asked?.entry, incoming: incoming)) { [weak stack] value, _ in
+                if value as? [String] == expected {
+                    if let asked { stack?.keepChoiceViewport(view, from: asked, identity: identity) }
+                    if let expand { bridge.highlightAfterExpand(view, next: expand) }
+                    return
+                }
+                // The page must now hold exactly the expected blocks. Anything else
+                // (a missing block, an interrupted load) reloads the latest content.
+                guard bridge.identity == identity else { return }
+                bridge.pendingExpand = expand
+                bridge.patchFailures += 1
+                #if DEBUG
+                NSLog("ymux discussion patch \(generation) did not apply; reloading")
+                #endif
+                bridge.blocks = nil; bridge.scroll = -1; bridge.incomingStart = incoming; bridge.loading = true
+                view.loadHTMLString(bridge.html, baseURL: nil)
+            }
+            if let target { bridge.reveal(view, entryID: target.entryID) }
+            if bridge.find != nil || findChanged { bridge.runFind(view, step: step, reveal: findChanged) }
+            return
+        }
+        // Another goal's page in a loaded page with the same appearance (#270): replace the
+        // thread and place the view in one script, so the next frame is the new page where
+        // it opens. A load would show the last page or nothing until it finishes, then paint
+        // the new page at its top before the scroll.
+        if !same, let patchable, bridge.switchInPlace(view, identity: identity, head: patchable.head, blocks: patchable.blocks, html: html, entryCount: entryCount, anchor: target?.entryID, bottom: opensAtBottom, waitForViewport: handle != nil) {
+            if bridge.find != nil || findChanged { bridge.runFind(view, step: 0, reveal: true) }
+            return
+        }
+        if let target { bridge.anchor = target.entryID }
+        if findChanged { bridge.revealFind = true }
+        if !same {
+            // Another page in the same view (the goal page stays across goals, #268): nothing
+            // the last one asked for, an anchor, a pending expansion or a ←/→ highlight, applies.
+            bridge.anchor = target?.entryID; bridge.pendingExpand = nil; bridge.choiceReplies.removeAll()
+            (view as? ReadOnlyWebView)?.highlighted = nil
+            // Hidden until it has been scrolled into place: a new page first paints at its top
+            // (the brief, "Show earlier"), and the last goal's page would stay meanwhile.
+            bridge.hide(view)
+        }
+        bridge.identity = identity; bridge.entryCount = entryCount; bridge.html = html
+        bridge.head = patchable?.head; bridge.blocks = patchable?.blocks; bridge.loading = true
+        let next = html
+        if same {
+            view.evaluateJavaScript("({y:window.scrollY,near:window.innerHeight+window.scrollY>=document.body.scrollHeight-100})") { value, _ in
+                guard bridge.html == next, bridge.identity == identity else { return }
+                let position = value as? [String: Any]
+                // Staying pinned to the newest message also covers expansion above it
+                // (Show earlier), which would otherwise shift the view.
+                let follow = appended && revealNewEntry || position?["near"] as? Bool == true
+                bridge.scroll = follow ? -1 : (position?["y"] as? Double ?? 0)
+                bridge.incomingStart = follow ? incoming : nil
+                view.loadHTMLString(next, baseURL: nil)
+            }
+        } else {
+            PerfMarks.mark("web.load")
+            bridge.scroll = opensAtBottom ? -1 : 0; bridge.incomingStart = nil
+            view.loadHTMLString(next, baseURL: nil)
+        }
+    }
+    final class Bridge: NSObject, WKNavigationDelegate, WKURLSchemeHandler {
+        var html = "", identity = "", entryCount = 0
+        /// The blocks the page holds (or is loading), for patching; nil forces a reload.
+        var head: String?, blocks: [DiscussionPatch.Block]?
+        var loading = false, patches = 0, patchFailures = 0
+        /// For a spare view (#270): it holds a prepared page that WebKit has put on screen.
+        var ready = false
+        /// Called after each finished load (the stack warms its spare view from the first).
+        var onLoaded: (() -> Void)?
+        /// Counts `hide` calls, so only the latest page's load shows the view again.
+        private var hidden = 0, hiddenShown = 0, showRequest = 0
+        var assets: URL?, scroll: Double = 0
+        var incomingStart: String?
+        var target: LedgerScrollTarget?, anchor: String?
+        var targetHighlighted = false
+        var find: LedgerFind?, findIndex = LedgerFindScript.firstMatch, revealFind = false
+        var onChoice: ((String, Int, [String]) -> String?)?
+        struct ChoicePosition {
+            let entry: String
+            let viewportTop: CGFloat
+            let windowSize: CGSize?
+        }
+        var choiceReplies: [String: ChoicePosition] = [:]
+        var onAction: ((String, String, String) -> Void)?
+        var onFindEdge: ((Int) -> Void)?
+        var fetchAsset: (@MainActor (String) async -> Bool)?
+        var onAttachmentError: ((String) -> Void)?
+        var onLink: ((URL) -> Void)?
+        /// Requests the page stopped: answering one raises an exception.
+        private var stopped: Set<ObjectIdentifier> = []
+        /// Set when Return loads earlier messages from the gap: the ID of the
+        /// element that followed the gap, so the next update keeps the reader's place.
+        var pendingExpand: String?
+        func reveal(_ view: ReadOnlyWebView, entryID: String) {
+            view.highlighted = nil
+            view.evaluateJavaScript(DiscussionPatch.revealScript(entryID, highlight: targetHighlighted), completionHandler: nil)
+        }
+        /// The gap's link and the element after it, when the gap is highlighted.
+        static let gapScript = "(()=>{const g=document.querySelector('#gap.target');const a=g&&g.querySelector('a');if(!a)return null;return {href:a.getAttribute('href'),next:g.nextElementSibling?g.nextElementSibling.id:''}})()"
+        /// After loading earlier messages: highlight the newest loaded message
+        /// (they load between the gap and `next`, #174), so ← carries on up
+        /// through them to the gap, and bring it into view without jumping to
+        /// the bottom.
+        func highlightAfterExpand(_ view: WKWebView, next: String) {
+            view.evaluateJavaScript(DiscussionPatch.highlightAfterExpandScript(next: next)) { value, _ in
+                (view as? ReadOnlyWebView)?.highlighted = value as? String
+            }
+        }
+        func runFind(_ view: WKWebView, step: Int, reveal: Bool) {
+            let request = find, identity = identity
+            let query = request?.query ?? "", entry = request?.entryID
+            // Nothing to show yet: this only clears earlier highlights.
+            guard let entry, !query.isEmpty else { view.evaluateJavaScript(LedgerFindScript.source("", index: -1, step: 0, reveal: false), completionHandler: nil); return }
+            view.evaluateJavaScript(LedgerFindScript.source(query, within: "entry-" + entry, index: findIndex, step: step, reveal: reveal)) { [weak self] value, _ in
+                guard let self, self.find == request, self.identity == identity, let result = value as? [NSNumber], result.count == 3 else { return }
+                self.findIndex = result[1].intValue
+                if result[2].intValue != 0, step != 0 { self.onFindEdge?(step) }
+            }
+        }
+        /// Shows another page (a goal switch) in the loaded document, without a load (#270):
+        /// `DiscussionPatch.replaceScript` replaces the thread and places the view in one task,
+        /// so the next frame WebKit paints is the new page where it opens. Returns false, doing
+        /// nothing, when the document isn't ready for it (still loading, or another appearance);
+        /// the caller then loads the page. `presented` runs once the images on screen have loaded
+        /// (at most 120 ms) and WebKit has put the new page on screen, or after 250 ms, or at once when the
+        /// page had to be loaded instead.
+        func switchInPlace(_ view: WKWebView, identity: String, head: String, blocks: [DiscussionPatch.Block], html: String, entryCount: Int,
+                           anchor: String?, bottom: Bool, waitForViewport: Bool = false, presented: (() -> Void)? = nil) -> Bool {
+            guard !loading, self.blocks != nil, self.head == head else { return false }
+            let expected = blocks.map(\.id)
+            choiceReplies.removeAll()
+            self.identity = identity; self.entryCount = entryCount; self.html = html; self.blocks = blocks
+            self.anchor = nil; pendingExpand = nil; revealFind = false; incomingStart = nil
+            (view as? ReadOnlyWebView)?.highlighted = nil
+            patches += 1
+            let generation = patches
+            var done = false
+            let finish = { if !done { done = true; presented?() } }
+            if waitForViewport { hide(view) }
+            let opening = hidden
+            view.evaluateJavaScript(DiscussionPatch.replaceScript(blocks, container: "thread", anchor: anchor, bottom: bottom, highlight: targetHighlighted)) { [weak self, weak view] value, _ in
+                PerfMarks.mark("web.scrolled")
+                if !waitForViewport { PerfMarks.mark("web.revealed") }
+                guard let self, let view else { finish(); return }
+                guard value as? [String] != expected else {
+                    if waitForViewport, self.hidden == opening { self.show(view) }
+                    guard presented != nil else { return }
+                    // A hidden page is shown when it's final: the images on screen loaded (they'd shift it).
+                    view.callAsyncJavaScript(DiscussionPatch.imagesReadyScript(limit: 120), in: nil, in: .page) { [weak view] _ in
+                        PerfMarks.mark("web.images")
+                        guard let view else { finish(); return }
+                        LedgerStack.afterPresentation(view) { PerfMarks.mark("web.presented"); finish() }
+                    }
+                    return
+                }
+                finish()
+                guard self.identity == identity, self.patches == generation else { return }
+                // Anything else than the expected blocks: load the page as for a new view.
+                self.patchFailures += 1
+                self.blocks = nil; self.anchor = anchor; self.scroll = bottom ? -1 : 0; self.loading = true
+                self.hide(view)
+                view.loadHTMLString(self.html, baseURL: nil)
+            }
+            if presented != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { finish() } }
+            return true
+        }
+        func hide(_ view: WKWebView) { hidden += 1; view.alphaValue = 0 }
+        /// Waits for the opening scroll and the native viewport to be painted together.
+        /// SwiftUI may resize the view again when it lays out the new goal's panels and composer.
+        func show(_ view: WKWebView, now: Bool = false, preparedSize: CGSize? = nil) {
+            guard hiddenShown < hidden else { return }
+            showRequest += 1
+            let generation = hidden, request = showRequest, size = view.bounds.size
+            let reveal = { [weak self, weak view] in
+                guard let self, let view, self.showRequest == request, generation == self.hidden,
+                      self.hiddenShown < generation, (view as? ReadOnlyWebView)?.isSpare != true else { return }
+                if !now, size != view.bounds.size { self.show(view); return }
+                self.hiddenShown = generation; view.alphaValue = 1; PerfMarks.mark("web.revealed")
+            }
+            if now { reveal(); return }
+            if let preparedSize {
+                // A warmed page at the right size already has its final WebKit frame.
+                // Let AppKit apply the new goal's layout before reusing that frame.
+                DispatchQueue.main.async { [weak self, weak view] in
+                    guard let self, let view, self.showRequest == request, generation == self.hidden,
+                          (view as? ReadOnlyWebView)?.isSpare != true else { return }
+                    view.window?.contentView?.layoutSubtreeIfNeeded()
+                    guard self.showRequest == request, generation == self.hidden else { return }
+                    self.show(view, now: preparedSize == view.bounds.size)
+                }
+                return
+            }
+            LedgerStack.afterPresentation(view, then: reveal)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { reveal() }
+        }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            PerfMarks.mark("web.finish")
+            defer { show(webView); if !webView.isLoading { onLoaded?() } }
+            loading = webView.isLoading
+            if let expand = pendingExpand { pendingExpand = nil; highlightAfterExpand(webView, next: expand) }
+            else if let anchor, let view = webView as? ReadOnlyWebView { self.anchor = nil; reveal(view, entryID: anchor) }
+            else {
+                let position = scroll < 0 ? DiscussionPatch.latestScript(startOf: incomingStart) : "window.scrollTo(0,\(scroll))"
+                webView.evaluateJavaScript(position) { _, _ in PerfMarks.mark("web.scrolled") }
+            }
+            incomingStart = nil
+            // A reload (new entry, expansion) keeps the search; it moves the view
+            // only when the search itself changed.
+            if find != nil { runFind(webView, step: 0, reveal: revealFind) }
+            revealFind = false
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loading = webView.isLoading; if !loading { blocks = nil; show(webView, now: true) } }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { loading = webView.isLoading; if !loading { blocks = nil; show(webView, now: true) } }
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url else { decisionHandler(navigationAction.request.url?.scheme == "about" ? .allow : .cancel); return }
+            decisionHandler(.cancel)
+            open(url)
+        }
+        /// A link in the page: an app action, an attachment or an outside URL.
+        func open(_ url: URL) {
+            if url.scheme == "ymux-ledger", let operation = url.host, ["reply", "complete", "edit", "delete", "expand"].contains(operation),
+               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let id = parts.queryItems?.first(where: { $0.name == "goal" })?.value,
+               let action = parts.queryItems?.first(where: { $0.name == "action" })?.value { onAction?(operation, id, action) }
+            else if let guide = LedgerMarkdown.reviewGuideID(url) { NotificationCenter.default.post(name: .openReviewGuide, object: guide) }
+            else if let goal = LedgerMarkdown.goalID(url) { NotificationCenter.default.post(name: .openGoalOnAnyHost, object: goal) }
+            else if TriggerLinks.open(url) {}
+            else if let assets, let file = LedgerMarkdown.attachmentFile(url, directory: assets) { NSWorkspace.shared.open(file) }
+            else if let assets, url.scheme == "ymux-asset", url.host == "file", let fetchAsset {
+                let path = String(url.path.dropFirst()), onError = onAttachmentError
+                Task { @MainActor in
+                    guard await fetchAsset(path), let file = LedgerMarkdown.attachmentFile(url, directory: assets) else {
+                        onError?("Couldn't download this attachment. Check the host connection and try again.")
+                        return
+                    }
+                    NSWorkspace.shared.open(file)
+                }
+            }
+            else if let safe = LedgerMarkdown.clickedLink(url) {
+                if let onLink { onLink(safe) } else { LocalLinks.open(safe) }
+            }
+        }
+        func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+            if KaTeX.answer(urlSchemeTask) { return }
+            if let assets, let url = urlSchemeTask.request.url, LedgerMarkdown.assetImageFile(url, directory: assets) == nil, let fetchAsset {
+                // Not mirrored yet: fetch it from the goal's host, then answer.
+                let id = ObjectIdentifier(urlSchemeTask), path = String(url.path.dropFirst())
+                Task { @MainActor in
+                    _ = await fetchAsset(path)
+                    guard !self.stopped.contains(id) else { self.stopped.remove(id); return }
+                    self.serve(urlSchemeTask)
+                }
+                return
+            }
+            serve(urlSchemeTask)
+        }
+        private func serve(_ urlSchemeTask: WKURLSchemeTask) {
+            do {
+                guard let assets, let url = urlSchemeTask.request.url, let file = LedgerMarkdown.assetImageFile(url, directory: assets) else { throw YmuxError.message("Image unavailable") }
+                let data = try Data(contentsOf: file)
+                urlSchemeTask.didReceive(URLResponse(url: url, mimeType: "image/png", expectedContentLength: data.count, textEncodingName: nil))
+                urlSchemeTask.didReceive(data); urlSchemeTask.didFinish()
+            } catch { urlSchemeTask.didFailWithError(error) }
+        }
+        func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) { stopped.insert(ObjectIdentifier(urlSchemeTask)) }
+    }
+}
+
+/// The discussion's views (#270): the one shown, and for a goal page a spare one, hidden, holding
+/// a page in the same document setup. A goal switch prepares the next goal's page in the spare
+/// (`prepare`): it's shown at alpha 0, the page replaced and scrolled in place, and once WebKit has
+/// put it on screen the window switches. The update that changes the title and panels also swaps
+/// the views (`flip`). The prepared discussion becomes visible when its native viewport settles.
+final class LedgerStack: NSView {
+    private(set) var current: ReadOnlyWebView
+    private(set) var currentBridge: LedgerWebView.Bridge
+    private(set) var spare: ReadOnlyWebView?
+    private(set) var spareBridge: LedgerWebView.Bridge?
+    /// Whether to wait for WebKit's presentation callback (private API) before a switch, or only
+    /// for two animation frames (with the 250 ms timer). The perf probe turns it off to check that path.
+    static let presentationCallback: Bool = {
+        #if DEBUG || YMUX_PROBE
+        return ProcessInfo.processInfo.environment["YMUX_PERF_NO_PRESENTATION_CALLBACK"] == nil
+        #else
+        return true
+        #endif
+    }()
+    /// Waits for a WebKit commit. The callers also set a deadline for covered windows.
+    fileprivate static func afterPresentation(_ view: WKWebView, then: @escaping () -> Void) {
+        let selector = NSSelectorFromString("_doAfterNextPresentationUpdate:")
+        if presentationCallback, view.responds(to: selector) {
+            let block: @convention(block) () -> Void = { then() }
+            view.perform(selector, with: block)
+        } else {
+            view.callAsyncJavaScript("await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(1))))", in: nil, in: .defaultClient) { _ in then() }
+        }
+    }
+    /// Both views use one store, so WebKit can keep them in one process.
+    private let store = WKWebsiteDataStore.nonPersistent()
+    /// The inline apps over the shown view's slots (#356), above both views.
+    private let overlay = InlineAppOverlay(frame: .zero)
+    private let listener = PageListener()
+    var appPage: InlineAppPage? {
+        didSet {
+            overlay.page = appPage
+            if (oldValue == nil) != (appPage == nil) || oldValue.map({ Set($0.apps.keys) }) != appPage.map({ Set($0.apps.keys) }) { requestSlots() }
+        }
+    }
+    init(bridge: LedgerWebView.Bridge, spare wantsSpare: Bool) {
+        currentBridge = bridge
+        current = ReadOnlyWebView(frame: .zero, configuration: Self.configuration(bridge, store: store, listener: listener))
+        super.init(frame: .zero)
+        overlay.frame = bounds; overlay.autoresizingMask = [.width, .height]
+        addSubview(overlay)
+        add(current, bridge: bridge)
+        listener.stack = self
+        if wantsSpare { bridge.onLoaded = { [weak self] in self?.refreshSpare() } }
+    }
+    /// Receives messages from the app's scripts in the two discussion views.
+    final class PageListener: NSObject, WKScriptMessageHandler {
+        weak var stack: LedgerStack?
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            MainActor.assumeIsolated {
+                if message.name == "ymuxLedgerChoice" { stack?.choiceClicked(message) }
+                else { stack?.slotsReported(message) }
+            }
+        }
+    }
+    private func choiceClicked(_ message: WKScriptMessage) {
+        guard message.webView === current, message.frameInfo.isMainFrame, message.world == .defaultClient,
+              let fields = message.body as? [String], fields.count >= 4,
+              fields[0] == currentBridge.identity, let index = Int(fields[2]) else { return }
+        let entry = fields[1]
+        let position = LedgerWebView.Bridge.ChoicePosition(entry: "entry-" + entry,
+                                                          viewportTop: current.convert(current.bounds, to: nil).maxY,
+                                                          windowSize: window?.frame.size)
+        if let reply = currentBridge.onChoice?(entry, index, Array(fields.dropFirst(3))) {
+            currentBridge.choiceReplies["entry-" + reply] = position
+        }
+    }
+
+    fileprivate func keepChoiceViewport(_ view: ReadOnlyWebView, from position: LedgerWebView.Bridge.ChoicePosition, identity: String) {
+        // SwiftUI lays out the shorter Needs-you panel as it publishes the new discussion.
+        // Read the new viewport after native layout, using its actual top in the window.
+        DispatchQueue.main.async { [weak self, weak view] in
+            guard let self, let view, view === current, currentBridge.identity == identity, let window else { return }
+            window.contentView?.layoutSubtreeIfNeeded()
+            let rise = window.frame.size == position.windowSize ? max(0, view.convert(view.bounds, to: nil).maxY - position.viewportTop) : 0
+            view.evaluateJavaScript(DiscussionPatch.compensateViewportRise(Double(rise), keeping: position.entry), completionHandler: nil)
+        }
+    }
+
+    fileprivate func slotsReported(_ message: WKScriptMessage) {
+        guard message.webView === current, message.world == InlineAppOverlay.world, let body = message.body as? [String: Any], let list = body["slots"] as? [[String: Any]] else { return }
+        func number(_ value: Any?) -> CGFloat { CGFloat((value as? NSNumber)?.doubleValue ?? 0) }
+        let reported = list.compactMap { item -> InlineAppOverlay.Slot? in
+            guard let key = item["key"] as? String, let snapshot = item["snapshot"] as? String else { return nil }
+            return InlineAppOverlay.Slot(key: key, snapshot: snapshot, frame: NSRect(x: number(item["x"]), y: number(item["y"]), width: number(item["w"]), height: number(item["h"])).integral)
+        }
+        overlay.update(reported, viewport: NSSize(width: number(body["w"]), height: number(body["h"])))
+        followVisibility()
+    }
+    /// Asks the shown page where its slots are now.
+    private func requestSlots() {
+        current.evaluateJavaScript("window.__ymuxReportAppSlots && window.__ymuxReportAppSlots()", in: nil, in: InlineAppOverlay.world, completionHandler: nil)
+    }
+    /// The apps are hidden while their page is (a goal switch hides it until it's in place).
+    private func followVisibility() {
+        let shown = !current.isHidden && current.alphaValue > 0
+        if overlay.isHidden == shown { overlay.isHidden = !shown }
+    }
+    /// A scroll an app's header, or an app with nothing to scroll, passes up (#356) scrolls the
+    /// discussion, as it would over the rest of the page.
+    /// The page itself passes up what it can't scroll; that one goes no further.
+    override func scrollWheel(with event: NSEvent) {
+        guard event.timestamp != forwardedScroll else { return }
+        forwardedScroll = event.timestamp
+        current.scrollWheel(with: event)
+    }
+    private var forwardedScroll: TimeInterval = -1
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // The page left the window: its apps stop (their state is saved), and start again with it.
+        if window == nil { overlay.clear() } else { requestSlots() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func accessibilityChildren() -> [Any]? { [current] }
+    private static func configuration(_ bridge: LedgerWebView.Bridge, store: WKWebsiteDataStore, listener: PageListener) -> WKWebViewConfiguration {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = store
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.setURLSchemeHandler(bridge, forURLScheme: "ymux-asset")
+        // ymux's own script, in a world of its own, reports where inline apps' slots are (#356).
+        configuration.userContentController.addUserScript(WKUserScript(source: InlineAppMarkup.slotScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: InlineAppOverlay.world))
+        configuration.userContentController.add(listener, contentWorld: InlineAppOverlay.world, name: "ymuxAppSlots")
+        configuration.userContentController.addUserScript(WKUserScript(source: LedgerChoiceScript.source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        configuration.userContentController.add(listener, contentWorld: .defaultClient, name: "ymuxLedgerChoice")
+        return configuration
+    }
+    private func add(_ view: ReadOnlyWebView, bridge: LedgerWebView.Bridge) {
+        view.navigationDelegate = bridge
+        view.setValue(false, forKey: "drawsBackground")
+        view.frame = bounds; view.autoresizingMask = [.width, .height]
+        addSubview(view, positioned: .below, relativeTo: overlay)
+        view.onVisibility = { [weak self] in self?.followVisibility() }
+    }
+    /// After the shown page loads: makes the spare (the same page, hidden, so a later switch can
+    /// replace it in place), or loads the shown page into an idle spare whose appearance (theme,
+    /// text size, width) is no longer the shown page's, which switches in place require.
+    private func refreshSpare() {
+        guard !currentBridge.html.isEmpty, !currentBridge.loading else { return }
+        let view: ReadOnlyWebView, bridge: LedgerWebView.Bridge
+        if let spare, let spareBridge {
+            guard spare.isHidden, !spareBridge.loading, spareBridge.head != currentBridge.head else { return }
+            view = spare; bridge = spareBridge
+        } else {
+            bridge = LedgerWebView.Bridge()
+            view = ReadOnlyWebView(frame: bounds, configuration: Self.configuration(bridge, store: store, listener: listener))
+            add(view, bridge: bridge)
+            view.isHidden = true; view.isSpare = true
+            spare = view; spareBridge = bridge
+            bridge.onLoaded = { [weak self] in self?.refreshSpare() }
+        }
+        bridge.ready = false
+        bridge.assets = currentBridge.assets; bridge.onAction = currentBridge.onAction
+        bridge.identity = currentBridge.identity; bridge.html = currentBridge.html; bridge.head = currentBridge.head; bridge.blocks = currentBridge.blocks
+        bridge.entryCount = currentBridge.entryCount; bridge.loading = true; bridge.scroll = -1
+        view.loadHTMLString(currentBridge.html, baseURL: nil)
+    }
+    /// Prepares goal `identity`'s page (as a new page opens it) in the spare view and calls `then`
+    /// once it's on screen (at alpha 0), so the window can switch. False, without calling `then`,
+    /// when the spare isn't ready for it.
+    func prepare(identity: String, thread: NextThreadHTML.Thread, entryCount: Int, assets: URL?, then: @escaping () -> Void) -> Bool {
+        guard let spare, let bridge = spareBridge, window != nil, !isHiddenOrHasHiddenAncestor else { return false }
+        bridge.ready = false; bridge.assets = assets
+        spare.alphaValue = 0; spare.isHidden = false
+        return bridge.switchInPlace(spare, identity: identity, head: thread.head, blocks: thread.blocks, html: thread.html, entryCount: entryCount,
+                                    anchor: nil, bottom: true) { [weak bridge] in bridge?.ready = true; then() }
+    }
+    /// Shows the spare's prepared page and hides the other view, which becomes the spare.
+    func flip() {
+        guard let spare, let bridge = spareBridge else { return }
+        let old = current, oldBridge = currentBridge
+        let focused = window?.firstResponder === old
+        current = spare; currentBridge = bridge
+        self.spare = old; spareBridge = oldBridge
+        bridge.ready = false; oldBridge.ready = false
+        current.isSpare = false; current.isHidden = false
+        old.isSpare = true; old.alphaValue = 0; old.isHidden = true
+        bridge.hide(current); bridge.show(current, preparedSize: current.bounds.size)
+        if focused { window?.makeFirstResponder(current) }
+        // The shown page changed: its apps are the new page's.
+        overlay.clear(); requestSlots()
+    }
+}
+
+/// A window's goal discussion, for switching goals in two steps (#270): see `LedgerStack`.
+@MainActor final class DiscussionHandle {
+    weak var stack: LedgerStack?
+    func show(identity: String, thread: NextThreadHTML.Thread, entryCount: Int, assets: URL?, then: @escaping () -> Void) -> Bool {
+        stack?.prepare(identity: identity, thread: thread, entryCount: entryCount, assets: assets, then: then) ?? false
+    }
+}

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Archive candidates</title>
+<!--
+  A ymux inline app (#356; docs/inline-apps.md): the user marks each project keep or archive,
+  adds a note where they want, and sends one reply with every choice. To use it, copy this file,
+  replace ITEMS with your own list (id, name, group, and an optional detail), and post:
+
+  ```ymux-app
+  {"path":"/absolute/path/to/your-copy.html","title":"Archive candidates","height":520}
+  ```
+
+  Everything is inline: no network, no external scripts or fonts. It also opens in a browser,
+  where Send shows the message instead of posting it.
+-->
+<style>
+  :root { --bg: var(--ymux-background, #fff); --fg: var(--ymux-text, #1d1d1f); --muted: var(--ymux-secondary-text, #6e6e73);
+          --accent: var(--ymux-accent, #0a84ff); --line: var(--ymux-border, rgba(0,0,0,.12)); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.4 var(--ymux-font, -apple-system, system-ui, sans-serif); }
+  body { display: flex; flex-direction: column; height: 100vh; }
+  header { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header .counts { color: var(--muted); margin-right: auto; }
+  input[type=search] { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; min-width: 0; flex: 0 1 160px; }
+  button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  main { overflow: auto; flex: 1; padding: 0 12px 12px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 0 4px; display: flex; gap: 8px; align-items: center; }
+  h2 button { font-size: 11px; padding: 1px 6px; text-transform: none; letter-spacing: 0; }
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 6px 0; border-bottom: 1px solid var(--line); align-items: center; }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
+  .detail { color: var(--muted); font-size: 12px; }
+  .choice { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .choice button { border: 0; border-radius: 0; padding: 3px 10px; }
+  .choice button + button { border-left: 1px solid var(--line); }
+  .choice button[aria-pressed=true] { background: var(--accent); color: #fff; }
+  .choice button.archive[aria-pressed=true] { background: #c9472b; }
+  .note { grid-column: 1 / -1; font: inherit; color: inherit; background: transparent; border: 1px dashed var(--line); border-radius: 6px; padding: 3px 8px; width: 100%; }
+  .note:placeholder-shown { border-color: transparent; }
+  .row:hover .note:placeholder-shown, .note:focus { border-color: var(--line); }
+  .status { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="counts" id="counts"></span>
+  <input type="search" id="filter" placeholder="Filter" aria-label="Filter projects">
+  <button id="send" class="primary">Send choices</button>
+</header>
+<main id="list" aria-live="polite"></main>
+<script>
+// The agent's list. Replace it: id (stable), name, group, detail (optional), suggestion ("keep" or "archive").
+const ITEMS = (() => {
+  const groups = [["Not touched in 6 months", "archive"], ["Done goals only", "archive"], ["Unclear", "keep"]];
+  const names = ["anki-tools", "blog-drafts", "budget-2024", "calendar-sync", "cv-site", "dotfiles-old", "elm-sandbox", "flashcards-ja", "garden-log", "gpu-notes",
+    "habit-tracker", "home-lab", "ios-widget", "japanese-reader", "k8s-play", "latex-cv", "llm-evals", "maps-export", "music-theory", "newsletter",
+    "notes-site", "obsidian-plugins", "photo-sort", "piano-practice", "podcast-notes", "quant-notes", "reading-list", "recipes", "rust-cli", "scanner-ocr",
+    "shell-scripts", "side-quests", "sketchbook", "sleep-data", "spaced-rep", "sql-drills", "startup-ideas", "stats-course", "swift-ui-lab", "tax-2023",
+    "terminal-theme", "travel-2025", "typing-drills", "ukulele", "unity-toy", "vim-config", "vocab-builder", "wallpapers", "weather-bot", "web-scraper",
+    "wiki-import", "workout-log", "writing-prompts", "xmux-old", "yaml-lint", "youtube-notes", "zettel-tools", "zig-learn", "audio-tools", "bike-routes",
+    "chess-openings", "coffee-log", "data-viz", "dns-notes", "ebook-tools", "font-lab", "git-hooks", "home-budget", "image-diff", "job-search"];
+  return names.map((name, i) => {
+    const [group, suggestion] = groups[i < 30 ? 0 : i < 55 ? 1 : 2];
+    return { id: name, name, group, suggestion, detail: (i % 3 === 0 ? "No goal or edit since " : "Last activity ") + (2023 + (i % 3)) + "-" + String(1 + (i % 12)).padStart(2, "0") };
+  });
+})();
+
+const host = window.ymux; // undefined when opened in a browser
+// Saved choices: { decisions: { id: "keep" | "archive" }, notes: { id: text } }.
+let saved = (host && host.state) || { decisions: {}, notes: {} };
+saved.decisions = saved.decisions || {}; saved.notes = saved.notes || {};
+const decision = (item) => saved.decisions[item.id] || item.suggestion;
+let saveTimer = null;
+const save = () => {
+  if (!host) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => host.setState(saved).catch((e) => setStatus("Not saved: " + e.message)), 250);
+};
+const setStatus = (text) => { document.getElementById("counts").textContent = text; };
+
+function counts() {
+  const archive = ITEMS.filter((i) => decision(i) === "archive").length;
+  const notes = ITEMS.filter((i) => (saved.notes[i.id] || "").trim()).length;
+  setStatus(`${ITEMS.length} projects · ${archive} to archive · ${ITEMS.length - archive} to keep · ${notes} notes`);
+}
+
+function render() {
+  const query = document.getElementById("filter").value.trim().toLowerCase();
+  const list = document.getElementById("list");
+  list.textContent = "";
+  for (const group of [...new Set(ITEMS.map((i) => i.group))]) {
+    const items = ITEMS.filter((i) => i.group === group && (!query || i.name.toLowerCase().includes(query) || (saved.notes[i.id] || "").toLowerCase().includes(query)));
+    if (!items.length) continue;
+    const heading = document.createElement("h2");
+    heading.textContent = `${group} (${items.length})`;
+    for (const value of ["keep", "archive"]) {
+      const all = document.createElement("button");
+      all.textContent = value === "keep" ? "Keep all" : "Archive all";
+      all.onclick = () => { for (const i of items) saved.decisions[i.id] = value; save(); render(); };
+      heading.append(all);
+    }
+    list.append(heading);
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.className = "row"; row.dataset.id = item.id;
+      const label = document.createElement("div");
+      label.innerHTML = `<div class="name"></div><div class="detail"></div>`;
+      label.querySelector(".name").textContent = item.name;
+      label.querySelector(".detail").textContent = item.detail || "";
+      const choice = document.createElement("div");
+      choice.className = "choice"; choice.setAttribute("role", "group"); choice.setAttribute("aria-label", item.name);
+      for (const value of ["keep", "archive"]) {
+        const button = document.createElement("button");
+        button.className = value; button.textContent = value === "keep" ? "Keep" : "Archive";
+        button.setAttribute("aria-pressed", String(decision(item) === value));
+        button.onclick = () => { saved.decisions[item.id] = value; save(); render(); };
+        choice.append(button);
+      }
+      const note = document.createElement("input");
+      note.className = "note"; note.placeholder = "Add a note"; note.value = saved.notes[item.id] || "";
+      note.setAttribute("aria-label", "Note for " + item.name);
+      note.oninput = () => { saved.notes[item.id] = note.value; save(); counts(); };
+      row.append(label, choice, note);
+      list.append(row);
+    }
+  }
+  counts();
+}
+
+document.getElementById("filter").oninput = render;
+document.getElementById("send").onclick = async () => {
+  const decisions = ITEMS.map((i) => ({ id: i.id, decision: decision(i), note: (saved.notes[i.id] || "").trim() || undefined }));
+  const archive = decisions.filter((d) => d.decision === "archive");
+  const noted = decisions.filter((d) => d.note);
+  const text = `Archive ${archive.length} of ${ITEMS.length} projects; keep the other ${ITEMS.length - archive.length}.`
+    + (noted.length ? `\n\nNotes:\n` + noted.map((d) => `- ${d.id} (${d.decision}): ${d.note}`).join("\n") : "");
+  const data = { archive: archive.map((d) => d.id), keep: decisions.filter((d) => d.decision === "keep").map((d) => d.id), notes: Object.fromEntries(noted.map((d) => [d.id, d.note])) };
+  if (!host) { alert(text + "\n\n" + JSON.stringify(data, null, 2)); return; }
+  const button = document.getElementById("send");
+  button.disabled = true;
+  try {
+    const result = await host.sendMessage({ text, data, title: "Archive candidates" });
+    if (result === "sent") button.textContent = "Sent";
+    else if (result === "composer") button.textContent = "In the reply box";
+  } catch (e) { setStatus("Couldn't send: " + e.message); }
+  finally { button.disabled = false; }
+};
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,52 @@
+diff --git a/include/ghostty.h b/include/ghostty.h
+index 9a12b9c..9b8eda7 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -1235,6 +1235,7 @@ GHOSTTY_API void ghostty_surface_complete_clipboard_request(
+ GHOSTTY_API void ghostty_surface_deny_clipboard_request(ghostty_surface_t,
+                                                            void*);
+ GHOSTTY_API bool ghostty_surface_has_selection(ghostty_surface_t);
++GHOSTTY_API bool ghostty_surface_clear_selection(ghostty_surface_t);
+ GHOSTTY_API bool ghostty_surface_read_selection(ghostty_surface_t, ghostty_text_s*);
+ GHOSTTY_API bool ghostty_surface_read_text(ghostty_surface_t,
+                                               ghostty_selection_s,
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 369bb23..6cb7abd 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -2163,6 +2163,16 @@ pub fn hasSelection(self: *const Surface) bool {
+     return self.io.terminal.screens.active.selection != null;
+ }
+ 
++/// Clears the selection, returning whether there was one. (ymux patch)
++pub fn clearSelection(self: *Surface) !bool {
++    self.renderer_state.mutex.lockUncancelable(global.io());
++    defer self.renderer_state.mutex.unlock(global.io());
++    if (self.io.terminal.screens.active.selection == null) return false;
++    try self.setSelection(null);
++    try self.queueRender();
++    return true;
++}
++
+ /// Returns the selected text. This is allocated.
+ pub fn selectionString(self: *Surface, alloc: Allocator) !?[:0]const u8 {
+     self.renderer_state.mutex.lockUncancelable(global.io());
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+index 697f0a7..1c49b6b 100644
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -1904,6 +1904,14 @@ pub const CAPI = struct {
+         return surface.core_surface.hasSelection();
+     }
+ 
++    /// Clears the user selection, if any. (ymux patch)
++    export fn ghostty_surface_clear_selection(surface: *Surface) bool {
++        return surface.core_surface.clearSelection() catch |err| {
++            log.warn("error clearing selection err={}", .{err});
++            return false;
++        };
++    }
++
+     /// Same as ghostty_surface_read_text but reads from the user selection,
+     /// if any.
+     export fn ghostty_surface_read_selection(

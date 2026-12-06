@@ -1,0 +1,68 @@
+import XCTest
+import YmuxProtocol
+
+/// The wire format and the faulty test pipe, without a host.
+final class HostProtocolTests: XCTestCase {
+    func testPiAndUnknownProviderStringsDoNotBreakGoalManagerOrModelDecoding() throws {
+        for provider in ["pi", "future-harness"] {
+            let session = HostAPI.SessionSummary(id: "s", title: "Lead", isLead: true, provider: provider, model: "vendor/model", phase: "idle", phaseTitle: "Idle")
+            let manager = HostAPI.ManagerState(sessionID: "s", title: "Manager", provider: provider, model: "vendor/model", phase: "idle", phaseTitle: "Idle", running: false, clears: 0, total: 0)
+            let model = HostAPI.ModelRef(provider: provider, model: "vendor/model", effort: "low")
+            XCTAssertEqual(try HostJSON.decoder().decode(HostAPI.SessionSummary.self, from: HostJSON.encoder().encode(session)).provider, provider)
+            XCTAssertEqual(try HostJSON.decoder().decode(HostAPI.ManagerState.self, from: HostJSON.encoder().encode(manager)).provider, provider)
+            XCTAssertEqual(try HostJSON.decoder().decode(HostAPI.ModelRef.self, from: HostJSON.encoder().encode(model)).provider, provider)
+        }
+    }
+
+    func testModelRefreshWarningsAreOptionalAndOlderClientsIgnoreThem() throws {
+        let old = Data(#"{"models":[]}"#.utf8)
+        XCTAssertNil(try HostJSON.decoder().decode(HostAPI.Models.self, from: old).warnings)
+        let encoded = try HostJSON.encoder().encode(HostAPI.Models(models: [], warnings: ["Pi: query failed"]))
+        struct OldModels: Decodable { let models: [HostAPI.Model] }
+        XCTAssertEqual(try HostJSON.decoder().decode(OldModels.self, from: encoded).models, [])
+        XCTAssertEqual(try HostJSON.decoder().decode(HostAPI.Models.self, from: encoded).warnings, ["Pi: query failed"])
+    }
+
+    func testMessagesRoundTripWithDatesToTheMillisecond() throws {
+        let date = Date(timeIntervalSince1970: 1_800_000_000.123)
+        let entry = HostAPI.Entry(id: "e", author: "You", authorID: "human", kind: "reply", markdown: "**hi**\nthere", actions: [], quotedAction: nil,
+                                  createdAt: date, editedAt: nil, deletedAt: nil, revision: 0)
+        let data = try HostJSON.encoder().encode(HostAPI.DiscussionAppended(revision: 3, goalID: "g", entries: [entry]))
+        let line = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(line.contains("\n"), "one message per line")
+        XCTAssertTrue(line.contains("\"createdAt\":\"2027-01-15T08:00:00.123Z\""), line)
+        let back = try HostJSON.decoder().decode(HostAPI.DiscussionAppended.self, from: data)
+        XCTAssertEqual(back.entries[0].markdown, "**hi**\nthere")
+        XCTAssertEqual(back.entries[0].createdAt.timeIntervalSince1970, date.timeIntervalSince1970, accuracy: 0.001)
+        XCTAssertNoThrow(try HostJSON.decoder().decode(HostAPI.Check.self, from: Data(#"{"id":"c","condition":"x","method":"y","nextCheck":"2027-01-15T08:00:00Z"}"#.utf8)), "whole seconds decode too")
+    }
+
+    private func received(_ end: HostConnection, _ count: Int) async -> [String] {
+        var lines: [String] = []
+        for _ in 0..<count { guard let line = await end.receive() else { break }; lines.append(line) }
+        return lines
+    }
+
+    func testThePipeLosesRepeatsReordersAndDelaysLines() async {
+        let pipe = MemoryPipe(toClient: { line, _ in
+            switch line { case "drop": .drop; case "twice": .duplicate; case "swap": .holdForNext; case "late": .delay(0.05); default: .deliver }
+        })
+        for line in ["a", "drop", "twice", "swap", "b", "late", "c"] { pipe.host.send(line) }
+        let lines = await received(pipe.client, 7)
+        XCTAssertEqual(lines, ["a", "twice", "twice", "b", "swap", "c", "late"])
+        pipe.client.send("to host")
+        let toHost = await pipe.host.receive()
+        XCTAssertEqual(toHost, "to host")
+    }
+
+    func testACutEndsBothSidesAndLosesWhatFollows() async {
+        let pipe = MemoryPipe(toHost: { line, _ in line == "cut" ? .cut : .deliver })
+        let waiting = Task { await pipe.client.receive() }
+        pipe.client.send("cut")
+        let host = await pipe.host.receive(), client = await waiting.value
+        XCTAssertNil(host); XCTAssertNil(client); XCTAssertTrue(pipe.isClosed)
+        pipe.host.send("after")
+        let after = await pipe.client.receive()
+        XCTAssertNil(after)
+    }
+}

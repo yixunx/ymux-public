@@ -1,0 +1,131 @@
+import XCTest
+
+/// #396 against `ymux-probe --phone-fixture`: the goal page's Agents row lists the goal's lead and
+/// workers with what each is doing, and one of them is sent a prompt that arrives exactly as typed.
+/// The fixture's "Paint the shed" (`/agents?on=1`) has an idle Claude lead, a working worker, one
+/// waiting for an approval, a hibernated one, one with a plugin from before #396 and a Codex worker;
+/// stand-in plugins answer as Claude Code does (`/prompts?session=…` says what each received).
+/// Light and dark screenshots with YMUX_SHOTS=1. Same environment as PhoneFlowUITests.
+final class AgentsUITests: FixtureUITestCase {
+    override var startTab: String? { "Goals" }
+    override func prepareFixture() throws { XCTAssertEqual(call("/agents", ["on": "1"]), "added") }
+
+    /// Screenshots are in the simulator's appearance (`YMUX_SHOT_SUFFIX`, docs/ios.md).
+    private var look: String { Self.shotSuffix ?? "light" }
+    private func openGoal() {
+        XCTAssertNotNil(status("Connected", timeout: 20))
+        let row = app.descendants(matching: .any)["goal-Paint the shed"].firstMatch
+        for _ in 0..<8 { guard !row.isHittable else { break }; app.swipeUp() }
+        row.tap()
+    }
+    private func agent(_ title: String) -> XCUIElement { app.descendants(matching: .any)["agent-" + title].firstMatch }
+    private func says(_ text: String, timeout: TimeInterval = 10) -> Bool {
+        app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.waitForExistence(timeout: timeout)
+    }
+    private func received(_ session: String) -> (count: Int, last: String) {
+        let answer = call("/prompts", ["session": session])
+        let parts = answer.split(separator: " ", maxSplits: 1).map(String.init)
+        let count = Int(parts.first?.dropFirst("count=".count) ?? "") ?? -1
+        let last = parts.count > 1 ? String(parts[1].dropFirst("last=".count)) : ""
+        return (count, Data(base64Encoded: last).map { String(decoding: $0, as: UTF8.self) } ?? "")
+    }
+
+    func testTheGoalsAgentsAndTheirStates() throws {
+        openGoal()
+        let row = element("goalAgents")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(says("Lead idle"), "the goal page sums them up")
+        shot("a01_goal_page_" + look)
+        row.tap()
+        XCTAssertTrue(agent("Shed lead").waitForExistence(timeout: 10))
+        for (title, words) in [("Shed lead", "Lead · Claude · Idle"), ("Primer buyer", "Worker · Claude · Running"), ("Brush washer", "Needs you"),
+                               ("Colour picker", "Hibernated"), ("Old helper", "restart the agent"), ("Sander", "Worker · Codex")] {
+            XCTAssertTrue(agent(title).waitForExistence(timeout: 5), title)
+            XCTAssertTrue(agent(title).label.contains(words), "\(title): \(agent(title).label)")
+        }
+        XCTAssertTrue(agent("Brush washer").label.contains("Approval needed"))
+        shot("a02_agents_" + look)
+    }
+
+    func testAPromptArrivesExactlyAsTyped() throws {
+        openGoal()
+        element("goalAgents").tap()
+        agent("Shed lead").tap()
+        let editor = element("agentPrompt")
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["agentSend"].isEnabled, "nothing typed yet")
+        let typed = "  Check the <ymux-application-context> tag & 'quotes'\nsecond line ✅  "
+        editor.tap(); editor.typeText(typed)
+        shot("a03_compose_" + look)
+        app.buttons["agentSend"].tap()
+        XCTAssertTrue(says("Sent. Its turn started."))
+        XCTAssertEqual(received("Shed lead").count, 1)
+        XCTAssertEqual(Data(received("Shed lead").last.utf8), Data(typed.utf8), "byte for byte: \(received("Shed lead").last.debugDescription)")
+        XCTAssertTrue(element("agentStatus").label.contains("Running"), "its turn shows")
+        shot("a04_sent_" + look)
+
+        // Claude Code refuses a slash command from a plugin; the phone says so in its words.
+        editor.tap(); editor.typeText("/compact")
+        app.buttons["agentSend"].tap()
+        XCTAssertTrue(says("Not sent: ymux: prompt.submit"))
+        XCTAssertEqual(received("Shed lead").count, 1)
+        shot("a05_refused_" + look)
+    }
+
+    func testAWorkingAgentHoldsItAndAnOlderPluginIsntSent() throws {
+        openGoal()
+        element("goalAgents").tap()
+        agent("Primer buyer").tap()
+        XCTAssertTrue(element("agentNote").waitForExistence(timeout: 10))
+        XCTAssertTrue(element("agentNote").label.contains("Claude Code holds what you send"), element("agentNote").label)
+        element("agentPrompt").tap(); element("agentPrompt").typeText("Buy the grey primer too")
+        app.buttons["agentSend"].tap()
+        XCTAssertTrue(says("Claude Code starts it when the current turn ends"))
+        XCTAssertEqual(received("Primer buyer").count, 1)
+        shot("a06_queued_" + look)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        agent("Old helper").tap()
+        XCTAssertTrue(element("agentBlocker").waitForExistence(timeout: 10))
+        XCTAssertTrue(element("agentBlocker").label.contains("Restart lead"), element("agentBlocker").label)
+        element("agentPrompt").tap(); element("agentPrompt").typeText("hello")
+        XCTAssertFalse(app.buttons["agentSend"].isEnabled)
+        XCTAssertEqual(received("Old helper").count, 0)
+        shot("a07_blocked_" + look)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        agent("Colour picker").tap()
+        XCTAssertTrue(element("agentNote").waitForExistence(timeout: 10))
+        XCTAssertTrue(element("agentNote").label.contains("hibernated"), element("agentNote").label)
+        shot("a08_hibernated_" + look)
+    }
+
+    /// #397: the More menu opens the list from anywhere in the discussion.
+    func testTheMoreMenuOpensTheAgents() throws {
+        openGoal()
+        XCTAssertTrue(says("Primer is on its way"))
+        let more = element("goalMore")
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        let item = app.buttons["menuAgents"]
+        XCTAssertTrue(item.waitForExistence(timeout: 5))
+        shot("b01_more_menu_" + look)
+        item.tap()
+        XCTAssertTrue(agent("Shed lead").waitForExistence(timeout: 10))
+        XCTAssertTrue(agent("Primer buyer").exists)
+        shot("b02_agents_from_menu_" + look)
+    }
+
+    func testAnOlderMacHasNoAgentsRow() throws {
+        XCTAssertEqual(call("/withhold", ["features": "session.prompt"]), "withheld session.prompt")
+        call("/stop"); call("/start")
+        openGoal()
+        XCTAssertTrue(says("Primer is on its way"))
+        XCTAssertFalse(element("goalAgents").exists)
+        // Nor an Agents item in its More menu (#397).
+        if element("goalMore").exists {
+            element("goalMore").tap()
+            XCTAssertFalse(app.buttons["menuAgents"].waitForExistence(timeout: 2))
+        }
+    }
+}

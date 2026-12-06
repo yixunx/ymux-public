@@ -1,0 +1,339 @@
+import XCTest
+@testable import YmuxCore
+import YmuxProtocol
+
+/// #356: the owning host copies an agent's app into the discussion when it saves the entry,
+/// keeps the app's state beside the copy, and follows the entry's edits, deletion and Clear.
+@MainActor final class InlineAppStoreTests: XCTestCase {
+    nonisolated(unsafe) private var roots: [URL] = []
+    nonisolated(unsafe) private var pipes: [MemoryPipe] = []
+    override func tearDown() { for root in roots { try? FileManager.default.removeItem(at: root) }; roots = []; pipes = [] }
+
+    private struct Setup { let c: Coordinator; let root: URL; let goalID: String; let owner: String }
+    /// A goal whose discussion folder is under `root`, with `root` resolved (`/private/var/…`), so
+    /// the apps' paths have no symbolic link in them.
+    private func fixture() throws -> Setup {
+        let base = URL(fileURLWithPath: InlineAppFiles.realPath(FileManager.default.temporaryDirectory.path)!)
+        let root = base.appendingPathComponent("ymux-inline-apps-" + UUID().uuidString)
+        roots.append(root)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let c = try Coordinator(directory: root.appendingPathComponent("data"))
+        let owner = Session(projectID: root.path, title: "Owner", workspace: root.path, manager: true)
+        c.state.sessions = [owner]
+        let goal = try c.updateGoal(managerID: owner.id, args: ["title": "Archive candidates"])
+        return Setup(c: c, root: root, goalID: goal.id, owner: owner.id)
+    }
+    private func app(_ s: Setup, _ name: String = "app.html", html: String = "<!doctype html><p>Pick</p>") throws -> URL {
+        let url = s.root.appendingPathComponent(name)
+        try Data(html.utf8).write(to: url)
+        return url
+    }
+    private func block(_ path: String, title: String = "Pick", extra: String = "") -> String {
+        "```ymux-app\n{\"path\":\"\(path)\",\"title\":\"\(title)\",\"height\":300\(extra)}\n```"
+    }
+    @discardableResult private func post(_ s: Setup, _ message: String) throws -> GoalLedgerEntry {
+        _ = try s.c.updateGoal(managerID: s.owner, args: ["goal_id": s.goalID, "expected_revision": s.c.state.goals!.first { $0.id == s.goalID }!.revision, "ledger_message": message])
+        return s.c.goalLedger(s.goalID).last!
+    }
+    private func assets(_ s: Setup) -> URL { s.c.goalLedgerURL(s.goalID)!.deletingLastPathComponent() }
+    private func blocks(_ entry: GoalLedgerEntry) -> [InlineApp.Block] { InlineApp.fences(in: entry.body).compactMap(\.block) }
+
+    func testSavingAnAgentEntryCopiesItsApp() async throws {
+        let s = try fixture()
+        let source = try app(s)
+        let entry = try post(s, "Choose what to archive.\n\n" + block(source.path, extra: ",\"snapshot\":\"assets/x\",\"error\":\"agent wrote this\""))
+        let saved = try XCTUnwrap(blocks(entry).first)
+        let snapshot = try XCTUnwrap(saved.snapshot)
+        XCTAssertTrue(InlineApp.isSnapshotPath(snapshot), snapshot)
+        XCTAssertTrue(snapshot.hasPrefix("assets/" + s.goalID + "/"))
+        XCTAssertNil(saved.error)
+        XCTAssertEqual(saved.path, source.path)
+        XCTAssertTrue(entry.body.hasPrefix("Choose what to archive.\n\n```ymux-app\n"))
+        // The copy is what later opens show, also after the file moved.
+        try FileManager.default.removeItem(at: source)
+        let ref = InlineApp.Ref(surface: .goal(s.goalID), entryID: entry.id, index: 0)
+        let html = try await s.c.inlineAppSnapshot(ref, snapshot: snapshot)
+        XCTAssertEqual(String(decoding: html, as: UTF8.self), "<!doctype html><p>Pick</p>")
+        let noState = try await s.c.inlineAppState(ref)
+        XCTAssertNil(noState)
+        // The archive keeps the block, so the Markdown record names the app.
+        s.c.flushLedgerExports()
+        XCTAssertTrue(try String(contentsOf: s.c.goalLedgerURL(s.goalID)!, encoding: .utf8).contains(snapshot))
+    }
+
+    func testFilesThatArentAllowedGetAnErrorInsteadOfACopy() throws {
+        let s = try fixture()
+        let real = try app(s)
+        let folder = s.root.appendingPathComponent("folder.html")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let link = s.root.appendingPathComponent("link.html")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let linkedFolder = s.root.appendingPathComponent("linked")
+        try FileManager.default.createSymbolicLink(at: linkedFolder, withDestinationURL: s.root)
+        let big = s.root.appendingPathComponent("big.html")
+        try Data(count: InlineApp.maximumHTMLBytes + 1).write(to: big)
+        let text = try app(s, "notes.txt")
+        let cases: [(String, String)] = [
+            ("app.html", "absolute"), (s.root.path + "/../" + s.root.lastPathComponent + "/app.html", "`..`"), (folder.path, "regular file"),
+            (link.path, "symbolic link"), (linkedFolder.path + "/app.html", "symbolic link"), (big.path, "10 MiB"),
+            (text.path, ".html"), (s.root.appendingPathComponent("missing.html").path, "doesn't exist"),
+        ]
+        for (path, reason) in cases {
+            let entry = try post(s, block(path))
+            let saved = try XCTUnwrap(blocks(entry).first, path)
+            XCTAssertNil(saved.snapshot, path)
+            XCTAssertTrue(saved.error?.contains(reason) == true, "\(path): \(saved.error ?? "no error")")
+        }
+        // Only the first four apps of an entry are copied.
+        let many = try post(s, (0..<5).map { _ in block(real.path) }.joined(separator: "\n\n"))
+        XCTAssertEqual(blocks(many).map { $0.snapshot != nil }, [true, true, true, true, false])
+        XCTAssertTrue(blocks(many)[4].error?.contains("at most 4") == true)
+        // A user's reply is never prepared: its block stays text.
+        try s.c.postGoalLedgerReply(s.goalID, text: block(real.path))
+        XCTAssertNil(blocks(s.c.goalLedger(s.goalID).last!).first?.snapshot)
+    }
+
+    func testStateIsKeptBesideTheCopyAndFollowsEditsAndDeletion() async throws {
+        let s = try fixture()
+        let entry = try post(s, "Intro\n\n" + block(try app(s).path))
+        let ref = InlineApp.Ref(surface: .goal(s.goalID), entryID: entry.id, index: 0)
+        try await s.c.setInlineAppState(ref, snapshot: try XCTUnwrap(blocks(entry).first?.snapshot), state: #"{"keep":[1]}"#)
+        let restored = try await s.c.inlineAppState(ref)
+        XCTAssertEqual(restored, #"{"keep":[1]}"#)
+        for bad in ["{oops", "\"" + String(repeating: "x", count: InlineApp.maximumStateBytes) + "\""] {
+            do { try await s.c.setInlineAppState(ref, snapshot: blocks(entry).first?.snapshot ?? "", state: bad); XCTFail("saved \(bad.prefix(10))") } catch {}
+        }
+        let snapshot = try XCTUnwrap(blocks(entry).first?.snapshot)
+        let folder = assets(s).appendingPathComponent(InlineApp.snapshotFolder(snapshot)!)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("state.json").path))
+
+        // Editing the text around the app keeps its state; changing the block starts it over.
+        try s.c.editGoalLedgerComment(s.goalID, entryID: entry.id, text: entry.body.replacingOccurrences(of: "Intro", with: "Changed intro"), expectedRevision: 0)
+        let kept = try await s.c.inlineAppState(ref)
+        XCTAssertEqual(kept, #"{"keep":[1]}"#)
+        var edited = s.c.goalLedger(s.goalID).last!
+        try s.c.editGoalLedgerComment(s.goalID, entryID: entry.id, text: edited.body.replacingOccurrences(of: "\"title\":\"Pick\"", with: "\"title\":\"Pick again\""), expectedRevision: 1)
+        let reset = try await s.c.inlineAppState(ref)
+        XCTAssertNil(reset)
+        edited = s.c.goalLedger(s.goalID).last!
+        XCTAssertEqual(blocks(edited).first?.snapshot, snapshot, "The copy stays")
+        // A snapshot typed into an edit isn't taken: only ymux makes copies.
+        let other = try post(s, block(try app(s, "other.html").path))
+        let otherSnapshot = try XCTUnwrap(blocks(other).first?.snapshot)
+        try s.c.editGoalLedgerComment(s.goalID, entryID: entry.id, text: edited.body + "\n\n" + block("/x.html", extra: ",\"snapshot\":\"\(otherSnapshot)\""), expectedRevision: 2)
+        let stolen = blocks(s.c.goalLedger(s.goalID).first { $0.id == entry.id }!)
+        XCTAssertEqual(stolen.count, 2)
+        XCTAssertNil(stolen[1].snapshot)
+        XCTAssertNotNil(stolen[1].error)
+
+        // Deleting the entry removes the copy and the state; the app is gone.
+        try s.c.deleteGoalLedgerComment(s.goalID, entryID: entry.id, expectedRevision: 3)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        do { _ = try await s.c.inlineAppState(ref); XCTFail("The deleted entry's app answered") } catch {}
+        // The other entry's copy is untouched.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: assets(s).appendingPathComponent(otherSnapshot).path))
+    }
+
+    /// A save for a copy the app no longer runs (it was reloaded, or an edit moved its block) is refused.
+    func testAStaleAppCantSaveIntoItsSuccessor() async throws {
+        let s = try fixture()
+        let entry = try post(s, block(try app(s).path))
+        let ref = InlineApp.Ref(surface: .goal(s.goalID), entryID: entry.id, index: 0)
+        let old = try XCTUnwrap(blocks(entry).first?.snapshot)
+        try await s.c.reloadInlineApp(ref)
+        do { try await s.c.setInlineAppState(ref, snapshot: old, state: "[1]"); XCTFail("saved into the reloaded app") } catch {}
+        let state = try await s.c.inlineAppState(ref)
+        XCTAssertNil(state)
+    }
+
+    /// Agent text ymux doesn't prepare can't name a copy, nor can an entry name another goal's.
+    func testForgedSnapshotsNameNoApp() async throws {
+        let s = try fixture()
+        let victim = try post(s, block(try app(s).path))
+        let snapshot = try XCTUnwrap(blocks(victim).first?.snapshot)
+        // The lead's new description, shown as an "Updated goal description" entry, isn't prepared.
+        _ = try s.c.updateGoal(managerID: s.owner, args: ["goal_id": s.goalID, "expected_revision": s.c.state.goals!.first { $0.id == s.goalID }!.revision,
+                                                     "detail": "New plan\n\n" + block("/x.html", extra: ",\"snapshot\":\"\(snapshot)\"")])
+        let described = try XCTUnwrap(s.c.goalLedger(s.goalID).last { $0.body.hasPrefix("Updated goal description") })
+        XCTAssertNil(blocks(described).first?.snapshot)
+        do { _ = try s.c.inlineAppEntry(InlineApp.Ref(surface: .goal(s.goalID), entryID: described.id, index: 0)); XCTFail() } catch {}
+        // Another goal in the same project, sharing the discussion folder.
+        let other = try s.c.updateGoal(managerID: s.owner, args: ["title": "Other goal"])
+        XCTAssertFalse(InlineApp.snapshot(snapshot, belongsTo: .goal(other.id)))
+        XCTAssertTrue(InlineApp.snapshot(snapshot, belongsTo: .goal(s.goalID)))
+        XCTAssertFalse(LedgerMarkdown.readableTargets(victim, surface: .goal(other.id)).contains(snapshot))
+    }
+
+    #if !os(Linux)
+    /// A FIFO in the app's place is refused at once instead of blocking the host.
+    func testAFIFOIsRefusedWithoutWaiting() throws {
+        let s = try fixture()
+        let fifo = s.root.appendingPathComponent("pipe.html")
+        XCTAssertEqual(mkfifo(fifo.path, 0o600), 0)
+        let start = Date()
+        let entry = try post(s, block(fifo.path))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+        XCTAssertTrue(blocks(entry).first?.error?.contains("regular file") == true, blocks(entry).first?.error ?? "")
+    }
+    #endif
+
+    func testRemovingTheBlockInAnEditRemovesItsCopy() throws {
+        let s = try fixture()
+        let entry = try post(s, "Intro\n\n" + block(try app(s).path))
+        let snapshot = try XCTUnwrap(blocks(entry).first?.snapshot)
+        try s.c.editGoalLedgerComment(s.goalID, entryID: entry.id, text: "Intro only", expectedRevision: 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: assets(s).appendingPathComponent(snapshot).path))
+    }
+
+    func testReloadCopiesTheSourceAgainAndStartsTheStateOver() async throws {
+        let s = try fixture()
+        let source = try app(s)
+        let entry = try post(s, block(source.path))
+        let ref = InlineApp.Ref(surface: .goal(s.goalID), entryID: entry.id, index: 0)
+        let first = try XCTUnwrap(blocks(entry).first?.snapshot)
+        try await s.c.setInlineAppState(ref, snapshot: first, state: "[1]")
+        try Data("<p>Version 2</p>".utf8).write(to: source)
+        let revision = s.c.state.goals!.first { $0.id == s.goalID }!.revision
+        try await s.c.reloadInlineApp(ref)
+        let reloaded = s.c.goalLedger(s.goalID).last!
+        let second = try XCTUnwrap(blocks(reloaded).first?.snapshot)
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(reloaded.revision, 1, "Clients redraw the entry")
+        XCTAssertNil(reloaded.editedAt)
+        XCTAssertGreaterThan(s.c.state.goals!.first { $0.id == s.goalID }!.revision, revision)
+        let html = try await s.c.inlineAppSnapshot(ref, snapshot: second)
+        XCTAssertEqual(String(decoding: html, as: UTF8.self), "<p>Version 2</p>")
+        let state = try await s.c.inlineAppState(ref)
+        XCTAssertNil(state)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: assets(s).appendingPathComponent(first).path))
+        // A source that's gone: Reload refuses and the app keeps its copy.
+        try FileManager.default.removeItem(at: source)
+        do { try await s.c.reloadInlineApp(ref); XCTFail("Reloaded a missing file") } catch { XCTAssertTrue(error.localizedDescription.contains("doesn't exist")) }
+        XCTAssertEqual(blocks(s.c.goalLedger(s.goalID).last!).first?.snapshot, second)
+    }
+
+    func testTheGoalManagersAnswerCopiesItsAppAndClearRemovesIt() async throws {
+        let s = try fixture()
+        var manager = Session(projectID: "meta", title: "Goal manager", workspace: s.root.path, manager: true); manager.threadID = "manager-thread"; manager.activity = "Idle"
+        s.c.state.sessions.append(manager)
+        let top = try XCTUnwrap(s.c.topManager)
+        s.c.recordDiscussionReply(top.id, turn: ["id": "t1", "items": [["type": "agentMessage", "text": "Here:\n\n" + block(try app(s).path)]]])
+        let entry = try XCTUnwrap(s.c.managerDiscussion.last)
+        let snapshot = try XCTUnwrap(blocks(entry).first?.snapshot)
+        let directory = try XCTUnwrap(s.c.discussionAttachmentDirectory(.goalManager))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent(snapshot).path))
+        let ref = InlineApp.Ref(surface: .manager, entryID: entry.id, index: 0)
+        try await s.c.setInlineAppState(ref, snapshot: snapshot, state: #"{"a":1}"#)
+        try await s.c.reloadInlineApp(ref)
+        let reloaded = try XCTUnwrap(blocks(s.c.managerDiscussion.last!).first?.snapshot)
+        XCTAssertNotEqual(reloaded, snapshot)
+        s.c.clearSessionDiscussion(top.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(InlineApp.snapshotFolder(reloaded)!).path))
+    }
+
+    /// What a confirmed Send posts: a normal reply from the user, which reaches the owner's inbox.
+    func testTheAppsResultIsAUserReplyThatReachesTheInbox() throws {
+        let s = try fixture()
+        try post(s, block(try app(s).path))
+        let message = try InlineApp.resultMessage(text: "My choices", dataJSON: #"{"archive":["old"],"keep":["new"]}"#)
+        try s.c.postGoalLedgerReply(s.goalID, text: message)
+        let reply = s.c.goalLedger(s.goalID).last!
+        XCTAssertEqual(reply.authorID, "human"); XCTAssertEqual(reply.kind, "reply")
+        XCTAssertEqual(reply.body, message)
+        let update = try XCTUnwrap(s.c.state.supervisorUpdates?.last { $0.goalID == s.goalID })
+        XCTAssertTrue(update.isUserOrigin)
+        XCTAssertTrue(update.detail.contains("```ymux-app-result") && update.detail.contains("\"archive\""), update.detail)
+    }
+
+    // MARK: Host API
+
+    private func connected(_ service: HostService) async throws -> HostClient {
+        let pipe = MemoryPipe(); pipes.append(pipe)
+        service.serve(pipe.host, caller: .human(via: "test"))
+        let client = HostClient(timeout: 5)
+        try await client.connect(pipe.client)
+        return client
+    }
+
+    func testTheHostAPIServesTheSnapshotAndState() async throws {
+        let s = try fixture()
+        let entry = try post(s, block(try app(s).path))
+        let snapshot = try XCTUnwrap(blocks(entry).first?.snapshot)
+        let service = HostService(model: s.c, hostName: "test-host", ymuxVersion: "9.9.9")
+        let client = try await connected(service)
+        let supported = await client.supports(.inlineApps)
+        XCTAssertTrue(supported)
+        let ref = HostAPI.AppRef(goalID: s.goalID, surface: "goal", entryID: entry.id, index: 0)
+        let html = try await client.attachment(goalID: s.goalID, path: snapshot)
+        XCTAssertEqual(String(decoding: html, as: UTF8.self), "<!doctype html><p>Pick</p>")
+        let empty = try await client.appState(ref)
+        XCTAssertEqual(empty.snapshot, snapshot); XCTAssertNil(empty.state)
+        try await client.setAppState(ref, snapshot: snapshot, state: #"{"keep":["x"]}"#)
+        let saved = try await client.appState(ref)
+        XCTAssertEqual(saved.state, #"{"keep":["x"]}"#)
+        do { try await client.setAppState(ref, snapshot: snapshot, state: "{oops"); XCTFail() } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "bad_request") }
+        do { _ = try await client.appState(HostAPI.AppRef(goalID: s.goalID, entryID: entry.id, index: 3)); XCTFail() } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "not_found") }
+        do { _ = try await client.appState(HostAPI.AppRef(goalID: "", surface: "quickChat", entryID: entry.id, index: 0)); XCTFail() } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "bad_request") }
+        let reloaded = try await client.reloadApp(ref)
+        XCTAssertNotEqual(InlineApp.snapshots(in: reloaded.markdown).first, snapshot)
+        let state = try await client.appState(ref).state
+        XCTAssertNil(state)
+        // A snapshot path in a user's reply isn't readable, nor a deleted entry's.
+        let current = try XCTUnwrap(InlineApp.snapshots(in: reloaded.markdown).first)
+        try s.c.postGoalLedgerReply(s.goalID, text: "```ymux-app\n{\"path\":\"/x.html\",\"snapshot\":\"\(current)\"}\n```")
+        try s.c.deleteGoalLedgerComment(s.goalID, entryID: entry.id, expectedRevision: 1)
+        do { _ = try await client.attachment(goalID: s.goalID, path: current); XCTFail("Served a deleted app") } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "not_found") }
+    }
+
+    @MainActor private final class Link {
+        var pipes: [MemoryPipe] = []
+        func connector(_ service: HostService) -> @Sendable (String) throws -> RemoteLink {
+            { [self] _ in
+                MainActor.assumeIsolated {
+                    let pipe = MemoryPipe(); pipes.append(pipe)
+                    service.serve(pipe.host, caller: .human(via: "test"))
+                    return RemoteLink(connection: pipe.client, stop: { pipe.client.close() }, diagnostics: { "" })
+                }
+            }
+        }
+    }
+    private func eventually(_ what: String, seconds: Double = 15, _ condition: () async -> Bool) async {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline { if await condition() { return }; try? await Task.sleep(nanoseconds: 20_000_000) }
+        XCTFail("Timed out waiting: " + what)
+    }
+
+    /// The Mac showing a remote goal's app: the snapshot comes into its mirror, and the state is
+    /// read and saved on the host that owns the goal. An older ymuxd says to update.
+    func testARemoteGoalsAppGoesThroughItsHost() async throws {
+        let s = try fixture()
+        let entry = try post(s, block(try app(s).path))
+        let snapshot = try XCTUnwrap(blocks(entry).first?.snapshot)
+        let link = Link()
+        let host = RemoteHost(config: RemoteHostConfig(id: "apps-host", name: "Coder", command: "x"), cacheDirectory: s.root.appendingPathComponent("mac-cache"),
+                              baseSettings: { Settings() }, connector: link.connector(HostService(model: s.c, hostName: "coder", ymuxVersion: "9.9.9")))
+        host.start(); defer { host.stop() }
+        await eventually("connected") { host.link == .connected && host.view.goalLedger(s.goalID).contains { $0.id == entry.id } }
+        XCTAssertTrue(host.supportsInlineApps)
+        let ref = InlineApp.Ref(surface: .goal(s.goalID), entryID: entry.id, index: 0)
+        let html = try await host.inlineAppSnapshot(ref, snapshot: snapshot)
+        XCTAssertEqual(String(decoding: html, as: UTF8.self), "<!doctype html><p>Pick</p>")
+        try await host.setInlineAppState(ref, snapshot: snapshot, state: #"{"from":"mac"}"#)
+        let onHost = try await s.c.inlineAppState(ref)
+        XCTAssertEqual(onHost, #"{"from":"mac"}"#, "Saved on the host that owns the goal")
+        let read = try await host.inlineAppState(ref)
+        XCTAssertEqual(read, #"{"from":"mac"}"#)
+        try await host.reloadInlineApp(ref)
+        await eventually("the reloaded entry shows here") { InlineApp.snapshots(in: host.view.goalLedger(s.goalID).first { $0.id == entry.id }?.body ?? "").first != snapshot }
+        do { _ = try await host.inlineAppSnapshot(InlineApp.Ref(surface: .manager, entryID: entry.id, index: 0), snapshot: snapshot); XCTFail() } catch {}
+
+        let oldService = HostService(model: s.c, hostName: "old", ymuxVersion: "0.236.0")
+        oldService.withheldFeatures = [HostAPI.Feature.inlineApps.rawValue]
+        let oldLink = Link()
+        let old = RemoteHost(config: RemoteHostConfig(id: "apps-old", name: "Old", command: "x"), cacheDirectory: s.root.appendingPathComponent("old-cache"), baseSettings: { Settings() }, connector: oldLink.connector(oldService))
+        old.start(); defer { old.stop() }
+        await eventually("connected to the old host") { old.link == .connected }
+        XCTAssertFalse(old.supportsInlineApps)
+        do { _ = try await old.inlineAppState(ref); XCTFail("Read through an old host") } catch { XCTAssertTrue(error.localizedDescription.contains("Update ymuxd on Old"), error.localizedDescription) }
+    }
+}

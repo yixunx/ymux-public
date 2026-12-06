@@ -1,0 +1,56 @@
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 6cb7abd..c9bc6e1 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -135,6 +135,11 @@ io: termio.Termio,
+ io_thread: termio.Thread,
+ io_thr: std.Thread,
+ 
++/// Set at the start of deinit. Blocking pushes from this surface's threads
++/// to the app mailbox give up once it is set, because the app thread may be
++/// the one waiting in deinit and nothing would drain the mailbox (ymux #208).
++closing: std.atomic.Value(bool) = .init(false),
++
+ /// Terminal inspector
+ inspector: ?*inspectorpkg.Inspector = null,
+ 
+@@ -827,6 +832,9 @@ pub fn init(
+ }
+ 
+ pub fn deinit(self: *Surface) void {
++    // Let threads blocked on a full app mailbox return before we join them.
++    self.closing.store(true, .release);
++
+     // Stop search thread
+     if (self.search) |*s| s.deinit();
+ 
+diff --git a/src/apprt/surface.zig b/src/apprt/surface.zig
+index 3b1a04d..02cd67f 100644
+--- a/src/apprt/surface.zig
++++ b/src/apprt/surface.zig
+@@ -197,12 +197,23 @@ pub const Mailbox = struct {
+         // Surface message sending is actually implemented on the app
+         // thread, so we have to rewrap the message with our surface
+         // pointer and send it to the app thread.
+-        return self.app.push(.{
++        const wrapped: App.Message = .{
+             .surface_message = .{
+                 .surface = self.surface,
+                 .message = msg,
+             },
+-        }, timeout);
++        };
++        if (timeout != .forever) return self.app.push(wrapped, timeout);
++
++        // Wait in short slices so a surface that is being freed can stop
++        // waiting. Only the app thread drains this queue, and it may be the
++        // thread joining us in Surface.deinit (ymux #208). The app thread
++        // drops messages for freed surfaces anyway, so nothing useful is lost.
++        while (true) {
++            if (self.surface.closing.load(.acquire)) return 0;
++            const size = self.app.push(wrapped, .{ .ns = 10 * std.time.ns_per_ms });
++            if (size > 0) return size;
++        }
+     }
+ };
+ 
