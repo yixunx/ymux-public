@@ -307,8 +307,9 @@ struct TriggerWaitRow: View {
             }
             Spacer()
             if wait.approval == "approved" {
-                Button("Poll now") { host.pollPullRequestWatchNow(goalID: wait.goalID, checkID: wait.checkID) }.controlSize(.small).disabled(wait.running)
-                    .help("Run it now; ymux wakes the lead agent only if its lines changed")
+                Button("Poll now") { host.pollPullRequestWatchNow(goalID: wait.goalID, checkID: wait.checkID) }.controlSize(.small)
+                    .disabled(wait.running && wait.wakeQueuedAt == nil)
+                    .help("Poll for changes now and retry delivery of any queued watch update")
             }
         }
     }
@@ -320,12 +321,13 @@ struct TriggerWaitRow: View {
         }
     }
     static func statusText(_ wait: HostAPI.TriggerWait) -> String {
+        if let queuedAt = wait.wakeQueuedAt { return watchWakeStatus(queuedAt) }
         let last = wait.lastPollAt.map { "last poll " + $0.formatted(date: Calendar.current.isDateInToday($0) ? .omitted : .abbreviated, time: .shortened) } ?? "not polled yet"
         switch wait.status {
         case "waiting_for_first_poll": return last
         case "unchanged": return "Unchanged · " + last
         case "changed_settling": return "Changed · waiting for it to settle · " + last
-        case "changed_update_queued": return "Changed · update for the lead agent queued · " + last
+        case "changed_update_queued": return "Changed · update queued · " + last
         case "error": return "Error · " + last
         case "waiting_for_approval": return "Waiting for your approval; it doesn't run yet"
         case "rejected": return "You rejected this trigger; it doesn't run"

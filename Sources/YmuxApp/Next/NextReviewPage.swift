@@ -3,10 +3,12 @@ import AppKit
 import WebKit
 import YmuxCore
 import YmuxMac
+import YmuxCanvas
 
 extension Notification.Name {
     /// Opens a review (object: its guide ID) in its own sidebar item (#188, #309).
     static let openReviewGuide = Notification.Name("ymuxOpenReviewGuide")
+    static let reviewsDeleted = Notification.Name("ymuxReviewsDeleted")
 }
 
 /// Routes `ymux://review?guide=…` links from human actions, the discussion and review pages
@@ -14,11 +16,10 @@ extension Notification.Name {
 /// host has the guide.
 @MainActor enum ReviewLinks {
     /// Handles a guide link; false for any other URL.
-    static func open(_ url: URL, model: any WorkspaceHost) -> Bool {
+    static func open(_ url: URL) -> Bool {
         // A proposed trigger's approval card, in the Triggers tab.
         if TriggerLinks.open(url) { return true }
         guard let id = LedgerMarkdown.reviewGuideID(url) else { return false }
-        guard model.view.reviewGuide(id) != nil else { NSSound.beep(); return true }
         NotificationCenter.default.post(name: .openReviewGuide, object: id)
         return true
     }
@@ -68,10 +69,27 @@ enum ReviewShortcuts {
     }
     /// Per checkout, the PR its work is in and the most recent lookup (#236, #377).
     @Published var pullRequests: [Checkout: ReviewPullRequest] = [:]
+    /// Posting each review's comments (#452): its state, the plan waiting for confirmation, and
+    /// reviews whose proofreading request is being sent. Kept here, as a post outlives the page.
+    @Published var posts: [String: ReviewPostState] = [:]
+    @Published var postPlans: [String: ShownReviewPostPlan] = [:]
+    @Published var proofreadsSending: Set<String> = []
     var pullRequestChecks: [Checkout: (head: String, at: Date, ticket: UUID)] = [:]
     /// Where the reviewer was in the guide (#376): what its page opens on the first time.
     var startView: (String) -> ReviewView = { _ in .summary }
     var positions: ReviewPositionStore?
+    func remove(_ guideIDs: Set<String>) {
+        for id in guideIDs {
+            for draft in pages.removeValue(forKey: id)?.drafts ?? [] { texts[draft.id] = nil }
+            posts[id] = nil
+            postPlans[id] = nil
+            proofreadsSending.remove(id)
+        }
+        scrolls = scrolls.filter { key, _ in !guideIDs.contains(String(key.prefix { $0 != "|" })) }
+        if let discarded, guideIDs.contains(discarded.guide) { self.discarded = nil }
+        positions?.remove(guideIDs)
+    }
+
     func starting(_ guide: String) -> Page { var page = Page(); page.view = startView(guide); return page }
     func update(_ guide: String, _ change: (inout Page) -> Void) {
         let before = pages[guide]
@@ -162,7 +180,20 @@ struct NextReviewPage: View {
     }
 
     private var page: ReviewMemory.Page { memory.pages[guideID] ?? memory.starting(guideID) }
-    private func update(_ change: (inout ReviewMemory.Page) -> Void) { memory.update(guideID, change) }
+    private func update(_ change: (inout ReviewMemory.Page) -> Void) {
+        guard model.view.reviewGuide(guideID) != nil else { return }
+        memory.update(guideID, change)
+        reportDraft()
+    }
+
+    private func reportDraft() {
+        let hasText = page.drafts.contains { draft in
+            guard let text = memory.texts[draft.id], text.contains(where: { !$0.isWhitespace }) else { return false }
+            if case .edit(let comment) = draft.target { return model.view.reviewGuide(guideID)?.comment(comment)?.textToPost != text }
+            return true
+        }
+        model.reportReviewDraft(guideID: guideID, hasText: hasText)
+    }
     private var view: ReviewView { page.view }
     private var guide: ReviewGuide? { goal.reviewGuides?.first { $0.id == guideID } }
 
@@ -205,6 +236,10 @@ struct NextReviewPage: View {
                 setDraftError(id, nil)
                 insertRequest = ReviewInsertRequest(draft: id, text: markdown + "\n")
             } catch { setDraftError(id, error.localizedDescription) }
+        }
+        // What Post will send, confirmed before anything goes to GitHub (#452).
+        .sheet(item: Binding(get: { memory.postPlans[guideID] }, set: { if $0 == nil { memory.postPlans[guideID] = nil } })) { shown in
+            ReviewPostSheet(plan: shown.plan, post: { confirmPost(shown.plan) }, cancel: { memory.postPlans[guideID] = nil })
         }
         // As the discussion asks before deleting a message.
         .alert("Delete this comment?", isPresented: Binding(get: { deletingComment != nil }, set: { if !$0 { deletingComment = nil } }), presenting: deletingComment) { target in
@@ -303,10 +338,12 @@ struct NextReviewPage: View {
                                       inlineDraft: inlineEdit?.markup.id,
                                       onLink: handle, onSelection: commentOnSelection, onKey: pressKey, onComposer: composerKey, onOpen: openBlock,
                                       onSnapshot: { snapshot in
+                                          guard model.view.reviewGuide(guideID) != nil else { return }
                                           memory.scrolls[snapshot.identity] = snapshot.scroll
                                           for (id, text) in snapshot.texts where !id.hasPrefix("inline-") || id == inlineEdit?.markup.id {
-                                              memory.texts[id] = text
+                                              if id.hasPrefix("inline-") || page.drafts.contains(where: { $0.id == id }) { memory.texts[id] = text }
                                           }
+                                          reportDraft()
                                       })
                     }
                     .frame(minWidth: Self.pageMinWidth, maxWidth: .infinity, maxHeight: .infinity)
@@ -458,9 +495,10 @@ struct NextReviewPage: View {
                 } label: { Text("Guide v\(p.version.number)") }
                     .tint(theme.usesDimLightControls ? theme.linkColor : theme.accentColor)
                     .fixedSize().help("Earlier versions of this guide")
-                Text(ReviewGuide.checkout(worktree: guide.worktree, branch: p.version.branch) + " · base \(p.version.base.prefix(7)) … head \(p.source.head.prefix(7))" + (p.source.error == nil ? " · +\(p.source.diff.addedCount) −\(p.source.diff.removedCount)" : ""))
+                // Code and test lines apart (#448), the total and the method on hover.
+                Text(ReviewGuide.checkout(worktree: guide.worktree, branch: p.version.branch) + " · base \(p.version.base.prefix(7)) … head \(p.source.head.prefix(7))" + (p.source.error == nil ? " · " + p.lineSplit.text : ""))
                     .font(.callout.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    .help("The guide's diff runs from \(p.version.base) to \(p.source.head), in \(guide.worktree)")
+                    .help("The guide's diff runs from \(p.version.base) to \(p.source.head), in \(guide.worktree)" + (p.source.error == nil ? ".\n" + p.lineSplit.detail + "\n" + ReviewLineSplit.method : ""))
             }
             if let pr = guide.pullRequest, let url = LedgerMarkdown.linkURL(pr.url) {
                 // Someone else's PR (#195): the lead reviews it and doesn't change its code.
@@ -621,12 +659,60 @@ struct NextReviewPage: View {
                 .padding(8)
             }
             // Below the list, so it stays in view however many steps there are.
+            postPanel(p, pullRequest: p.guide.pullRequest ?? (model.supportsReviewPullRequest ? memory.pullRequests[checkout] : nil))
             Divider()
             layoutToggle
         }
         .background(theme.sidebarColor)
         .task(id: "\(checkout.hostID ?? "")|\(checkout.path)|\(head)|\(refresh)|\(canCheck)") {
             if canCheck { await findPullRequest(p.guide, checkout: checkout, head: head) }
+        }
+    }
+
+    // MARK: Comments to post (#452)
+
+    @ViewBuilder private func postPanel(_ p: ReviewPresentation, pullRequest: ReviewPullRequest?) -> some View {
+        let toPost = Coordinator.commentsToPost(p.guide), state = memory.posts[p.guide.id]
+        if !toPost.isEmpty || state != nil {
+            Divider()
+            ReviewPostPanel(count: toPost.count, proofreading: toPost.filter { $0.proofreadPending() }.count, pullRequest: pullRequest?.label, state: state,
+                            sendingProofread: memory.proofreadsSending.contains(p.guide.id), unavailable: model.reviewPostUnavailable,
+                            proofread: { proofread(p.guide.id, []) }, post: { preparePost(p.guide.id) }, dismiss: { memory.posts[p.guide.id] = nil })
+        }
+    }
+    /// Reads the pull request and shows what Post would send; nothing is posted until confirmed.
+    private func preparePost(_ guideID: String) {
+        guard memory.posts[guideID]?.busy != true else { return }
+        memory.posts[guideID] = .checking
+        let model = model, memory = memory
+        Task {
+            do {
+                let plan = try await model.prepareReviewPost(guideID: guideID)
+                memory.posts[guideID] = nil
+                memory.postPlans[guideID] = ShownReviewPostPlan(plan: plan)
+            } catch { memory.posts[guideID] = .failed(error.localizedDescription) }
+        }
+    }
+    private func confirmPost(_ plan: ReviewPostPlan) {
+        let guideID = plan.guideID, model = model, memory = memory
+        memory.postPlans[guideID] = nil
+        memory.posts[guideID] = .posting(plan.items.count)
+        Task {
+            do {
+                let result = try await model.postReviewComments(plan)
+                memory.posts[guideID] = .posted(count: plan.items.count, url: result.url, found: result.found)
+            } catch { memory.posts[guideID] = .failed(error.localizedDescription) }
+        }
+    }
+    /// Asks the lead to proofread comments to post, all of them for an empty list.
+    private func proofread(_ guideID: String, _ commentIDs: [String]) {
+        guard !memory.proofreadsSending.contains(guideID) else { return }
+        memory.proofreadsSending.insert(guideID)
+        let model = model, memory = memory
+        Task {
+            defer { memory.proofreadsSending.remove(guideID) }
+            do { try await model.requestReviewProofread(guideID: guideID, commentIDs: commentIDs) }
+            catch { notice = error.localizedDescription; restorable = false }
         }
     }
 
@@ -898,7 +984,7 @@ struct NextReviewPage: View {
     // MARK: Page links and comments
 
     private func handle(_ url: URL) {
-        if ReviewLinks.open(url, model: model) { return }
+        if ReviewLinks.open(url) { return }
         // A file the reviewer attached to a comment (#256), as in the discussion.
         if let folder = attachmentFolder, let file = LedgerMarkdown.attachmentFile(url, directory: folder) { NSWorkspace.shared.open(file); return }
         guard let (operation, values) = ReviewPage.action(url) else {
@@ -1002,6 +1088,9 @@ struct NextReviewPage: View {
         case "keep":
             // The comment box's switch (#212): send to the lead, or keep to post later.
             if let id = values["d"] { setCommentMode(id, keep: values["on"] == "1") }
+        case "proofread":
+            guard let id = values["c"] else { return }
+            proofread(guide.id, [id])
         case "sendkept":
             guard let id = values["c"] else { return }
             let guideID = guide.id, model = model
@@ -1156,6 +1245,7 @@ struct NextReviewPage: View {
                 }
                 memory.update(pageID) { $0.drafts.removeAll { $0.id == id } }
                 memory.texts[id] = nil
+                reportDraft()
             } catch {
                 memory.update(pageID) { page in if let i = page.drafts.firstIndex(where: { $0.id == id }) { page.drafts[i].posting = false; page.drafts[i].error = error.localizedDescription } }
             }
@@ -1329,24 +1419,11 @@ struct ReviewSnapshot {
     var identity: String
     var scroll: Double
     var texts: [String: String]
-    var focused: [String: Any]?
-    var nav: String
-    /// Collapsed sections the reviewer opened, by element ID.
-    var open: [String]
-    /// A new comment box to focus, when read from a page still loading (#259).
-    var newFocus: String?
-    /// The anchor still waiting to be restored if this page is loading.
-    var gapAnchor: [String: Any]?
     init(identity: String, _ value: Any?) {
         let object = value as? [String: Any] ?? [:]
         self.identity = identity
         scroll = (object["y"] as? NSNumber)?.doubleValue ?? 0
         texts = object["d"] as? [String: String] ?? [:]
-        focused = object["f"] as? [String: Any]
-        nav = object["n"] as? String ?? ""
-        open = object["o"] as? [String] ?? []
-        newFocus = object["focus"] as? String
-        gapAnchor = object["gapAnchor"] as? [String: Any]
     }
 }
 
@@ -1433,10 +1510,15 @@ final class ReviewWKWebView: WKWebView {
         if modifiers == .command, Self.isReturn(event), window?.firstResponder === self, editingText, !composing {
             composerKey("submit"); return true
         }
-        // ⌘V with a file or a picture (#256) is handled here, before WebKit sends the key to the page.
-        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "v", window?.firstResponder === self, editingText, !composing,
-           onAttachmentPaste != nil, Self.hasAttachments(.general) {
-            paste(nil); return true
+        // WebKit can paste directly in the page on ⌘V. Handle attachments and links
+        // here as well as in the Paste action; modified shortcuts still go to WebKit.
+        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "v",
+           window?.firstResponder === self, editingText, !composing {
+            let board = NSPasteboard.general
+            if onAttachmentPaste != nil, Self.hasAttachments(board) {
+                paste(nil); return true
+            }
+            if pasteLinks(from: board) { return true }
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -1514,16 +1596,48 @@ final class ReviewWKWebView: WKWebView {
     /// selector and calls WebKit's own for an ordinary paste.
     @objc func paste(_ sender: Any?) {
         let board = NSPasteboard.general
-        guard editingText, let attach = onAttachmentPaste, Self.hasAttachments(board) else { webKitPaste(sender); return }
+        guard editingText else { webKitPaste(sender); return }
+        guard let attach = onAttachmentPaste, Self.hasAttachments(board) else {
+            if !pasteLinks(from: board, sender: sender) { webKitPaste(sender) }
+            return
+        }
         evaluateJavaScript(ReviewPage.focusedDraftScript) { [weak self] value, _ in
             guard let self else { return }
             guard let found = value as? [String: Any], let id = found["d"] as? String else { NSSound.beep(); return }
             if id == self.inlineDraft { self.webKitPaste(sender); return }
             do {
-                guard let markdown = try attach(board, id) else { self.webKitPaste(sender); return }
-                self.insertDraftText(markdown + "\n", draft: id)
+                if let markdown = try attach(board, id) {
+                    self.insertDraftText(markdown + "\n", draft: id)
+                } else if let markdown = PastedLinks.markdown(from: board) {
+                    self.insertDraftText(markdown, draft: id)
+                } else {
+                    self.webKitPaste(sender)
+                }
             } catch { NSSound.beep() }
         }
+    }
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        // WebKit otherwise sends the context menu's Paste straight to the web process.
+        guard editingText, let item = menu.item(withTag: WebMenuItemTagPaste) else { return }
+        item.target = self
+        item.action = #selector(paste(_:))
+    }
+    private func pasteLinks(from board: NSPasteboard, sender: Any? = nil) -> Bool {
+        guard let markdown = PastedLinks.markdown(from: board) else { return false }
+        // Comment and reply boxes use Markdown. The inline source editor accepts plain code.
+        if let inlineDraft {
+            evaluateJavaScript(ReviewPage.focusedDraftScript) { [weak self] value, _ in
+                guard let id = (value as? [String: Any])?["d"] as? String, id != inlineDraft else {
+                    self?.webKitPaste(sender)
+                    return
+                }
+                self?.insertDraftText(markdown, draft: id)
+            }
+        } else {
+            insertDraftText(markdown, draft: "")
+        }
+        return true
     }
     static func hasAttachments(_ board: NSPasteboard) -> Bool { board.availableType(from: [.fileURL, .png, .tiff]) != nil }
     private func webKitPaste(_ sender: Any?) {
@@ -1605,6 +1719,7 @@ struct ReviewWebView: NSViewRepresentable {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.setURLSchemeHandler(context.coordinator, forURLScheme: ReviewMedia.scheme)
         configuration.setURLSchemeHandler(context.coordinator, forURLScheme: "ymux-asset")
+        ReviewPagePatch.install(in: configuration.userContentController)
         let view = ReviewWKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.reload = context.coordinator.reload
@@ -1614,10 +1729,7 @@ struct ReviewWebView: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {
         let bridge = context.coordinator
         bridge.onLink = onLink; bridge.onComposer = onComposer; bridge.onFind = onFind; bridge.media = media; bridge.fetchMedia = fetchMedia; bridge.assets = assets; bridge.onReveal = onReveal
-        let findChanged = find != bridge.find
-        if find?.query != bridge.find?.query { bridge.findIndex = -1 }
-        let step = findChanged && find?.query == bridge.find?.query ? find?.step ?? 0 : 0
-        bridge.find = find
+        bridge.setFind(find)
         if let view = view as? ReviewWKWebView {
             view.onSelection = onSelection; view.onKey = onKey; view.onComposer = onComposer; view.onOpen = onOpen; view.onSnapshot = onSnapshot; view.onLink = onLink
             view.onAttachmentPaste = onAttachmentPaste
@@ -1625,43 +1737,18 @@ struct ReviewWebView: NSViewRepresentable {
         }
         if let insert, insert != bridge.insert { bridge.insert = insert; bridge.pendingInsert = insert }
         if let focus, focus != bridge.focus { bridge.focus = focus; bridge.pendingFocus = focus.draft }
-        let newReveal = reveal != nil && reveal != bridge.reveal
         bridge.reveal = reveal
-        guard bridge.html != html else {
-            // A box to focus that is already on the page.
-            let loaded = bridge.reload.loaded
-            if let id = bridge.pendingFocus, loaded { bridge.pendingFocus = nil; ReviewPageReload.apply(["focus": id], to: view) }
-            if loaded { bridge.runInsert(view) }
-            if findChanged, loaded { bridge.runFind(view, step: step, reveal: true) }
-            if newReveal, loaded { bridge.runReveal(view) }
-            return
-        }
-        if findChanged { bridge.revealFind = true }
-        let same = bridge.identity == identity, first = bridge.html.isEmpty
-        bridge.html = html; bridge.identity = identity
-        let next = html, start = initialScroll
-        let load: (ReviewSnapshot?) -> Void = { snapshot in
-            guard bridge.html == next else { return }
-            var restore: [String: Any] = ["d": snapshot?.texts ?? [:]]
-            if same, let snapshot {
-                restore["y"] = snapshot.scroll; restore["n"] = snapshot.nav; restore["o"] = snapshot.open
-                if let focused = snapshot.focused { restore["f"] = focused }
-                restore["gapAnchor"] = bridge.pendingGapAnchor ?? snapshot.gapAnchor
-            } else { restore["y"] = start }
-            bridge.pendingGapAnchor = nil
-            if let id = bridge.pendingFocus { restore["focus"] = id; bridge.pendingFocus = nil } else if same, let id = snapshot?.newFocus { restore["focus"] = id }
-            (view as? ReviewWKWebView)?.identity = identity
-            bridge.reload.load(view, html: next, restore: restore)
-        }
-        // Read the page first (scroll, text being typed), then replace it; while
-        // the last re-render is still loading, its place is the one to keep (#259).
-        if first { load(nil) } else if let review = view as? ReviewWKWebView { review.snapshot(load) } else { load(nil) }
+        bridge.show(html, identity: identity, initialScroll: initialScroll, in: view)
     }
     static func dismantleNSView(_ view: WKWebView, coordinator: Bridge) {
         (view as? ReviewWKWebView)?.snapshot(nil)
     }
     final class Bridge: NSObject, WKNavigationDelegate, WKURLSchemeHandler {
-        var html = "", identity = ""
+        private var html = "", identity = ""
+        private var initialScroll: Double = 0
+        private var shownHTML: String?, shownIdentity: String?
+        private var readingForNavigation = false
+        private var patch: UUID?
         var media: URL?, assets: URL?
         var fetchMedia: ((String) async -> URL?)?
         /// Tasks the page stopped while their picture was being fetched.
@@ -1711,41 +1798,144 @@ struct ReviewWebView: NSViewRepresentable {
         var insert: ReviewInsertRequest?, pendingInsert: ReviewInsertRequest?
         var onLink: ((URL) -> Void)?
         var onComposer: ((String, String, String) -> Void)?
-        var find: LedgerFind?, findIndex = -1, revealFind = false
+        private var find: LedgerFind?, findIndex = -1, findStep = 0, revealFind = false
         var reveal: ReviewReveal?
+        private var triedReveal: ReviewReveal?, completedReveal: ReviewReveal?
         var onReveal: ((Bool, ReviewReveal) -> Void)?
-        /// Shows the lines a link asked for. Re-renders shortly after (the file
-        /// opened, then highlighted) show them again.
-        func runReveal(_ view: WKWebView) {
-            guard let reveal, Date().timeIntervalSince(reveal.at) < 5 else { return }
-            view.callAsyncJavaScript(ReviewPage.revealBody, arguments: ["s": reveal.arguments], in: nil, in: .page) { [weak self] result in
-                if case .success(let value) = result { self?.onReveal?((value as? Bool) ?? (value as? NSNumber)?.boolValue ?? false, reveal) }
-            }
-        }
         var onFind: ((Int, Int) -> Void)?
-        /// Attached files' Markdown into its box, once the page holding the box has loaded.
-        func runInsert(_ view: WKWebView) {
-            guard let request = pendingInsert, let view = view as? ReviewWKWebView else { return }
-            pendingInsert = nil
-            view.insertDraftText(request.text, draft: request.draft)
+
+        func setFind(_ next: LedgerFind?) {
+            guard next != find else { return }
+            if next?.query == find?.query { findStep += next?.step ?? 0 }
+            else { findIndex = -1; findStep = 0 }
+            find = next
+            revealFind = true
         }
-        /// The discussion's search script; an empty query clears its marks.
-        func runFind(_ view: WKWebView, step: Int, reveal: Bool) {
-            let query = find?.query ?? ""
-            view.evaluateJavaScript(LedgerFindScript.source(query, index: findIndex, step: step, reveal: reveal)) { [weak self] value, _ in
-                guard let self, (self.find?.query ?? "") == query, let result = value as? [NSNumber], result.count == 2 else { return }
-                self.findIndex = result[1].intValue
-                self.onFind?(result[0].intValue, result[1].intValue)
+
+        func show(_ html: String, identity: String, initialScroll: Double, in view: WKWebView) {
+            self.html = html
+            self.identity = identity
+            self.initialScroll = initialScroll
+            render(view)
+        }
+
+        private func render(_ view: WKWebView) {
+            guard !readingForNavigation else { return }
+            if shownIdentity != identity || shownHTML == nil {
+                // A navigation may supersede a patch waiting for an IME to finish.
+                patch = nil
+                guard shownIdentity != nil, let review = view as? ReviewWKWebView else { navigate(view, from: nil); return }
+                readingForNavigation = true
+                review.snapshot { [weak self, weak view] snapshot in
+                    guard let self, let view else { return }
+                    self.readingForNavigation = false
+                    if self.shownIdentity != self.identity || self.shownHTML == nil { self.navigate(view, from: snapshot) }
+                    else { self.render(view) }
+                }
+                return
+            }
+            guard reload.loaded, patch == nil else { return }
+            guard shownHTML != html else { runPageRequests(view); return }
+
+            let next = html, page = identity, token = UUID()
+            let focus = pendingFocus, gap = pendingGapAnchor
+            let reveal = revealToShow(retry: true)
+            let query = find?.query, step = findStep, showsMatch = revealFind
+            let search = query.map { LedgerFindScript.source($0, index: findIndex, step: step, reveal: showsMatch) }
+            var options: [String: Any] = [:]
+            options["focus"] = focus; options["gapAnchor"] = gap; options["reveal"] = reveal?.arguments
+            options["revealFind"] = showsMatch
+            pendingFocus = nil; pendingGapAnchor = nil
+            findStep = 0; revealFind = false
+            patch = token
+
+            ReviewPagePatch.apply(next, options: options, find: search, to: view) { [weak self, weak view] result in
+                guard let self, let view, self.patch == token, self.identity == page else { return }
+                self.patch = nil
+                switch result {
+                case .success(let value):
+                    let state = value as? [String: Any]
+                    if state?["retry"] as? Bool == true {
+                        self.pendingFocus = self.pendingFocus ?? focus
+                        self.pendingGapAnchor = self.pendingGapAnchor ?? gap
+                        if self.find?.query == query { self.findStep += step; self.revealFind = self.revealFind || showsMatch }
+                    } else {
+                        self.shownHTML = next
+                        if let reveal { self.reportReveal(state?["revealed"], reveal) }
+                        self.reportFind(state?["matches"], query: query)
+                        (view as? ReviewWKWebView)?.scheduleSnapshot()
+                    }
+                case .failure:
+                    // Recover if WebKit lost the document while it was being patched.
+                    self.pendingFocus = self.pendingFocus ?? focus
+                    self.revealFind = self.revealFind || showsMatch
+                    if self.find?.query == query { self.findStep += step }
+                    self.shownHTML = nil
+                }
+                self.render(view)
             }
         }
+
+        private func navigate(_ view: WKWebView, from snapshot: ReviewSnapshot?) {
+            let samePage = shownIdentity == identity
+            var restore: [String: Any] = ["y": samePage ? snapshot?.scroll ?? initialScroll : initialScroll,
+                                         "d": snapshot?.texts ?? [:]]
+            restore["focus"] = pendingFocus
+            pendingFocus = nil; pendingGapAnchor = nil
+            triedReveal = nil; completedReveal = nil
+            (view as? ReviewWKWebView)?.identity = identity
+            shownIdentity = identity; shownHTML = html
+            reload.load(view, html: html, restore: restore)
+        }
+
+        private func revealToShow(retry: Bool) -> ReviewReveal? {
+            guard let reveal, reveal != completedReveal, retry || reveal != triedReveal,
+                  Date().timeIntervalSince(reveal.at) < 5 else { return nil }
+            return reveal
+        }
+
+        private func reportReveal(_ value: Any?, _ request: ReviewReveal) {
+            guard request == reveal else { return }
+            triedReveal = request
+            let found = value as? Bool ?? false
+            if found { completedReveal = request }
+            onReveal?(found, request)
+        }
+
+        private func reportFind(_ value: Any?, query: String?) {
+            guard let query, (find?.query ?? "") == query, let result = value as? [NSNumber], result.count == 2 else { return }
+            findIndex = result[1].intValue
+            onFind?(result[0].intValue, findIndex)
+        }
+
+        private func runPageRequests(_ view: WKWebView, afterNavigation: Bool = false) {
+            let page = identity
+            if let id = pendingFocus { pendingFocus = nil; ReviewPageReload.apply(["focus": id], to: view) }
+            if let request = pendingInsert, let review = view as? ReviewWKWebView {
+                pendingInsert = nil
+                review.insertDraftText(request.text, draft: request.draft)
+            }
+            if let request = revealToShow(retry: false) {
+                triedReveal = request
+                view.callAsyncJavaScript(ReviewPage.revealBody, arguments: ["s": request.arguments], in: nil, in: .page) { [weak self] result in
+                    guard self?.identity == page, case .success(let value) = result else { return }
+                    self?.reportReveal(value, request)
+                }
+            }
+            if revealFind || (afterNavigation && find != nil) {
+                let query = find?.query ?? ""
+                let script = LedgerFindScript.source(query, index: findIndex, step: findStep, reveal: revealFind)
+                revealFind = false; findStep = 0
+                view.evaluateJavaScript(script) { [weak self] value, _ in
+                    if self?.identity == page { self?.reportFind(value, query: query) }
+                }
+            }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            // A page replaced while loading: the latest one puts the place back (#259).
             guard reload.finished(navigation, in: webView) else { return }
-            runInsert(webView)
-            runReveal(webView)
-            // A re-render keeps the search; it moves the view only when the search changed.
-            if find != nil { runFind(webView, step: 0, reveal: revealFind) }
-            revealFind = false
+            if shownHTML == html, shownIdentity == identity { runPageRequests(webView, afterNavigation: true) }
+            else { render(webView) }
         }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }

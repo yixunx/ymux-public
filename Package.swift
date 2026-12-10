@@ -27,8 +27,14 @@ var targets: [Target] = [
     // stack unless the binary asks for more; a deep call on one of ymuxd's dispatch or Swift
     // concurrency threads ends the server with SIGSEGV and nothing in its log (#429). The ELF's
     // PT_GNU_STACK size sets musl's default (glibc builds ignore it and use 8 MiB already).
-    .executableTarget(name: "ymuxd", dependencies: ["YmuxCore", "YmuxProtocol"],
-                      linkerSettings: [.unsafeFlags(["-Xlinker", "-z", "-Xlinker", "stack-size=8388608"], .when(platforms: [.linux]))]),
+    //
+    // Its crash log (CYmuxdCrashLog, docs/ymuxd.md "Crash records") needs every thread to have an
+    // alternate signal stack, so that a thread whose stack overflowed can still run the handler:
+    // --wrap=pthread_create sends every pthread_create linked into ymuxd (all of them in the static
+    // build) through the one that sets it up. The C target keeps frame pointers for its backtraces.
+    .target(name: "CYmuxdCrashLog", cSettings: [.unsafeFlags(["-fno-omit-frame-pointer"])]),
+    .executableTarget(name: "ymuxd", dependencies: ["YmuxCore", "YmuxProtocol", "CYmuxdCrashLog"],
+                      linkerSettings: [.unsafeFlags(["-Xlinker", "-z", "-Xlinker", "stack-size=8388608", "-Xlinker", "--wrap=pthread_create"], .when(platforms: [.linux]))]),
     .testTarget(name: "YmuxProtocolTests", dependencies: ["YmuxProtocol"]),
 ]
 if phone {

@@ -24,6 +24,12 @@ import Foundation
         }
     }
     func validateCoordinatorTool(_ manager: Session, name: String, args: Object) throws {
+        // A forward is checked as the tool that would send its text (#442).
+        if name == Self.forwardToolName {
+            let goal = string(args["goal_id"])
+            try validateCoordinatorTool(manager, name: goal.isEmpty ? "ymux_send_message" : "ymux_message_goal", args: goal.isEmpty ? ["session_id": string(args["session_id"])] : ["goal_id": goal])
+            return
+        }
         guard !manager.isStandalone, !state.sessions.contains(where: { $0.id == string(args["session_id"]) && $0.isStandalone }) else { throw YmuxError.message("Standalone sessions are outside manager coordination") }
         guard let goalID = manager.coordinatorGoalID else { return }
         guard let goal = state.goals?.first(where: { $0.id == goalID }), goal.managerID == manager.id,
@@ -41,13 +47,16 @@ import Foundation
             throw YmuxError.message("A goal's lead can't create projects. If the user asked to hand work to a new project, open a side goal: ymux_update_goal without goal_id, with title, detail and new_project: true; its own lead creates the project.")
         }
         guard !["ymux_start_manager", "ymux_assign_manager", "ymux_delegate_goal", "ymux_replace_goal_owner", "ymux_set_goal_parent", "ymux_reorder_goals", "ymux_set_project_archived"].contains(name), !Self.scheduledGoalToolNames.contains(name) else { throw YmuxError.message("A goal coordinator cannot change projects, delegate goals, schedule goals or reorganize managers") }
-        if ["ymux_read_goal", "ymux_read_goal_ledger", "ymux_update_goal", "ymux_assign_goal", "ymux_reuse_worker", "ymux_start_worker", "ymux_message_goal", "ymux_review_diff", "ymux_save_review_guide", "ymux_reorder_reviews", "ymux_review_comments_to_post"].contains(name) {
+        // Reading another goal changes nothing (#440), and a message to another goal goes to its
+        // lead as evidence (#441); every tool that changes a goal or starts work keeps to the lead's own.
+        if ["ymux_update_goal", "ymux_assign_goal", "ymux_reuse_worker", "ymux_start_worker", "ymux_review_diff", "ymux_save_review_guide", "ymux_reorder_reviews", "ymux_delete_reviews", "ymux_review_comments_to_post"].contains(name) {
             guard createsSideGoal || string(args["goal_id"]) == goalID else { throw YmuxError.message("Use only your assigned goal_id") }
         }
         if let target = args["session_id"] as? String {
             if name == "ymux_send_message", target == manager.parentID { return }
             guard let session = sessionsVisibleTo(manager).first(where: { $0.id == target }), target != manager.id || name == "ymux_inspect_session" else {
-                throw YmuxError.message("Choose a worker belonging to your assigned goal")
+                let lead = name == "ymux_send_message" ? state.sessions.first(where: { $0.id == target && $0.coordinatorGoalID != nil && $0.coordinatorGoalID != goalID }) : nil
+                throw YmuxError.message("Choose a worker belonging to your assigned goal" + (lead.map { "; to reach another goal's lead, use ymux_message_goal with goal_id \($0.coordinatorGoalID!)" } ?? ""))
             }
             if name != "ymux_inspect_session", session.manager { throw YmuxError.message("A goal coordinator controls only its own workers") }
         }
@@ -100,10 +109,12 @@ import Foundation
         wakeInbox(coordinatorID)
     }
     /// `requestID` becomes the discussion entry's ID (host API idempotency, docs/host-api.md).
-    public func sendGoalMessage(_ id: String, text: String, caller: String = "human", requestID: String? = nil) throws {
+    /// `reason`: the goal review's reason for an agent's message; a forward names who forwarded what.
+    /// `limit`: larger only for a forward, whose original was checked when it was sent.
+    public func sendGoalMessage(_ id: String, text: String, caller: String = "human", requestID: String? = nil, reason: String? = nil, limit agentLimit: Int = agentMessageLimit) throws {
         try ensureGoalNotMoving(id)
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let limit = caller == "human" ? 32000 : 4000
+        let limit = caller == "human" ? 32000 : agentLimit
         guard !message.isEmpty, message.count <= limit else { throw YmuxError.message("Goal messages must contain 1–\(limit) characters") }
         guard let goal = state.goals?.first(where: { $0.id == id }), goal.status != "done",
               caller == "human" || caller == goal.managerID || caller == goal.originManagerID || topManager?.id == caller,
@@ -116,7 +127,7 @@ import Foundation
         update.goalID = id; update.ledgerEntryID = entryID
         if state.supervisorUpdates == nil { state.supervisorUpdates = [] }
         state.supervisorUpdates?.append(update)
-        queueGoalReview(id, reason: caller == "human" ? "User message addressed directly to this goal" : "Instruction from this goal's original manager")
+        queueGoalReview(id, reason: caller == "human" ? "User message addressed directly to this goal" : reason ?? "Instruction from this goal's original manager")
         do { try persist("goal.message_queued") } catch { state = before; throw error }
         wakeInbox(goal.managerID)
         if goal.automaticOwner == true { scheduleGoalWork(id) }

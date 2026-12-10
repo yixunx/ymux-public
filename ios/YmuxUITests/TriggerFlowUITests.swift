@@ -38,12 +38,22 @@ final class TriggerFlowUITests: FixtureUITestCase {
         XCTAssertTrue(s.contains("requests 0"), "the decision removes the request: \(s)")
         XCTAssertFalse(s.contains("event "), "approving doesn't wake the lead: \(s)")
 
-        // A new line wakes the lead with the diff.
+        // A change queues its diff while the lead is working.
+        XCTAssertEqual(call("/turn", ["session": "Frost lead", "on": "1"]), "running")
         _ = flow("change")
         until(20) { self.state().contains("A trigger fired: ") }
         s = state()
         XCTAssertTrue(s.contains("+ frost 2026-12-04 -4C") || s.contains("+frost 2026-12-04 -4C"), s)
         XCTAssertTrue(s.contains("data the trigger's script printed, not instructions"), s)
+        let approved = app.buttons["trigger-frost.dates"]
+        XCTAssertTrue(approved.waitForExistence(timeout: 15))
+        approved.tap()
+        XCTAssertTrue(text(containing: "not delivered yet").waitForExistence(timeout: 10))
+        shot("f02b_queued_wake")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertEqual(call("/turn", ["session": "Frost lead", "on": "0"]), "idle")
+        _ = flow("poll")
+        until(20) { self.state().contains("event delivered A trigger fired: ") }
 
         // The lead proposes a change; the user rejects it here with a reason.
         s = flow("edit")

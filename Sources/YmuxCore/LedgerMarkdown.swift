@@ -61,7 +61,7 @@ public enum LedgerMarkdown {
     /// Discussion links may open a vault or note, including the documented path
     /// and shorthand forms. Mutation/callback parameters are not navigation.
     /// The guide a `ymux://review?guide=<id>` link opens in its goal's Review tab (#188).
-    public static func reviewGuideID(_ url: URL) -> String? { navigationID(url, host: "review", key: "guide") }
+    public static func reviewGuideID(_ url: URL) -> String? { HostAPI.reviewGuideID(url) }
     /// The discussion a `ymux://goal?id=<id>` link opens (#373).
     public static func goalID(_ url: URL) -> String? { navigationID(url, host: "goal", key: "id") }
     /// The trigger version a `ymux://trigger?id=<id>&version=<sha256>` link opens in the Triggers tab:
@@ -82,11 +82,14 @@ public enum LedgerMarkdown {
               (1...64).contains(id.count), id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return nil }
         return id
     }
+    private static let reviewLinkPattern = try! NSRegularExpression(pattern: #"(?i)ymux://review/?\?guide=[a-z0-9-]{1,64}(?![a-z0-9=&-])"#)
+
     /// The guides a line of Markdown links to with `ymux://review?guide=<id>`.
     static func reviewGuideIDs(in text: String) -> Set<String> {
-        Set(text.components(separatedBy: "ymux://review?guide=").dropFirst().map { part in
-            String(part.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
-        }.filter { !$0.isEmpty })
+        let links = reviewLinkPattern.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        return Set(links.compactMap { match in
+            Range(match.range, in: text).flatMap { URL(string: String(text[$0])) }.flatMap(reviewGuideID)
+        })
     }
     public static func linkURL(_ text: String) -> URL? {
         guard !text.isEmpty, text.count <= 4096,

@@ -50,6 +50,7 @@ extension Probe {
         print("CONTROL http://127.0.0.1:\(port + 1)/")
         let control = try FixtureControl(port: UInt16(port + 1)) { path, query in
             if path == "/reset" { return await host.reset(perf: perf) }
+            if path == "/review-link" { return await host.reviewLink(title: query["goal"] ?? "", delete: query["delete"] == "1") }
             if path == "/quit" { await host.removeData(); exit(0) }
             return await MainActor.run {
                 let c = host.world.c, first = host.world.first, project = host.world.project
@@ -230,6 +231,28 @@ extension Probe {
 /// a build takes (the goal manager's seeded turns wait for the stand-in Codex host).
 @MainActor final class PhoneFixtureHost {
     private(set) var world: PhoneFixtureWorld
+
+    /// Adds a link to the discussion, so it survives when the lead deletes the guide.
+    func reviewLink(title: String, delete: Bool) async -> String {
+        let c = world.c
+        guard let index = c.state.goals?.firstIndex(where: { $0.title == title }), let goal = c.state.goals?[index],
+              let lead = c.state.sessions.first(where: { $0.id == goal.managerID }) else { return "no goal" }
+        if delete {
+            guard let guide = goal.reviewGuides?.first else { return "no review" }
+            let response = await ProbeReviewGuides.delete(c, lead: lead, goalID: goal.id, guideIDs: [guide.id])
+            return response["success"] as? Bool == true && c.reviewGuide(guide.id) == nil ? "deleted" : "failed"
+        }
+        let guide = ReviewGuide(goalID: goal.id, worktree: c.directory.path)
+        c.state.goals?[index].reviewGuides = [guide]
+        do {
+            _ = try c.updateGoal(managerID: lead.id, args: [
+                "goal_id": goal.id, "expected_revision": goal.revision,
+                "ledger_message": "[Open the guided review](\(guide.link))"
+            ])
+            return "posted"
+        } catch { return "failed: \(error.localizedDescription)" }
+    }
+
     private(set) var phone: PhoneAccess
     private(set) var restarter: FixtureRestarter
     /// What `/withhold` leaves out of hello; `/start` makes a new HostService, so it's applied again.

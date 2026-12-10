@@ -82,11 +82,15 @@ enum TriggerText {
         return trigger.versions.last.map { $0.status + " v" + $0.shortVersion } ?? ""
     }
     static func wait(_ wait: HostAPI.TriggerWait) -> String {
-        let last = wait.lastPollAt.map { "last poll " + $0.formatted(date: Calendar.current.isDateInToday($0) ? .omitted : .abbreviated, time: .shortened) } ?? "not polled yet"
+        func time(_ date: Date) -> String {
+            date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened)
+        }
+        if let queuedAt = wait.wakeQueuedAt { return "Changed at " + time(queuedAt) + " · not delivered yet" }
+        let last = wait.lastPollAt.map { "last poll " + time($0) } ?? "not polled yet"
         switch wait.status {
         case "unchanged": return "unchanged · " + last
         case "changed_settling": return "changed, settling · " + last
-        case "changed_update_queued": return "changed, lead woken · " + last
+        case "changed_update_queued": return "changed, update queued · " + last
         case "error": return "error · " + last
         case "waiting_for_approval": return "waiting for your approval"
         case "rejected": return "rejected; doesn't run"

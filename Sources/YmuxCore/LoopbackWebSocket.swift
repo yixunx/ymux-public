@@ -20,15 +20,17 @@ protocol RPCSocket: AnyObject, Sendable {
 }
 
 /// The largest message either client accepts: thread resume responses and tool-output
-/// notifications can exceed URLSession's default (1 MiB); keep a finite ceiling.
+/// notifications can exceed URLSession's default (1 MiB); keep a finite ceiling. A larger
+/// message ends the whole connection: URLSession fails it with EMSGSIZE ("Message too
+/// long"). So ymux asks Codex only for bounded pages of a thread's history (#237, #445).
 let rpcMaximumMessageSize = 64 * 1024 * 1024
 
 /// macOS: Foundation's WebSocket client, as ymux always used.
 final class URLSessionRPCSocket: RPCSocket, @unchecked Sendable {
     let task: URLSessionWebSocketTask
-    init(_ request: URLRequest) {
+    init(_ request: URLRequest, maximumMessageSize: Int = rpcMaximumMessageSize) {
         task = URLSession.shared.webSocketTask(with: request)
-        task.maximumMessageSize = rpcMaximumMessageSize
+        task.maximumMessageSize = maximumMessageSize
         task.resume()
     }
     func send(_ text: String) async throws { try await task.send(.string(text)) }

@@ -272,6 +272,8 @@ public struct ReviewPresentation {
     public var comments: [PlacedComment]
     /// Units the guide shows collapsed (unit number → the agent's reason, possibly empty).
     public var collapsedUnits: [Int: String] = [:]
+    /// The committed diff's lines in code and in tests (#448), with the shown version's marks.
+    public var lineSplit = ReviewLineSplit()
     /// Agent authors by session ID, as the page names them (round 4): "Lead · claude-opus-5-5".
     public var authors: [String: String] = [:]
     /// How the page names an author: "You", the app's label for an agent's
@@ -389,6 +391,8 @@ public struct ReviewPresentation {
         summaryViewed = guide.viewed["summary"] == summaryFingerprint
         summaryOpenComments = guide.comments.filter { $0.isOnSummary && $0.isOpenThread }.count
         let diff = source.diff
+        let marks = ReviewTestCode.resolve(version.testMarks, diff: diff, carried: assignment.carried)
+        lineSplit = ReviewTestCode.split(diff, contents: { source.contents[$0] }, units: marks.units, files: marks.files)
         comments = guide.comments.map { comment in
             guard let anchor = comment.anchor else { return PlacedComment(comment: comment, path: nil, range: nil, outdated: false) }
             // On a content step's text (#417): its lines in the shown version's step.

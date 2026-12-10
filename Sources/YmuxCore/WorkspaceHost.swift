@@ -37,6 +37,8 @@ import Combine
     func removeClientListener(_ token: UUID)
     /// Which goals' discussions and which reviews (guide IDs, #309) this client shows.
     func reportViewing(client: String, goals: Set<String>, reviews: Set<String>)
+    /// Whether the reviewer has unsent text in a review composer on this Mac.
+    func reportReviewDraft(guideID: String, hasText: Bool)
     /// Sessions this client wants restored first after a restart.
     var prioritizedSessionIDs: [String] { get set }
     /// Registers a listener for agents' posts to goals' discussions, after each is saved
@@ -214,9 +216,21 @@ public extension WorkspaceAgentActions {
     func setReviewGuideHidden(_ guideID: String, _ hidden: Bool, now: Date) throws
     /// Why this host can't hide reviews (a remote host from before #323), or nil when it can.
     var reviewHideUnavailable: String? { get }
+    var reviewReorderUnavailable: String? { get }
+    @discardableResult
+    func setReviewGuideOrder(goalID: String, guideIDs: [String], expectedOrder: [String]) async throws -> Bool
     func setReviewStepViewed(guideID: String, stepID: String, fingerprint: String?) throws
     func showReviewGuide(_ guideID: String)
     func replyToReviewComment(guideID: String, commentID: String, text: String, now: Date) async throws
+    /// Why this host can't post comments to the pull request or ask the lead to proofread them
+    /// (#452; a remote host from before it, or offline), or nil when it can.
+    var reviewPostUnavailable: String? { get }
+    /// What Post would send for a guide's comments waiting to be posted (#452); posts nothing.
+    func prepareReviewPost(guideID: String) async throws -> ReviewPostPlan
+    /// Posts the plan the reviewer confirmed as one GitHub review, and marks its comments posted (#452).
+    func postReviewComments(_ plan: ReviewPostPlan, now: Date) async throws -> ReviewPostResult
+    /// Asks the lead to proofread comments waiting to be posted, all of them when `commentIDs` is empty (#452).
+    func requestReviewProofread(guideID: String, commentIDs: [String], now: Date) async throws
 }
 /// What the coordinator's own functions default, filled in.
 public extension WorkspaceReviewActions {
@@ -232,6 +246,8 @@ public extension WorkspaceReviewActions {
     func renameReviewGuide(_ guideID: String, to name: String?) throws { try renameReviewGuide(guideID, to: name, now: Date()) }
     func setReviewGuideHidden(_ guideID: String, _ hidden: Bool) throws { try setReviewGuideHidden(guideID, hidden, now: Date()) }
     func replyToReviewComment(guideID: String, commentID: String, text: String) async throws { try await replyToReviewComment(guideID: guideID, commentID: commentID, text: text, now: Date()) }
+    func postReviewComments(_ plan: ReviewPostPlan) async throws -> ReviewPostResult { try await postReviewComments(plan, now: Date()) }
+    func requestReviewProofread(guideID: String, commentIDs: [String]) async throws { try await requestReviewProofread(guideID: guideID, commentIDs: commentIDs, now: Date()) }
 }
 
 /// Scheduled goals and pull request checks. Step 6: commands to the remote host.

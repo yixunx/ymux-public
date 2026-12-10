@@ -243,6 +243,11 @@ import Foundation
     func completeDirectReply(owner: Session, goalID: String, messageIDs: Set<String>, entryIDs: [String], reviewIDs: [String] = []) {
         state.supervisorUpdates?.removeAll { messageIDs.contains($0.id) }
         noteLedgerSeen(sessionID: owner.id, goalID: goalID, ids: entryIDs)
-        noteReviewSeen(sessionID: owner.id, ids: reviewIDs)
+        if !reviewIDs.isEmpty {
+            // A delivery can finish after the owner deletes the review it carried.
+            let guides = state.goals?.first(where: { $0.id == goalID })?.reviewGuides ?? []
+            let currentIDs = Set(guides.flatMap { $0.comments.flatMap { [$0.id] + $0.replies.map(\.id) } })
+            noteReviewSeen(sessionID: owner.id, ids: reviewIDs.filter(currentIDs.contains))
+        }
     }
 }

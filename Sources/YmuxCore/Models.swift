@@ -282,11 +282,14 @@ public struct Attention: Identifiable {
     }
 }
 public enum ControlPolicy {
-    public static func validate(session: Session, expectedRevision: Int, caller: String) throws {
+    /// `unconfirmable`: ymux can't learn the session's state (its restore was stopped, #445),
+    /// so the idle checks are left out; only retiring it passes that.
+    public static func validate(session: Session, expectedRevision: Int, caller: String, unconfirmable: Bool = false) throws {
         guard !session.isStandalone || caller == "human" else { throw YmuxError.message("Standalone sessions are controlled by the user") }
         guard !session.archived && !session.isHistoryOnly else { throw YmuxError.message("Session is archived") }
         guard session.revision == expectedRevision else { throw YmuxError.message("Stale instruction: inspect the session and use its current intent revision") }
         if caller == "manager" && session.manager { throw YmuxError.message("Management tools can dispatch only to workers") }
+        if unconfirmable { return }
         guard session.activity == "Idle" else { throw YmuxError.message("Session is not confirmed idle; refresh it before dispatching work") }
         guard session.activeTurn == nil else { throw YmuxError.message("Worker is busy; inspect or interrupt it instead of queueing hidden instructions") }
     }

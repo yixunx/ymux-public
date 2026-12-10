@@ -27,6 +27,20 @@ final class PullRequestWatchTests: XCTestCase {
         ["commit": ["oid": oid, "author": ["name": name, "user": login.map { ["login": $0] as Object } as Any? ?? NSNull()],
                     "statusCheckRollup": ci.map { ["state": $0] as Object } as Any? ?? NSNull()]]
     }
+    static func statusContext(_ context: String, _ state: String) -> Object {
+        ["context": context, "state": state]
+    }
+    static func checkRun(_ name: String, status: String = "COMPLETED", conclusion: String? = nil) -> Object {
+        ["name": name, "status": status, "conclusion": conclusion as Any? ?? NSNull()]
+    }
+    static func ciResponse(_ contexts: [Object], state: String = "PENDING", next: String? = nil) -> Data {
+        var node = commit("head", name: "Alice", login: "alice", ci: state)
+        var head = object(node["commit"])
+        head["id"] = "commit-id"
+        head["statusCheckRollup"] = ["state": state, "contexts": page(contexts, next: next)]
+        node["commit"] = head
+        return wrap(["state": "OPEN", "commits": ["nodes": [node]], "head": ["nodes": [node]]])
+    }
     static func wrap(_ pullRequest: Object) -> Data {
         try! JSONSerialization.data(withJSONObject: ["data": ["repository": ["pullRequest": pullRequest]]])
     }
@@ -61,6 +75,7 @@ final class PullRequestWatchTests: XCTestCase {
             let key: String
             if query == PullRequestQuery.main { key = "main" }
             else if query == PullRequestQuery.threadComments { key = "node:\(value("id") ?? ""):\(value("after") ?? "")" }
+            else if query == PullRequestQuery.checks { key = "checks:\(value("id") ?? ""):\(value("after") ?? "")" }
             else if query == PullRequestQuery.reviews { key = "reviews:\(value("after") ?? "")" }
             else if query == PullRequestQuery.comments { key = "comments:\(value("after") ?? "")" }
             else if query == PullRequestQuery.threads { key = "reviewThreads:\(value("after") ?? "")" }
@@ -103,12 +118,70 @@ final class PullRequestWatchTests: XCTestCase {
             let query = String(call[5].dropFirst(6))
             XCTAssertTrue(PullRequestQuery.all.contains(query), "Only the fixed queries are sent")
             XCTAssertFalse(query.lowercased().contains("mutation"))
-            // Strings go as -f (never read as @file); only the checked number uses -F.
-            for (index, arg) in call.enumerated() where arg == "-F" { XCTAssertTrue(call[index + 1].hasPrefix("number=")) }
+            // Only the checked PR number and the explicit feature flag go through -F, never strings.
+            for (index, arg) in call.enumerated() where arg == "-F" {
+                let field = call[index + 1]
+                XCTAssertTrue(field.hasPrefix("number=") || field == "includeCheckContexts=false")
+            }
         }
         XCTAssertTrue(fake.calls[0].contains("owner=o") && fake.calls[0].contains("name=r") && fake.calls[0].contains("number=7"))
+        XCTAssertEqual(Array(fake.calls[0].suffix(2)), ["-F", "includeCheckContexts=false"])
         // No line holds text other people wrote: the queries don't ask for it, so an edit changes nothing.
         XCTAssertFalse(PullRequestQuery.all.contains { $0.contains("body") || $0.contains("title") })
+    }
+
+    func testFilteredCIUsesFailureBeforePendingAndAcceptsNeutralOrSkipped() throws {
+        let fake = FakeGraphQL()
+        let ordinary = [
+            Self.statusContext("docs/changelog", "PENDING"),
+            Self.checkRun("policy-bot: develop", conclusion: "ACTION_REQUIRED"),
+            Self.checkRun("test [1]", conclusion: "FAILURE"),
+            Self.statusContext("CircleCI/test", "SUCCESS"),
+            Self.checkRun("CodeQL results", conclusion: "NEUTRAL"),
+            Self.checkRun("CodeQL analysis", conclusion: "SKIPPED"),
+        ]
+        let filters = PullRequestLines.Filters(wakeOn: ["ci"], ignoreAuthors: [], ignoreBots: false, ownLogin: nil,
+                                               ignoreChecks: ["docs/changelog", "policy-bot*", "test [1]"])
+        func observe(_ extra: [Object]) throws -> (lines: [String], pendingChecks: [String]?) {
+            fake.responses["main"] = Self.ciResponse(ordinary + extra, state: "ERROR")
+            let snapshot = try PullRequestQuery.fetch(pr, includeCheckContexts: true, run: fake.run)
+            return PullRequestLines.observation(snapshot, pr: pr, filters: filters)
+        }
+        XCTAssertEqual(try observe([]).lines.last, "ci success")
+        let pending = [Self.checkRun("A queued job", status: "QUEUED"), Self.statusContext("expected", "EXPECTED")]
+        XCTAssertEqual(try observe(pending).lines.last, "ci pending")
+        XCTAssertEqual(try observe(pending).pendingChecks, ["A queued job", "expected"])
+        for conclusion in ["ACTION_REQUIRED", "TIMED_OUT", "CANCELLED", "FAILURE", "STARTUP_FAILURE", "STALE"] {
+            let failure = try observe(pending + [Self.checkRun("real job", conclusion: conclusion)])
+            XCTAssertEqual(failure.lines.last, "ci failure", conclusion)
+            XCTAssertNil(failure.pendingChecks)
+        }
+        XCTAssertEqual(try observe(pending + [Self.statusContext("real job", "ERROR")]).lines.last, "ci failure")
+        XCTAssertEqual(try observe(pending + [Self.statusContext("real job", "FAILURE")]).lines.last, "ci failure")
+        let snapshot = try PullRequestQuery.fetch(pr, includeCheckContexts: true, run: fake.run)
+        let unfiltered = PullRequestLines.Filters(wakeOn: ["ci"], ignoreAuthors: [], ignoreBots: false, ownLogin: nil)
+        XCTAssertEqual(PullRequestLines.lines(snapshot, pr: pr, filters: unfiltered).last, "ci error")
+    }
+
+    func testCheckContextsPaginateOnTheSameHeadCommit() throws {
+        let fake = FakeGraphQL()
+        let first = [Self.statusContext("docs/changelog", "PENDING")]
+            + (1..<100).map { Self.checkRun("job \($0)", conclusion: "SUCCESS") }
+        fake.responses["main"] = Self.ciResponse(first, next: "cursor/1")
+        func more(_ contexts: [Object], next: String? = nil) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["data": ["node": ["statusCheckRollup": ["contexts": Self.page(contexts, next: next)]]]])
+        }
+        fake.responses["checks:commit-id:cursor/1"] = try more([Self.checkRun("job 100", conclusion: "NEUTRAL")], next: "cursor/2")
+        fake.responses["checks:commit-id:cursor/2"] = try more([Self.checkRun("job 101", status: "IN_PROGRESS")])
+        let snapshot = try PullRequestQuery.fetch(pr, includeCheckContexts: true, run: fake.run)
+        let filters = PullRequestLines.Filters(wakeOn: ["ci"], ignoreAuthors: [], ignoreBots: false, ownLogin: nil, ignoreChecks: ["docs/changelog"])
+        let observation = PullRequestLines.observation(snapshot, pr: pr, filters: filters)
+        XCTAssertEqual(observation.lines.last, "ci pending")
+        XCTAssertEqual(observation.pendingChecks, ["job 101"])
+        XCTAssertEqual(fake.calls.count, 3)
+        XCTAssertEqual(Array(fake.calls[0].suffix(2)), ["-F", "includeCheckContexts=true"])
+        XCTAssertEqual(Array(fake.calls[1].suffix(4)), ["-f", "id=commit-id", "-f", "after=cursor/1"])
+        XCTAssertEqual(Array(fake.calls[2].suffix(4)), ["-f", "id=commit-id", "-f", "after=cursor/2"])
     }
 
     func testDefaultsAndOtherFilters() throws {
@@ -153,7 +226,8 @@ final class PullRequestWatchTests: XCTestCase {
         for bad: Object in [["url": "http://github.com/o/r/pull/1"], ["url": "https://github.com/o/r/issues/1"], ["url": "https://github.com:8443/o/r/pull/1"],
                             ["url": "https://github.com/o/r;x/pull/1"], ["url": "https://github.com/-o/r/pull/1"], ["url": "https://github.com/o/r/pull/1", "wake_on": []],
                             ["url": "https://github.com/o/r/pull/1", "wake_on": ["all"]], ["url": "https://github.com/o/r/pull/1", "every_seconds": 10],
-                            ["url": "https://github.com/o/r/pull/1", "command": "gh pr view"], ["url": "https://github.com/o/r/pull/1", "ignore_authors": ["a\nb"]]] {
+                            ["url": "https://github.com/o/r/pull/1", "ignore_checks": "docs/*"], ["url": "https://github.com/o/r/pull/1", "ignore_checks": ["docs\0"]],
+                            ["url": "https://github.com/o/r/pull/1", "ignore_checks": ["a\nb"]], ["url": "https://github.com/o/r/pull/1", "command": "gh pr view"], ["url": "https://github.com/o/r/pull/1", "ignore_authors": ["a\nb"]]] {
             XCTAssertThrowsError(try PullRequestWatch.parse(bad, now: now), "\(bad)")
         }
     }

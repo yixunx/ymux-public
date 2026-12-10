@@ -66,6 +66,141 @@ final class PullRequestWatchGoalTests: XCTestCase {
         let tool = try XCTUnwrap(Coordinator.goalTools.first { $0["name"] as? String == "ymux_update_goal" })
         let check = try XCTUnwrap(((object(tool["inputSchema"])["properties"] as? Object)?["external_checks"] as? Object)?["items"] as? Object)
         XCTAssertEqual(Set((check["properties"] as? Object ?? [:]).keys), ["id", "condition", "check_method", "next_check_at", "trigger", "pr_watch", "issue_watch", "rearm"])
+        let prProperties = object(object(object(check["properties"])["pr_watch"])["properties"])
+        XCTAssertEqual(object(prProperties["ignore_checks"])["type"] as? String, "array")
+        XCTAssertTrue(BuiltinTriggers.pullRequest.manifest.params.contains { $0.name == "ignore_checks" && $0.type == "string_list" })
+    }
+
+    @MainActor func testReadGoalListsPendingChecksWithoutChangingAnExistingBaseline() throws {
+        let (c, root, id, owner) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let goal = try update(c, id, owner, [
+            ["condition": "All checks", "check_method": "Read", "next_check_at": later(), "pr_watch": ["url": url, "wake_on": ["ci"]]],
+        ])
+        let t = Date()
+        // Simulate a watch whose baseline predates check-context support.
+        let key = try XCTUnwrap(goal.checks[0].prWatch?.key)
+        let legacy = PullRequestWatchTests.FakeGraphQL()
+        legacy.responses["main"] = PullRequestWatchTests.wrap(["commits": ["nodes": [
+            PullRequestWatchTests.commit("head", name: "Alice", login: "alice", ci: "PENDING"),
+        ]]])
+        let oldSnapshot = try PullRequestQuery.fetch(pr, run: legacy.run)
+        c.applyPullRequestPoll(key, pr: pr, result: .success(oldSnapshot), login: "me", startedAt: t, now: t)
+        let baseline = c.state.goals![0].checks[0].prWatch?.watch.baseline
+        let fake = PullRequestWatchTests.FakeGraphQL()
+        fake.responses["main"] = PullRequestWatchTests.ciResponse(
+            (0..<12).map { PullRequestWatchTests.statusContext("check-\($0)", "PENDING") }
+        )
+        let newSnapshot = try PullRequestQuery.fetch(pr, includeCheckContexts: true, run: fake.run)
+        c.applyPullRequestPoll(key, pr: pr, result: .success(newSnapshot), login: "me", startedAt: t + 120, now: t + 120)
+        let info = try XCTUnwrap(c.goalTool("ymux_read_goal", managerID: owner, args: ["goal_id": id]) as? Object)
+        let check = try XCTUnwrap((info["external_checks"] as? [Object])?.first)
+        let watch = try XCTUnwrap(check["pr_watch"] as? Object)
+        let expected = Array((0..<12).map { "check-\($0)" }.sorted().prefix(10))
+        XCTAssertEqual(watch["pending_checks"] as? [String], expected)
+        XCTAssertEqual(watch["status"] as? String, "unchanged")
+        XCTAssertEqual(c.state.goals![0].checks[0].prWatch?.watch.baseline, baseline)
+        XCTAssertEqual(c.state.goals![0].reviewGeneration, goal.reviewGeneration)
+        // A shared poll started while the CI watch was inactive has no contexts for it.
+        c.applyPullRequestPoll(key, pr: pr, result: .success(oldSnapshot), login: "me", startedAt: t + 240, now: t + 240,
+                               includeCheckContexts: false)
+        XCTAssertEqual(c.state.goals![0].checks[0].prWatch?.pendingChecks, expected)
+        XCTAssertEqual(c.state.goals![0].checks[0].prWatch?.watch.lastPollAt, t + 120)
+    }
+
+    @MainActor func testCIPassWakesOnlyTheFilteredWatchAndReadGoalShowsPendingChecks() throws {
+        let (c, root, id, owner) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let ignored = ["docs/changelog", "policy-bot*"]
+        let allArgs: Object = ["url": url, "wake_on": ["ci"]]
+        var filteredArgs = allArgs
+        filteredArgs["ignore_checks"] = ignored
+        _ = try update(c, id, owner, [
+            ["condition": "All checks", "check_method": "Read", "next_check_at": later(), "pr_watch": allArgs],
+            ["condition": "CI only", "check_method": "Read", "next_check_at": later(),
+             "trigger": ["name": "github.pr", "args": filteredArgs]],
+        ])
+        let key = c.state.goals![0].checks[0].prWatch!.key
+        let t = Date()
+        func poll(_ contexts: [Object], at time: Date) throws {
+            let fake = PullRequestWatchTests.FakeGraphQL()
+            fake.responses["main"] = PullRequestWatchTests.ciResponse(contexts)
+            let snapshot = try PullRequestQuery.fetch(pr, includeCheckContexts: true, run: fake.run)
+            c.applyPullRequestPoll(key, pr: pr, result: .success(snapshot), login: "me", startedAt: time, now: time)
+        }
+        let manual = [
+            PullRequestWatchTests.statusContext("docs/changelog", "PENDING"),
+            PullRequestWatchTests.statusContext("policy-bot: develop", "PENDING"),
+        ]
+        let neutral = [
+            PullRequestWatchTests.checkRun("CodeQL analysis", conclusion: "NEUTRAL"),
+            PullRequestWatchTests.checkRun("CodeQL results", conclusion: "NEUTRAL"),
+        ]
+        let generation = c.state.goals![0].reviewGeneration
+        let test = PullRequestWatchTests.statusContext("CircleCI/test", "PENDING")
+        let build = PullRequestWatchTests.checkRun("CircleCI/build", status: "IN_PROGRESS")
+        try poll(manual + neutral + [test, build], at: t)
+        func watchInfo(_ index: Int) throws -> Object {
+            let info = try XCTUnwrap(c.goalTool("ymux_read_goal", managerID: owner, args: ["goal_id": id]) as? Object)
+            let checks = try XCTUnwrap(info["external_checks"] as? [Object])
+            return try XCTUnwrap(checks[index]["pr_watch"] as? Object)
+        }
+        XCTAssertEqual(try watchInfo(0)["pending_checks"] as? [String], ["CircleCI/build", "CircleCI/test", "docs/changelog", "policy-bot: develop"])
+        XCTAssertEqual(try watchInfo(1)["pending_checks"] as? [String], ["CircleCI/build", "CircleCI/test"])
+        XCTAssertEqual(try watchInfo(1)["ignore_checks"] as? [String], ignored)
+        let built = manual + neutral + [PullRequestWatchTests.checkRun("CircleCI/build", conclusion: "SUCCESS")]
+        try poll(built + [test], at: t + LineWatch.quietPeriod)
+        XCTAssertEqual(try watchInfo(1)["pending_checks"] as? [String], ["CircleCI/test"])
+        XCTAssertEqual(c.state.goals![0].reviewGeneration, generation)
+        let passed = built + [PullRequestWatchTests.statusContext("CircleCI/test", "SUCCESS")]
+        let finished = t + 2 * LineWatch.quietPeriod
+        try poll(passed, at: finished)
+        XCTAssertEqual(c.state.goals![0].reviewGeneration, generation)
+        XCTAssertEqual(try watchInfo(0)["pending_checks"] as? [String], ["docs/changelog", "policy-bot: develop"])
+        XCTAssertTrue((try watchInfo(0)["ci_note"] as? String)?.contains("ignore_checks") == true)
+        XCTAssertNil(try watchInfo(1)["pending_checks"])
+        try poll(passed, at: finished + LineWatch.quietPeriod)
+        let goal = c.state.goals![0]
+        XCTAssertEqual(goal.reviewGeneration, generation + 1)
+        XCTAssertTrue(goal.reviewEvents?.last?.reason.contains("CI only\npr:") == true)
+        XCTAssertTrue(goal.reviewEvents?.last?.reason.contains("- ci pending\n+ ci success") == true)
+        XCTAssertEqual(goal.checks[0].prWatch?.watch.baseline?.last, "ci pending")
+        XCTAssertNil(goal.checks[0].prWatch?.watch.wake)
+    }
+
+    @MainActor func testChangingIgnoredChecksRequiresRearmAndRejectsAnOlderPoll() throws {
+        let (c, root, id, owner) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        var args: Object = ["url": url, "wake_on": ["ci"]]
+        var check: Object = ["condition": "CI", "check_method": "Read", "next_check_at": later(), "pr_watch": args]
+        let goal = try update(c, id, owner, [check])
+        let key = try XCTUnwrap(goal.checks[0].prWatch?.key)
+        let fake = PullRequestWatchTests.FakeGraphQL()
+        fake.responses["main"] = PullRequestWatchTests.ciResponse([PullRequestWatchTests.statusContext("docs/changelog", "PENDING")])
+        let snapshot = try PullRequestQuery.fetch(pr, includeCheckContexts: true, run: fake.run)
+        let t = Date()
+        c.applyPullRequestPoll(key, pr: pr, result: .success(snapshot), login: "me", startedAt: t, now: t)
+        check["id"] = goal.checks[0].id
+        let same = try update(c, id, owner, [check])
+        XCTAssertEqual(same.checks[0].prWatch?.pendingChecks, ["docs/changelog"])
+        XCTAssertEqual(same.checks[0].prWatch?.watch.baseline?.last, "ci pending")
+
+        args["ignore_checks"] = ["docs/changelog"]
+        check["pr_watch"] = args
+        XCTAssertThrowsError(try update(c, id, owner, [check])) {
+            XCTAssertTrue($0.localizedDescription.contains("rearm"))
+        }
+        check["rearm"] = true
+        let rearmed = try update(c, id, owner, [check])
+        XCTAssertEqual(rearmed.checks[0].id, goal.checks[0].id)
+        XCTAssertNil(rearmed.checks[0].prWatch?.pendingChecks)
+        XCTAssertNil(rearmed.checks[0].prWatch?.watch.baseline)
+        let newPoll = Date() + 1
+        c.applyPullRequestPoll(key, pr: pr, result: .success(snapshot), login: "me", startedAt: t, now: newPoll)
+        XCTAssertNil(c.state.goals![0].checks[0].prWatch?.watch.baseline)
+        c.applyPullRequestPoll(key, pr: pr, result: .success(snapshot), login: "me", startedAt: newPoll, now: newPoll)
+        let saved = try XCTUnwrap(c.state.goals![0].checks.first)
+        XCTAssertEqual(saved.prWatch?.watch.baseline?.last, "ci success")
+        XCTAssertEqual(saved.trigger?.args["ignore_checks"], .strings(["docs/changelog"]))
+        XCTAssertNil(saved.prWatch?.watch.wake)
+        XCTAssertEqual(try JSONDecoder().decode(GoalCheck.self, from: JSONEncoder().encode(saved)).prWatch, saved.prWatch)
     }
 
     @MainActor func testAChangeWakesTheLeadOnceAndTheBaselineMovesOnDelivery() throws {
@@ -157,7 +292,7 @@ final class PullRequestWatchGoalTests: XCTestCase {
         c.applyPullRequestPoll(key, pr: pr, result: .success(snapshot(reviews: [(30, "bob", "APPROVED")], decision: "APPROVED")), login: "me", startedAt: Date(), forced: [check.id], now: Date())
         XCTAssertNotNil(c.state.goals![0].checks[0].prWatch?.watch.wake)
 
-        let dispatch = Task { try await c.deliverGoalReviews() }
+        let dispatch = try XCTUnwrap(c.goalWorkTasks[created.id])
         var command: Object?
         for _ in 0..<500 {
             c.claudeHeartbeats[lead.id] = Date()
@@ -173,7 +308,7 @@ final class PullRequestWatchGoalTests: XCTestCase {
         XCTAssertNotNil(c.state.goals![0].checks[0].prWatch?.watch.wake, "Still being sent")
         _ = try await c.claudeRequest(lead.id, operation: "event", body: ["binding": "binding", "kind": "started", "threadId": lead.threadID, "turnId": "t1"])
         _ = try await c.claudeRequest(lead.id, operation: "ack", body: ["binding": "binding", "id": string(sent["id"]), "result": ["turn": ["id": "t1"]]])
-        try await dispatch.value
+        await dispatch.value
         c.settlePullRequestWatches()
         let watch = try XCTUnwrap(c.state.goals![0].checks[0].prWatch?.watch)
         XCTAssertNil(watch.wake); XCTAssertTrue(watch.baseline!.contains { $0.hasPrefix("review 30 bob") })

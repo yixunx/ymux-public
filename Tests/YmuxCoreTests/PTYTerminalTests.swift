@@ -32,6 +32,35 @@ final class PTYTerminalTests: XCTestCase {
         return stat.split(separator: ")").last?.split(separator: " ").first != "Z"
     }
 
+    /// How many terminals' primary ends this process has open.
+    static func openTerminals() -> Int {
+        var count = 0
+        for fd in Int32(0)..<Int32(4096) where fcntl(fd, F_GETFD) != -1 {
+            #if os(Linux)
+            guard let path = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/fd/\(fd)") else { continue }
+            #else
+            var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fcntl(fd, F_GETPATH, &buffer) != -1 else { continue }
+            let path = String(cString: buffer)
+            #endif
+            if path.hasSuffix("ptmx") { count += 1 }
+        }
+        return count
+    }
+
+    /// The terminal is closed once the program has ended, whether its output ended first (it
+    /// exits) or its exit was seen first (a background child still holds the terminal), and only
+    /// then: libdispatch must be done with the fd before it's closed (#429).
+    func testTheTerminalIsClosedOnceTheProgramHasEndedWhicheverEndsFirst() throws {
+        let before = Self.openTerminals()
+        for script in ["printf done; exit 0", "sleep 1 & exit 0"] {
+            let process = try PTYProcess(plan(script))
+            XCTAssertEqual(Self.openTerminals(), before + 1, script)
+            XCTAssertEqual(exit(of: process), .some(0), script)
+            waitFor("the terminal of `\(script)` closed") { Self.openTerminals() == before }
+        }
+    }
+
     func testOutputAndExitStatus() throws {
         let process = try PTYProcess(plan("printf 'hello from the agent\\n'; exit 3"))
         XCTAssertEqual(exit(of: process), .some(3))

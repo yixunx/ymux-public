@@ -89,7 +89,21 @@ try:
         if request.get('method') == 'thread/turns/list' and resumed is not None and 'paged' in sys.argv:
             params = request.get('params', {}); turns = resumed['turns'] if params.get('sortDirection') == 'asc' else list(reversed(resumed['turns']))
             start = int(params.get('cursor') or 0); end = start + int(params.get('limit') or 25)
-            send(json.dumps({'id': request['id'], 'result': {'data': turns[start:end], 'nextCursor': str(end) if end < len(turns) else None}}).encode()); continue
+            # As Codex: a summary is the first user message and the final agent message.
+            view = params.get('itemsView') or 'summary'
+            def shown(turn):
+                items = turn.get('items', [])
+                if view == 'full': return items
+                if view == 'notLoaded': return []
+                return [i for i in [next((i for i in items if i.get('type') == 'userMessage'), None), next((i for i in reversed(items) if i.get('type') == 'agentMessage'), None)] if i]
+            page = [dict(turn, items=shown(turn), itemsView=view) for turn in turns[start:end]]
+            send(json.dumps({'id': request['id'], 'result': {'data': page, 'nextCursor': str(end) if end < len(turns) else None}}).encode()); continue
+        if request.get('method') == 'thread/items/list' and resumed is not None and 'paged' in sys.argv:
+            params = request.get('params', {}); turn = next(t for t in resumed['turns'] if t['id'] == params.get('turnId'))
+            items = turn.get('items', []) if params.get('sortDirection') != 'desc' else list(reversed(turn.get('items', [])))
+            start = int(params.get('cursor') or 0); end = start + int(params.get('limit') or 25)
+            entries = [{'turnId': turn['id'], 'item': item} for item in items[start:end]]
+            send(json.dumps({'id': request['id'], 'result': {'data': entries, 'nextCursor': str(end) if end < len(items) else None}}).encode()); continue
         if request.get('method') == 'thread/resume' and resumed is not None:
             send(json.dumps({'id': request['id'], 'result': {'thread': resumed}}).encode()); continue
         if request.get('method') == 'model/list':

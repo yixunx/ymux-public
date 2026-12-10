@@ -8,7 +8,9 @@ final class FreshLeadTests: XCTestCase {
     let low = ModelChoice(provider: .codex, model: "c1", effort: "low")
     let repo = GitRepository(host: "github.com", owner: "o", name: "r")
     let watch: Object = ["condition": "New ymux issues", "check_method": "gh issue list", "issue_watch": ["repo": "o/r"]]
-    let later = Date().addingTimeInterval(60)
+    /// A minute after now, read when a test runs: XCTest makes every test case before the run
+    /// starts, so a stored value goes stale in a long serial run.
+    var later: Date { Date().addingTimeInterval(60) }
 
     @MainActor private func fixture() throws -> (Coordinator, URL, Project) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ymux-fresh-lead-" + UUID().uuidString)

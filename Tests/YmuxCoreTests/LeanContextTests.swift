@@ -154,7 +154,9 @@ import YmuxProtocol
         }
         XCTAssertFalse(Coordinator.instructions(for: session(manager: true, goal: "G1", model: claude, revision: old)).contains("git worktree add"), "Claude registers this build's tools at every start")
         // #400 added action_choices after the guide, and the trigger tools came after that.
-        XCTAssertEqual(Coordinator.reviewToolRevision, Coordinator.triggerToolRevision)
+        XCTAssertEqual(Coordinator.reviewToolRevision, Coordinator.deleteReviewsToolRevision)
+        XCTAssertLessThan(Coordinator.forwardToolRevision, Coordinator.deleteReviewsToolRevision)
+        XCTAssertLessThan(Coordinator.triggerToolRevision, Coordinator.forwardToolRevision)
         XCTAssertLessThan(Coordinator.guideToolRevision, Coordinator.actionChoicesToolRevision)
         XCTAssertLessThan(Coordinator.actionChoicesToolRevision, Coordinator.triggerToolRevision)
         // A lead whose Codex thread started before the trigger tools keeps the pr_watch sentence.

@@ -125,6 +125,13 @@ final class InboxQueueTests: XCTestCase {
         XCTAssertEqual(f.view.inboxReviewRows(group).map(\.id), [second.id, first.id])
         let updated = try XCTUnwrap(f.c.state.goals?.first)
         XCTAssertEqual(updated.reviewsLinked(by: grouped), [second.id, first.id])
+
+        // The reviewer's API writes the same order used by Inbox, including inside a request.
+        let reviewerOrder = [first.id, fourth.id, third.id, second.id]
+        try f.c.setReviewGuideOrder(goalID: goal.id, guideIDs: reviewerOrder, expectedOrder: order)
+        let reordered = f.items()
+        XCTAssertEqual(reordered.map(\.reviewGuides), [[first.id, second.id], [], [fourth.id], [third.id]])
+        XCTAssertEqual(f.view.inboxReviewRows(try XCTUnwrap(reordered.first)).map(\.id), [first.id, second.id])
     }
 
     @MainActor func testItsReviewsOwnThreadsArePartOfItAndOthersAreNot() throws {

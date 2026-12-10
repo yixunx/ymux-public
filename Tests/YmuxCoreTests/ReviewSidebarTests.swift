@@ -115,8 +115,26 @@ final class ReviewSidebarTests: XCTestCase {
                        "expanded: the subgoals with their reviews, then the parent's")
     }
 
-    /// Reviews don't drag (#309): moving a goal moves its reviews with it, on this Mac and for a
-    /// remote host's goal, whose reviews come from that host's projection.
+    /// Reordering reviews updates what each row represents without moving AppKit's rows.
+    @MainActor func testReorderingReviewsKeepsOutlineRowsInPlace() throws {
+        let c = try coordinator()
+        var parent = goal("Parent", guides: [guide("a", goal: "Parent", worktree: "/a"), guide("b", goal: "Parent", worktree: "/b")])
+        let child = goal("Child", parent: "Parent", guides: [guide("child", goal: "Child", worktree: "/child")])
+        let other = goal("Other", guides: [guide("other", goal: "Other", worktree: "/other")])
+        c.state.goals = [parent, child, other]
+        let before = OutlineItem.rows(outline(idle(hosts(c))), expanded: { _ in true })
+        parent.reviewGuideOrder = ["b", "a"]
+        c.state.goals = [parent, child, other]
+        let after = OutlineItem.rows(outline(idle(hosts(c))), expanded: { _ in true })
+
+        XCTAssertEqual(before.map(\.rowID), after.map(\.rowID))
+        XCTAssertEqual(Set(after.map(\.rowID)).count, after.count)
+        XCTAssertEqual(before.map(\.id), ["Parent", "Child", "review:child", "review:a", "review:b", "Other", "review:other"])
+        XCTAssertEqual(after.map(\.id), ["Parent", "Child", "review:child", "review:b", "review:a", "Other", "review:other"])
+    }
+
+    /// Moving a goal moves its reviews with it, on this Mac and for a remote host's goal,
+    /// whose reviews come from that host's projection.
     @MainActor func testDraggingAGoalMovesItsReviews() throws {
         let c = try coordinator(), remote = try coordinator()
         c.state.goals = [goal("A", guides: [guide("a1", goal: "A", worktree: "/a")]), goal("B"), goal("C", guides: [guide("c1", goal: "C", worktree: "/c"), guide("c2", goal: "C", worktree: "/c2")])]

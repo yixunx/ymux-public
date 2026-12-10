@@ -468,10 +468,10 @@ import XCTest
         c.maintenanceEnabled = true
         var fullyAwake: Bool? = false
         c.systemFullyAwake = { fullyAwake }
-        await c.maintenanceTick()
+        c.watchTick()
         XCTAssertTrue(c.pullRequestPollsRunning.isEmpty, "no trigger runs in a DarkWake")
         fullyAwake = true
-        await c.maintenanceTick()
+        c.watchTick()
         XCTAssertFalse(c.pullRequestPollsRunning.filter { $0.hasPrefix("file.lines@") }.isEmpty)
         c.maintenanceEnabled = false
         try await waitForRuns(c)

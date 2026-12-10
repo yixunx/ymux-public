@@ -256,7 +256,7 @@ public enum ReviewPage {
         var html = "<h2>Summary</h2>"
         html += "<div class=\"meta\">Guide version \(v.number) by " + esc(p.author(v.authorID, stored: v.authorName)) + " · " + esc(v.createdAt.formatted(date: .abbreviated, time: .shortened))
         html += "<br>base <code>\(short(v.base))</code>" + (v.baseRef.map { " (" + esc($0) + ")" } ?? "") + " … head <code>\(short(v.head))</code>" + (v.branch.map { " (" + esc($0) + ")" } ?? "")
-        if p.source.error == nil { html += " · \(p.source.diff.files.count) files, +\(p.source.diff.addedCount) −\(p.source.diff.removedCount)" }
+        if p.source.error == nil { html += " · \(p.source.diff.files.count) files, " + lineCounts(p) }
         html += "</div>"
         html += viewedControl(id: "summary", viewed: p.summaryViewed, next: p.steps.first?.step.id)
         html += "<div class=\"md\">" + LedgerMarkdown.render(v.summary) + "</div>"
@@ -368,16 +368,28 @@ public enum ReviewPage {
         var threads = p.comments.filter { $0.comment.stepID == id && $0.comment.anchor?.isText == true && !$0.outdated && $0.range != nil }.sorted { $0.range!.lowerBound < $1.range!.lowerBound }
         var boxes = drafts.text(id)
         func end(_ draft: ReviewDraft) -> Int { if case .text(_, _, let end) = draft.target { return end }; return 0 }
+        let codeLinks = LedgerMarkdown.codeLinks
         let blocks = LedgerMarkdown.SourceBlocks(open: { range in
             "<a class=\"tl\" href=\"\(link("text", ["step": id, "s": String(range.lowerBound), "e": String(range.upperBound)]))\" title=\"Comment on these lines (to comment on several blocks, select them and press C)\">+</a>"
         }, after: { range in
             var html = ""
             for draft in boxes where range.contains(end(draft)) { html += composer(draft, drafts) }
-            for t in threads where range.contains(t.range!.upperBound) { html += thread(t, p, location: false, drafts, expansion: expansion) }
+            for t in threads where range.contains(t.range!.upperBound) {
+                html += LedgerMarkdown.$codeLinks.withValue(codeLinks) { thread(t, p, location: false, drafts, expansion: expansion) }
+            }
             threads.removeAll { range.contains($0.range!.upperBound) }; boxes.removeAll { range.contains(end($0)) }
             return html.isEmpty ? "" : "<div class=\"tthreads\">" + html + "</div>"
         })
-        var html = "<div class=\"md text\" data-step=\"\(esc(id))\">" + LedgerMarkdown.render(s.step.explanation, blocks: blocks) + "</div>"
+        let markdown: String
+        if s.step.isPullRequestDescription == true {
+            let untrusted = LedgerMarkdown.CodeLinks(link: { _ in nil }, code: { _ in nil }, media: { target, alt in
+                LedgerMarkdown.escape("![\(alt)](\(target))")
+            })
+            markdown = LedgerMarkdown.$codeLinks.withValue(untrusted) { LedgerMarkdown.render(s.step.explanation, blocks: blocks) }
+        } else {
+            markdown = LedgerMarkdown.render(s.step.explanation, blocks: blocks)
+        }
+        var html = "<div class=\"md text\" data-step=\"\(esc(id))\">" + markdown + "</div>"
         // Any left over (between blocks) follow the text.
         html += boxes.map { composer($0, drafts) }.joined() + threads.map { thread($0, p, location: false, drafts, expansion: expansion) }.joined()
         return html
@@ -411,10 +423,15 @@ public enum ReviewPage {
         return html
     }
 
+    /// The diff's line counts (#448): "+184 −26", or code and tests apart with the total on hover.
+    static func lineCounts(_ p: ReviewPresentation) -> String {
+        "<span class=\"linecounts\" title=\"" + esc(p.lineSplit.detail + " " + ReviewLineSplit.method) + "\">" + esc(p.lineSplit.text) + "</span>"
+    }
+
     static func allFiles(_ p: ReviewPresentation, _ expansion: ReviewExpansion, _ drafts: Drafts = Drafts()) -> String {
-        var html = "<h2>All files</h2><p class=\"muted\">The full diff from base <code>\(short(p.version.base))</code> to head <code>\(short(p.source.head))</code>: \(p.source.diff.files.count) files, +\(p.source.diff.addedCount) −\(p.source.diff.removedCount). Each changed line is labeled with its step.</p>"
+        var html = "<h2>All files</h2><p class=\"muted\">The full diff from base <code>\(short(p.version.base))</code> to head <code>\(short(p.source.head))</code>: \(p.source.diff.files.count) files, " + lineCounts(p) + ". Each changed line is labeled with its step.</p>"
         if p.source.diff.files.isEmpty { html += "<p class=\"muted\">No committed changes.</p>" }
-        html += "<ul class=\"filelist\">" + p.source.diff.files.enumerated().map { f, file in "<li><a href=\"#file-c\(f)\">" + esc(file.displayPath) + " <span class=\"muted\">+\(file.addedCount) −\(file.removedCount)</span></a></li>" }.joined() + "</ul>"
+        html += "<ul class=\"filelist\">" + p.source.diff.files.enumerated().map { f, file in "<li><a href=\"#file-c\(f)\">" + esc(file.displayPath) + " <span class=\"muted\">" + esc(p.lineSplit.fileText(f) ?? "+\(file.addedCount) −\(file.removedCount)") + "</span></a></li>" }.joined() + "</ul>"
         for (f, file) in p.source.diff.files.enumerated() {
             let collapse = p.collapse(file, units: file.units), header = fileFold("file:" + file.path, auto: collapse, expansion)
             if header.collapsed { html += collapsedFile(p, file: file, key: "c\(f)", fold: header); continue }
@@ -487,9 +504,9 @@ public enum ReviewPage {
                     : "<a href=\"\(link("keep", ["d": draft.id, "on": keep ? "1" : "0"]))\" title=\"\(title)\">\(label)</a>"
             }
             html += "<span class=\"mode\" role=\"group\" aria-label=\"Where the comment goes\">" + choice("Send to agent", keep: false, "The goal's lead gets it and answers in the thread")
-                + choice("Keep to post", keep: true, "Saved here without going to the lead; ask an agent to post your kept comments later") + "</span>"
+                + choice("Keep to post", keep: true, "Saved here without going to the lead; post your kept comments to the pull request later") + "</span>"
         }
-        html += "<span class=\"muted\">" + (draft.isEdit ? "This is the text an agent posts; nothing goes to the lead. ⌘↩ saves, Esc cancels." : draft.keep ? "Saved here, not sent to the lead. When you're done, ask an agent to post your kept comments. ⌘↩ saves, Esc cancels."
+        html += "<span class=\"muted\">" + (draft.isEdit ? "This is the text that is posted; nothing goes to the lead. ⌘↩ saves, Esc cancels." : draft.keep ? "Saved here, not sent to the lead. When you're done, post your comments from To post below the steps. ⌘↩ saves, Esc cancels."
             : "Goes to the goal's lead as a message. ⌘↩ sends, Esc cancels.") + (draft.inThread ? "" : " ⌘⇧P switches.") + "</span>"
         // Files go to the goal's discussion assets, as in a discussion reply (#256); pasting works too.
         if !draft.posting { html += "<a class=\"button\" href=\"\(link("attach", ["d": draft.id]))\" title=\"Attach files, or paste images and files into the box\">Attach files</a>" }
@@ -935,6 +952,8 @@ public enum ReviewPage {
             if comment.status == .agent { status = nil }
         }
         if comment.postedAt != nil { marks += postedMark(comment); status = nil }
+        // The lead was asked to proofread it and hasn't answered yet (#452).
+        if comment.proofreadPending() { marks += "<span class=\"pill proofreading\" title=\"The lead was asked to check this comment; its suggestions come in this thread\">Lead is checking…</span>" }
         // The reviewer's own comment to post is edited in place (#285).
         if let editing, !comment.isAgent { html += "<div class=\"tr\">" + composer(editing, drafts, original: comment.textToPost) + "</div>" }
         else {
@@ -967,6 +986,9 @@ public enum ReviewPage {
                 // While it's being edited, the box's Save and Cancel are its controls.
                 if editing == nil {
                     html += "<a href=\"\(link("edit", ["c": comment.id]))\" title=\"Change the comment before it's posted\">Edit</a>"
+                    // Once the lead has answered here, such as with suggestions, the reviewer can answer back (#452).
+                    if comment.canReplyWhileKept, reply == nil { html += "<a href=\"\(link("reply", ["c": comment.id]))\" title=\"Answer the lead; the comment stays kept to post\">Reply</a>" }
+                    html += proofreadLink(comment)
                     html += "<a href=\"\(link("sendkept", ["c": comment.id]))\" title=\"Send it to the goal's lead, which answers in the thread\">Send to agent</a>"
                     html += deleteLink(comment)
                 }
@@ -984,12 +1006,20 @@ public enum ReviewPage {
             // The wording to post, not the agent's message (#285).
             if comment.canEditForPosting, editing == nil {
                 html += "<a href=\"\(link("edit", ["c": comment.id]))\" title=\"Change the wording that will be posted; the agent's comment stays as it wrote it\">Edit for posting</a>"
+                html += proofreadLink(comment)
             }
             if comment.status != .resolved { html += "<a href=\"\(link("dismiss", ["c": comment.id, "on": "1"]))\" title=\"You don't agree; closes the thread\">Dismiss</a>" }
         }
         html += comment.status == .resolved ? "<a href=\"\(link("resolve", ["c": comment.id, "on": "0"]))\">Reopen</a>" : "<a href=\"\(link("resolve", ["c": comment.id, "on": "1"]))\">Resolve</a>"
         if comment.status == .resolved { html += "<a href=\"\(link("expand", ["k": threadKey(comment.id), "on": "0"]))\">Collapse</a>" }
         return html + "</div></div>"
+    }
+    /// Asks the lead to proofread one comment waiting to be posted (#452); while it hasn't
+    /// answered, the link says so instead.
+    static func proofreadLink(_ comment: ReviewComment) -> String {
+        guard comment.awaitsPosting else { return "" }
+        if comment.proofreadPending() { return "<span class=\"muted\" title=\"The lead's suggestions come in this thread\">Proofreading…</span>" }
+        return "<a href=\"\(link("proofread", ["c": comment.id]))\" title=\"Ask the lead to check this comment and suggest corrections in this thread; the comment stays yours to edit\">Proofread</a>"
     }
     /// Deletes the reviewer's own comment kept to post (#286); the app asks first.
     static func deleteLink(_ comment: ReviewComment) -> String {
@@ -1415,7 +1445,7 @@ public enum ReviewPage {
         .msg .md{margin-top:2px}.md.text .tb{position:relative}.md.text .tb>.tl{position:absolute;left:-1.5em;top:.35em;width:1.2em;text-align:center;border-radius:4px;font-weight:600;line-height:1.3;opacity:0;background:#\(theme.accent);color:#\(ink(on: theme.accent))}.md.text li.tb>.tl{left:-2.7em}.md.text .tb:hover>.tl,.md.text .tb>.tl:focus{opacity:1;text-decoration:none}.md.text .tthreads{margin:6px 0 10px}.msg .md p{margin:.3em 0}
         .pill{border:1px solid #\(border);border-radius:9px;padding:0 7px;font-size:.786rem;color:#\(secondary)}.pill.open{border-color:#\(muted)}.pill.replied{border-color:#\(theme.color(.link));color:#\(theme.color(.link))}
         .pill.asked{background:#\(attention);border-color:#\(attention);color:#\(ink(on: attention));font-weight:650}
-        .pill.kind.issue{border-color:#\(attention);color:#\(attention);font-weight:650}.pill.kind.question{border-color:#\(theme.color(.link));color:#\(theme.color(.link))}.pill.adopted{border-color:#\(muted)}.pill.held{border-color:#\(muted);border-style:dashed}.pill.posted{border-color:#\(theme.color(.success));color:#\(theme.color(.success))}
+        .pill.kind.issue{border-color:#\(attention);color:#\(attention);font-weight:650}.pill.kind.question{border-color:#\(theme.color(.link));color:#\(theme.color(.link))}.pill.adopted{border-color:#\(muted)}.pill.held{border-color:#\(muted);border-style:dashed}.pill.posted{border-color:#\(theme.color(.success));color:#\(theme.color(.success))}.pill.proofreading{border-color:#\(theme.color(.link));color:#\(theme.color(.link));border-style:dashed}
         .thread.held{border-style:dashed}.composer .mode{display:inline-flex;flex:none;border:1px solid #\(border);border-radius:6px;overflow:hidden;font-size:.786rem}
         .composer .mode>*{padding:2px 9px;white-space:nowrap}.composer .mode>a{color:#\(secondary)}.composer .mode>a:hover{text-decoration:none;color:#\(theme.color(.text))}
         .composer .mode .on{background:#\(theme.color(.selection));color:#\(theme.color(.text));font-weight:600}

@@ -21,6 +21,7 @@ import Foundation
         switch name {
         case "ymux_review_diff": return try await reviewDiffTool(manager: manager, args: args)
         case "ymux_reorder_reviews": return try reorderReviews(manager: manager, args: args)
+        case "ymux_delete_reviews": return try deleteReviews(manager: manager, args: args)
         case "ymux_save_review_guide": return try await saveReviewGuideTool(manager: manager, args: args)
         case "ymux_reply_review_comment": return try await replyReviewCommentTool(manager: manager, args: args)
         case "ymux_read_review_comment": return try readReviewCommentTool(manager: manager, args: args)
@@ -34,33 +35,46 @@ import Foundation
     /// between validation and persistence.
     func reorderReviews(manager: Session, args: Object) throws -> Object {
         let goal = try ownedGoal(string(args["goal_id"]), managerID: manager.id)
-        try ensureGoalNotMoving(goal.id)
         guard let desired = args["guide_ids"] as? [String], let expected = args["expected_order"] as? [String] else {
             throw YmuxError.message("Pass guide_ids and expected_order as arrays of guide IDs from ymux_read_goal.")
         }
+        do {
+            let changed = try setReviewGuideOrder(goalID: goal.id, guideIDs: desired, expectedOrder: expected)
+            return ["changed": changed, "guide_ids": desired]
+        } catch ReviewOrderConflict.membership {
+            throw YmuxError.message("Include every current guide exactly once in both arrays, including hidden and done guides. Read ymux_read_goal again.")
+        } catch ReviewOrderConflict.order {
+            throw YmuxError.message("Review order changed. Read ymux_read_goal and reconsider the ordering before retrying.")
+        }
+    }
+
+    /// Compare and persist on the host's main actor without suspending, for both
+    /// the lead's tool and a reviewer's drag.
+    @discardableResult
+    public func setReviewGuideOrder(goalID: String, guideIDs desired: [String], expectedOrder expected: [String]) throws -> Bool {
+        try ensureGoalNotMoving(goalID)
+        guard let index = state.goals?.firstIndex(where: { $0.id == goalID }),
+              let goal = state.goals?[index] else { throw YmuxError.message("This goal is no longer available.") }
         let desiredIDs = Set(desired), expectedIDs = Set(expected)
         guard desiredIDs.count == desired.count, expectedIDs.count == expected.count else {
             throw YmuxError.message("Guide IDs must be distinct within each array.")
         }
         let current = goal.orderedReviewGuides.map(\.id)
         let currentIDs = Set(current)
-        guard desiredIDs == currentIDs, expectedIDs == currentIDs else {
-            throw YmuxError.message("Include every current guide exactly once in both arrays, including hidden and done guides. Exclude deleted guides. Read ymux_read_goal again.")
-        }
-        guard expected == current else {
-            throw YmuxError.message("Review order changed. Read ymux_read_goal and reconsider the ordering before retrying.")
-        }
+        guard desiredIDs == currentIDs, expectedIDs == currentIDs else { throw ReviewOrderConflict.membership }
+        guard expected == current else { throw ReviewOrderConflict.order }
         guard current.count >= 2 else { throw YmuxError.message("Choose a goal with at least two guided reviews.") }
-        if goal.reviewGuideOrder != nil, current == desired { return ["changed": false, "guide_ids": current] }
+        if goal.reviewGuideOrder != nil, current == desired { return false }
 
-        guard let index = state.goals?.firstIndex(where: { $0.id == goal.id }) else { throw YmuxError.message("Unknown goal") }
         state.goals?[index].reviewGuideOrder = desired
         do { try persist("goal.reviews_reordered") } catch {
             state.goals?[index].reviewGuideOrder = goal.reviewGuideOrder
             throw error
         }
-        return ["changed": true, "guide_ids": desired]
+        return true
     }
+
+    public var reviewReorderUnavailable: String? { nil }
 
     func reviewDiffTool(manager: Session, args: Object) async throws -> Object {
         let goal = try ownedGoal(string(args["goal_id"]), managerID: manager.id)
@@ -70,26 +84,47 @@ import Foundation
         let named = (args["files"] as? [String])?.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let wanted = named?.isEmpty == false ? named : nil
         let guides = goal.reviewGuides ?? []
-        let loaded = try await Task.detached { () throws -> (repo: ReviewRepository, baseRef: String, base: String, head: String, branch: String?, diff: ReviewDiff, uncommitted: [String], files: [String: [String]]) in
+        let discoverPR = after == 0 && wanted == nil
+        let run = gitHubRunner(timeout: reviewPRAPITimeout)
+        let loaded = try await Task.detached { () throws -> (repo: ReviewRepository, baseRef: String, base: String, head: String, branch: String?, diff: ReviewDiff, uncommitted: [String], files: [String: [String]], pr: ReviewPullRequestDescription?) in
             let repo = try ReviewRepository.open(folder)
+            let guide = guides.first { $0.worktree == repo.path }
+            async let pr = discoverPR ? ReviewPullRequestDescription.read(checkout: repo.path, known: guide?.pullRequest, run: run) : nil
             guard let head = repo.head() else { throw YmuxError.message("This checkout has no commits yet") }
             guard let baseRef = baseName.isEmpty ? repo.defaultBase() : baseName else { throw YmuxError.message("Couldn't find the remote's default branch; pass base (for example origin/main)") }
             let base = try repo.mergeBase(try repo.commit(baseRef), head)
             let diff = try repo.diff(base: base, head: head)
             let uncommitted = ((try? repo.uncommitted())?.files ?? []).map { ($0.untracked ? "untracked " : $0.status.rawValue + " ") + $0.path }
             // Repeated identical changes are matched by their surrounding lines.
-            let latest = guides.first { $0.worktree == repo.path }?.latest
-            let files = (try? repo.files(ReviewGuides.repeatedChangePaths(latest, diff).map { (head, $0) })) ?? [:]
-            return (repo, baseRef, base, head, repo.branch(), diff, uncommitted, files)
+            let latest = guide?.latest
+            // Rust files, for their inline tests (#448).
+            let rust = ReviewTestCode.inlineCandidates(diff)
+            let files = (try? repo.files((Set(ReviewGuides.repeatedChangePaths(latest, diff)).union(rust)).map { (head, $0) })) ?? [:]
+            let branch = repo.branch()
+            return await (repo, baseRef, base, head, branch, diff, uncommitted, files, pr)
         }.value
         let existing = goal.reviewGuides?.first { $0.worktree == loaded.repo.path }
         let assignment = existing?.latest.map { ReviewGuides.assign($0, to: loaded.diff, head: loaded.head, lines: { loaded.files[loaded.head + ":" + $0] }) }
         let chosen = wanted.map { names in loaded.diff.files.indices.filter { names.contains(loaded.diff.files[$0].path) || names.contains(loaded.diff.files[$0].displayPath) } }
-        let listing = ReviewGuides.listing(loaded.diff, version: existing?.latest, assignment: assignment, after: after, showingLines: wanted != nil, files: chosen.map(Set.init))
+        // Test and code lines (#448), with the latest version's marks.
+        let marks = ReviewTestCode.resolve(existing?.latest?.testMarks, diff: loaded.diff, carried: assignment?.carried ?? [:])
+        let split = ReviewTestCode.split(loaded.diff, contents: { loaded.files[loaded.head + ":" + $0] }, units: marks.units, files: marks.files)
+        let listing = ReviewGuides.listing(loaded.diff, version: existing?.latest, assignment: assignment, after: after, showingLines: wanted != nil, files: chosen.map(Set.init), split: split)
         var result: Object = ["goal_id": goal.id, "worktree": loaded.repo.path, "base": loaded.base, "base_ref": loaded.baseRef, "head": loaded.head,
                               "branch": loaded.branch as Any? ?? NSNull(), "files": loaded.diff.files.count, "units": loaded.diff.units.count,
                               "added_lines": loaded.diff.addedCount, "removed_lines": loaded.diff.removedCount,
+                              "test_lines": ["added": split.test.added, "removed": split.test.removed] as Object,
                               wanted == nil ? "unit_map" : "diff": listing.text, "next_unit": listing.next as Any? ?? NSNull()]
+        switch loaded.pr {
+        case .open(let pr, _):
+            result["checkout_pr_url"] = Self.quoted(pr.url)
+            result["checkout_pr_note"] = (loaded.pr?.hasBody == true
+                ? #"Start the guide with {"pr_description": true}, or continue the existing description step with previous_step."#
+                : "This PR has no description to include.") + " Do not pass checkout_pr_url as pull_request."
+        case .unavailable:
+            result["checkout_pr_note"] = #"ymux couldn't check whether this checkout has an open PR. If it does, add {"pr_description": true} or check gh auth status on the goal's host."#
+        default: break
+        }
         if wanted == nil {
             result["read_diff"] = Self.readDiffCommand(worktree: loaded.repo.path, base: loaded.base, head: loaded.head)
             // A running Codex conversation keeps its old tool description, so the result explains itself.
@@ -115,7 +150,7 @@ import Foundation
                 guide["unassigned_units"] = assignment.unassigned.map { "U\($0)" }
                 guide["note"] = latest.head == loaded.head
                     ? "The latest guide (version \(latest.number)) is for this head. Units are marked with their step."
-                    : "The latest guide (version \(latest.number)) was written for head \(latest.head.prefix(10)). Units it still covers are marked [vN step k]; unassigned_units are new or changed since. To revise, pass revises \(latest.number) and continue steps with previous_step; to rewrite, omit revises."
+                    : "The latest guide (version \(latest.number)) was written for head \(latest.head.prefix(10)). Units it still covers are marked [vN step k]; unassigned_units are new or changed since. Revise or rewrite as next says."
             }
             if let pr = existing.pullRequest {
                 guide["pull_request"] = pr.url
@@ -142,7 +177,14 @@ import Foundation
         // The first guide for a checkout needs it; after that the lead asks if it lost it.
         if args["writing_guide"] as? Bool == true || (after == 0 && wanted == nil && existing?.latest == nil) { result["writing_guide"] = ReviewWritingGuide.text }
         else if wanted == nil, after == 0 { result["writing_guide_note"] = "The writing guide came with your first call for this checkout. If you no longer have it (after compaction or a handoff), call again with writing_guide: true." }
-        result["next"] = "Write the guide with ymux_save_review_guide(goal_id, worktree, base, head, \(existing?.title == nil ? "title, " : "")summary, least_certain, not_verified, steps\(existing == nil ? "" : ", revises")), passing base and head exactly as given here."
+        if let latest = existing?.latest {
+            // A revision sends only what changed (#438).
+            result["next"] = "To revise, call ymux_save_review_guide(goal_id, worktree, base, head, revises: \(latest.number), steps\(existing?.title == nil ? ", title" : "")), passing base and head exactly as given here. "
+                + "Continue every step with previous_step: an unchanged step is just {\"previous_step\": k}; add only what changed (new units, a revision_note, a rewritten explanation). "
+                + "Leave out summary, least_certain and not_verified to keep version \(latest.number)'s, unless they changed. To rewrite instead, omit revises and send every field."
+        } else {
+            result["next"] = "Write the guide with ymux_save_review_guide(goal_id, worktree, base, head, title, summary, least_certain, not_verified, steps), passing base and head exactly as given here."
+        }
         return result
     }
 
@@ -153,13 +195,13 @@ import Foundation
 
     func saveReviewGuideTool(manager: Session, args: Object, now: Date = Date()) async throws -> Object {
         let goalID = string(args["goal_id"])
-        _ = try ownedGoal(goalID, managerID: manager.id)
+        let startingGoal = try ownedGoal(goalID, managerID: manager.id)
         let folder = string(args["worktree"]), baseName = string(args["base"]), headName = string(args["head"])
         guard !baseName.isEmpty, !headName.isEmpty else { throw YmuxError.message("Pass base and head exactly as ymux_review_diff returned them") }
         let inputs = try ReviewStepInput.parse(args["steps"])
-        let summary = string(args["summary"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let leastCertain = string(args["least_certain"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let notVerified = string(args["not_verified"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        // A revision may leave out summary, least_certain and not_verified to keep the
+        // previous version's (#438), so a round of comments needn't repeat them.
+        let omitted = ["summary", "least_certain", "not_verified"].filter { args[$0] == nil || args[$0] is NSNull }
         // The review's name (#320), optional: a conversation whose tool catalog predates it
         // can't send it, and a version without one keeps the guide's.
         if let value = args["title"], !(value is NSNull), !(value is String) { throw YmuxError.message("title must be a short text naming what the change does") }
@@ -181,9 +223,13 @@ import Foundation
             pullRequest = parsed
         }
         let contextFiles = Set(inputs.flatMap { $0.context.map(\.file) }).union(commentInput.inputs.compactMap { $0.side == "new" ? $0.file : nil })
-        let prRepository = pullRequest?.repository
-        let loaded = try await Task.detached { () throws -> (repo: ReviewRepository, base: String, head: String, current: String?, branch: String?, diff: ReviewDiff, files: [String: [String]], uncommitted: Int, remote: String?, repository: String?) in
+        let explicitPR = pullRequest
+        let knownGuides = startingGoal.reviewGuides ?? []
+        let run = gitHubRunner(timeout: reviewPRAPITimeout)
+        let loaded = try await Task.detached { () throws -> (repo: ReviewRepository, base: String, head: String, current: String?, branch: String?, diff: ReviewDiff, files: [String: [String]], uncommitted: Int, remote: String?, repository: String?, knownPR: ReviewPullRequest?, description: ReviewPullRequestDescription) in
             let repo = try ReviewRepository.open(folder)
+            let knownPR = explicitPR ?? knownGuides.first { $0.worktree == repo.path }?.pullRequest
+            async let description = ReviewPullRequestDescription.read(checkout: repo.path, known: knownPR, run: run)
             let head = try repo.commit(headName)
             let base = try repo.mergeBase(try repo.commit(baseName), head)
             let diff = try repo.diff(base: base, head: head)
@@ -191,24 +237,50 @@ import Foundation
             let changed = diff.files.filter { !$0.binary && $0.status != .deleted && $0.wholeReason == nil }.map(\.path)
             let files = try repo.files((Set(contextFiles).union(changed)).map { (head, $0) })
             let uncommitted = (try? repo.uncommitted())?.files.count ?? 0
-            return (repo, base, head, repo.head(), repo.branch(), diff, files, uncommitted, prRepository.flatMap(repo.remote(for:)), repo.repositoryName())
+            let current = repo.head(), branch = repo.branch(), repository = repo.repositoryName()
+            let remote = (explicitPR?.repository).flatMap(repo.remote(for:))
+            return await (repo, base, head, current, branch, diff, files, uncommitted, remote, repository, knownPR, description)
         }.value
-        // Read the goal again: it may have changed while git ran.
+        // Read the goal again: it may have changed while git and gh ran.
         let goal = try ownedGoal(goalID, managerID: manager.id)
         let existing = goal.reviewGuides?.first { $0.worktree == loaded.repo.path }
+        if let started = knownGuides.first(where: { $0.worktree == loaded.repo.path }), started.id != existing?.id {
+            throw YmuxError.message("This checkout's guide was deleted or replaced. Call ymux_review_diff and try again.")
+        }
         if let revises {
             guard let latest = existing?.latest else { throw YmuxError.message("There is no guide for this checkout to revise; omit revises to write the first version") }
             guard latest.number == revises else { throw YmuxError.message("The latest guide for this checkout is version \(latest.number), not \(revises). Call ymux_review_diff and revise version \(latest.number).") }
         }
+        guard (explicitPR ?? existing?.pullRequest) == loaded.knownPR else {
+            throw YmuxError.message("This checkout's guide changed pull requests while this one was being saved. Call ymux_review_diff and try again.")
+        }
         let previous = revises == nil ? nil : existing?.latest
+        let prSteps = Self.prDescriptionSteps(inputs, previous: previous, description: loaded.description)
+        func summaryField(_ key: String, _ previousText: String?) -> String {
+            if let previousText, omitted.contains(key) { return previousText }
+            return string(args[key]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let summary = summaryField("summary", previous?.summary), leastCertain = summaryField("least_certain", previous?.leastCertain)
+        let notVerified = summaryField("not_verified", previous?.notVerified)
+        let keptFields = previous == nil ? [] : omitted
         let placed = ReviewGuides.placeComments(commentInput.inputs, stepCount: inputs.count, diff: loaded.diff, head: loaded.head, headLines: { loaded.files[loaded.head + ":" + $0] })
+        // The lead's test-code marks (#448): the latest version's, even on a rewrite, and this save's.
+        let carriedKeys = existing?.latest.map { ReviewGuides.carried($0, to: loaded.diff, head: loaded.head, lines: { loaded.files[loaded.head + ":" + $0] }) } ?? [:]
+        let testMarks = ReviewTestCode.marks(args["test_code"], diff: loaded.diff, previous: existing?.latest?.testMarks, carried: carriedKeys)
         let saved = try ReviewGuides.resolve(inputs, diff: loaded.diff, previous: previous, summary: summary, leastCertain: leastCertain, notVerified: notVerified,
-                                             head: loaded.head, headLines: { loaded.files[loaded.head + ":" + $0] }, otherErrors: diagramErrors + commentInput.errors + placed.errors)
+                                             head: loaded.head, headLines: { loaded.files[loaded.head + ":" + $0] },
+                                             otherErrors: diagramErrors + commentInput.errors + placed.errors + testMarks.errors, prDescriptions: prSteps.texts)
         // Pictures the explanations reference, copied into the goal's storage (round 4), and
         // since #417 those of the summary's three fields, within the same version limits.
         let summaryTexts = [("summary", summary), ("least_certain", leastCertain), ("not_verified", notVerified)]
-        let mediaTexts = summaryTexts + saved.steps.enumerated().map { ("Step \($0.offset + 1)", $0.element.explanation) }, checkout = loaded.repo.path
+        // GitHub's Markdown stays verbatim and must never copy files from this host.
+        let mediaTexts = summaryTexts + saved.steps.enumerated().map { index, step in
+            ("Step \(index + 1)", step.isPullRequestDescription == true ? "" : step.explanation)
+        }
+        let checkout = loaded.repo.path
         let mediaFolder = reviewMediaFolder(goalID)
+        reviewMediaWrites[goalID, default: 0] += 1
+        defer { finishReviewMediaWrite(goalID) }
         let media = await Task.detached { ReviewMedia.store(mediaTexts, checkout: checkout, folder: mediaFolder) }.value
         guard media.errors.isEmpty else {
             throw YmuxError.message("The guide wasn't saved:\n- " + media.errors.prefix(30).joined(separator: "\n- ") + "\nFix these and call ymux_save_review_guide again; nothing else changed.")
@@ -216,10 +288,19 @@ import Foundation
         // Read the guide again after copying (R4-1): comments, resolutions and viewed
         // marks made meanwhile stay, and a version saved meanwhile makes this one stale.
         let current = try ownedGoal(goalID, managerID: manager.id).reviewGuides?.first { $0.worktree == loaded.repo.path }
+        guard current?.id == existing?.id else {
+            throw YmuxError.message("This checkout's guide changed while this one was being saved. Call ymux_review_diff and try again.")
+        }
         guard current?.latest?.number == existing?.latest?.number else {
             throw YmuxError.message("Version \(current?.latest?.number ?? 0) of this checkout's guide was saved while this one was being saved. Call ymux_review_diff and revise version \(current?.latest?.number ?? 0).")
         }
-        var warnings = saved.warnings + media.warnings
+        var warnings = saved.warnings + media.warnings + prSteps.warnings
+        if loaded.description.hasBody, !saved.steps.contains(where: { $0.isPullRequestDescription == true || $0.isLegacyPRDescription }) {
+            warnings.append(#"The open pull request has a description. Start the guide with {"pr_description": true}."#)
+        }
+        for (index, step) in saved.steps.enumerated() where step.isPullRequestDescription == true && ReviewMedia.hasReference(step.explanation) {
+            warnings.append("Step \(index + 1): picture references in the PR description show as text.")
+        }
         warnings += Self.uncopiedMediaWarnings(title: titleText, steps: saved.steps, args: args, comments: commentInput.inputs)
         if let current = loaded.current, current != loaded.head {
             warnings.append("head \(loaded.head.prefix(10)) isn't the checkout's HEAD (\(current.prefix(10))), so the reviewer's page says it is behind HEAD. Call ymux_review_diff and save a revision for HEAD.")
@@ -241,9 +322,15 @@ import Foundation
         var version = ReviewGuideVersion(number: (current?.latest?.number ?? 0) + 1, base: loaded.base, baseRef: baseName == loaded.base ? nil : baseName, head: loaded.head, branch: loaded.branch,
                                          summary: summary, leastCertain: leastCertain, notVerified: notVerified, steps: saved.steps, warnings: warnings,
                                          authorID: manager.id, authorName: manager.title, revises: revises, createdAt: now)
+        if version.steps.contains(where: { $0.isPullRequestDescription == true }),
+           case .open(let describedPR, _) = loaded.description {
+            version.pullRequestDescriptionURL = describedPR.url
+        }
         if version.baseRef == nil, let existingRef = current?.latest?.baseRef { version.baseRef = existingRef }
         version.summary = media.texts[0]; version.leastCertain = media.texts[1]; version.notVerified = media.texts[2]
-        for (index, text) in media.texts.dropFirst(summaryTexts.count).enumerated() where index < version.steps.count { version.steps[index].explanation = text }
+        for (index, text) in media.texts.dropFirst(summaryTexts.count).enumerated() where version.steps[index].isPullRequestDescription != true {
+            version.steps[index].explanation = text
+        }
         for (index, parsed) in stepDiagrams.enumerated() where index < version.steps.count {
             switch parsed.parsed {
             case .diagram(let value, let steps): version.steps[index].diagram = value.linked(steps, to: saved.steps)
@@ -258,6 +345,7 @@ import Foundation
         // A revision that doesn't send one keeps the previous diagram.
         case .absent: version.diagram = previous?.diagram?.carried(to: saved.steps)
         }
+        version.testMarks = testMarks.marks
         version.unitKeys = loaded.diff.units.map(\.key)
         version.unitContexts = ReviewGuides.occurrenceContexts(loaded.diff, lines: { loaded.files[loaded.head + ":" + $0] })
         let comments = ReviewGuides.agentComments(placed.placed, version: version, diff: loaded.diff, authorID: manager.id, authorName: manager.title, now: now)
@@ -290,6 +378,11 @@ import Foundation
         let previousUnseen = state.goals?[g].reviewGuides?.first { $0.id == guide.id }?.unseenAt
         guide.unseenAt = previousUnseen ?? (isReviewGuideViewed(guide.id) ? nil : now)
         if state.goals?[g].reviewGuides == nil { state.goals?[g].reviewGuides = [] }
+        savingReviewGuides[guide.id, default: 0] += 1
+        defer {
+            if let count = savingReviewGuides[guide.id], count > 1 { savingReviewGuides[guide.id] = count - 1 }
+            else { savingReviewGuides[guide.id] = nil }
+        }
         if let i = state.goals?[g].reviewGuides?.firstIndex(where: { $0.id == guide.id }) { state.goals?[g].reviewGuides?[i] = guide } else { state.goals?[g].reviewGuides?.append(guide) }
         state.goals?[g].refreshReviewUnseen()
         state.goals?[g].updatedAt = now
@@ -316,7 +409,7 @@ import Foundation
         }
         // The lead's conversation holds the comments it wrote; replies to them needn't repeat them.
         noteReviewSeen(sessionID: manager.id, ids: comments.map(\.id))
-        return ["guide_id": guide.id, "version": version.number, "steps": version.steps.count, "warnings": warnings, "comments": comments.map(\.id),
+        var result: Object = ["guide_id": guide.id, "version": version.number, "steps": version.steps.count, "warnings": warnings, "comments": comments.map(\.id),
                 "pull_request": guide.pullRequest.map { $0.url as Any } ?? NSNull(),
                 "diagram": version.diagram.map { "\($0.nodes.count) nodes, \($0.edges.count) edges" + (revises != nil && args["diagram"] == nil ? " (kept from version \(revises!))" : "") } ?? "none",
                 "title": guide.title.map { $0 + (title.isEmpty && previousTitle != nil ? " (kept from an earlier version)" : "") } ?? "none: the user's sidebar names the review after its first step. Pass title on the next version.",
@@ -326,6 +419,29 @@ import Foundation
                     (goal.humanActions.contains { $0.contains(guide.link) }
                         ? " The goal's human action already links this guide and the link works for every version, so leave it as it is. The page offers this version to the user; mention it in the discussion only if they asked for it with a <review_update_request> or it holds new work beyond their comments."
                         : " Link the guide from the human action that asks the user to review the code, for example [guided review](\(guide.link)).")]
+        if !keptFields.isEmpty, let revises { result["kept"] = keptFields.joined(separator: ", ") + " from version \(revises)" }
+        // What the reviewer's page counts (#448), so the lead can check its marks.
+        let resolved = ReviewTestCode.resolve(version.testMarks, diff: loaded.diff)
+        result["changed_lines"] = ReviewTestCode.split(loaded.diff, contents: { loaded.files[loaded.head + ":" + $0] }, units: resolved.units, files: resolved.files).text
+            + (version.testMarks.map { " (with \($0.count) test_code mark\($0.count == 1 ? "" : "s"))" } ?? "")
+        return result
+    }
+
+    nonisolated static func prDescriptionSteps(_ inputs: [ReviewStepInput], previous: ReviewGuideVersion?,
+                                               description: ReviewPullRequestDescription) -> (texts: [Int: String], warnings: [String]) {
+        var texts: [Int: String] = [:], warnings: [String] = []
+        for (index, input) in inputs.enumerated() {
+            let prior = input.previousStep.flatMap { number in
+                previous.flatMap { number > 0 && number <= $0.steps.count ? $0.steps[number - 1] : nil }
+            }
+            let legacy = ReviewPullRequestDescription.continuesLegacyStep(input, prior)
+            guard input.prDescription || prior?.isPullRequestDescription == true || legacy else { continue }
+            let value = description.text(previous: prior)
+            if let warning = value.warning { warnings.append("Step \(index + 1): " + warning) }
+            // A legacy step keeps its original media handling until GitHub supplies its replacement.
+            if !legacy || input.prDescription || value.warning == nil { texts[index] = value.text }
+        }
+        return (texts, warnings)
     }
 
     /// Fields whose pictures and videos ymux doesn't copy (#417): the review's title, step titles,
@@ -405,7 +521,10 @@ import Foundation
         noteReviewSeen(sessionID: manager.id, ids: [reply.id])
         return ["comment_id": commentID, "status": asks ? "asked" : "replied", "commit": commit as Any? ?? NSNull(),
                 "note": asks ? "The question shows under the comment, marked as waiting for the user. It brings a done review back to the sidebar unless the review is hidden. Their answer comes back to you in this thread; keep the goal's request to review the guide as the human action, without a new action or a discussion post for it."
-                    : "The reply shows under the comment and needs no discussion post. A done review stays done, with any unread mark on its row in the goal's Reviews tab. If you changed code, make sure it is committed and named in commit." + (!othersPR ? " When you have answered every comment and reply in this prompt, if you committed code for any of them, save one new guide version (ymux_review_diff, then ymux_save_review_guide with revises) for them all, not one per comment; the user's page keeps the version they are reading and offers the new one." : "")]
+                    // Kept short (#438): it comes back for every reply in a round, and the tool's description has the rest.
+                    : "The reply shows under the comment and needs no discussion post; a done review stays done." + (othersPR ? ""
+                        : commit == nil ? " If you changed code for it, commit it and name the commit in your reply."
+                        : " After the last comment of this prompt, save one revision for all of them: only the changed steps' units and revision_note, and {\"previous_step\": k} for the rest.")]
     }
 
     /// The whole thread of a review comment, for when the block in the prompt was cut.
@@ -420,7 +539,7 @@ import Foundation
         if let stepID = comment.stepID, let version, let number = version.stepNumber(stepID) { result["step"] = number; result["step_title"] = version.step(stepID)?.title ?? "" }
         if comment.isOnSummary { result["on"] = "summary" }
         if let anchor = comment.anchor, anchor.isText {
-            result["on"] = "step_text"; result["lines"] = Self.lineRange(anchor); result["quoted_lines"] = anchor.lines
+            result["on"] = "step_text"; result["lines"] = Self.lineRange(anchor); result["quoted_lines"] = anchor.lines.map(Self.quoted)
         } else if let anchor = comment.anchor {
             result["file"] = anchor.file; result["side"] = anchor.side == "old" ? "removed" : "new"; result["lines"] = anchor.start == anchor.end ? String(anchor.start) : "\(anchor.start)-\(anchor.end)"
             result["head"] = anchor.head; result["quoted_lines"] = anchor.lines
@@ -491,7 +610,7 @@ import Foundation
                 if comment.isOnSummary { entry["on"] = "summary" }
                 if let anchor = comment.anchor, anchor.isText {
                     // Lines of a content step's text (#417), such as the PR description: no file lines on GitHub.
-                    entry["on"] = "step_text"; entry["start_line"] = anchor.start; entry["end_line"] = anchor.end; entry["quoted_lines"] = anchor.lines
+                    entry["on"] = "step_text"; entry["start_line"] = anchor.start; entry["end_line"] = anchor.end; entry["quoted_lines"] = anchor.lines.map(Self.quoted)
                 } else if let anchor = comment.anchor {
                     entry["file"] = anchor.file; entry["side"] = anchor.side == "old" ? "removed" : "new"
                     entry["start_line"] = anchor.start; entry["end_line"] = anchor.end; entry["commit"] = anchor.head; entry["quoted_lines"] = anchor.lines
@@ -504,7 +623,7 @@ import Foundation
         }
         return ["goal_id": goal.id, "count": count, "guides": listed,
                 "note": count == 0 ? "No comments are waiting to be posted. The user keeps a comment for later with the switch in the review page's comment box; adopted agent comments are listed too."
-                    : "Post these the way the user asked (for example as one GitHub review on the pull request). file, side and start_line–end_line are lines at commit (side removed: old line numbers at the diff's base); if the branch moved since, find the quoted_lines again. A comment with step or on summary has no lines: post it in the review body or as a general comment. A comment with on step_text is on start_line–end_line of that step's text (its Markdown source, such as the PR description you pasted), quoted in quoted_lines: GitHub has no line comments there, so post it in the review body or as a general comment that quotes those lines. A comment with replies has a thread: read it with ymux_read_review_comment if it matters. Then call ymux_mark_review_comments_posted with the IDs you posted, so they aren't posted twice."]
+                    : "Post these the way the user asked (for example as one GitHub review on the pull request). file, side and start_line–end_line are lines at commit (side removed: old line numbers at the diff's base); if the branch moved since, find the quoted_lines again. A comment with step or on summary has no lines: post it in the review body or as a general comment. A comment with on step_text is on start_line–end_line of that step's text (its Markdown source, such as the PR description), quoted in quoted_lines: GitHub has no line comments there, so post it in the review body or as a general comment that quotes those lines. A comment with replies has a thread: read it with ymux_read_review_comment if it matters. Then call ymux_mark_review_comments_posted with the IDs you posted, so they aren't posted twice."]
     }
 
     /// Marks comments an agent posted (#212): they show as posted and resolved.
@@ -530,27 +649,9 @@ import Foundation
             positions.append(position)
         }
         guard errors.isEmpty else { throw YmuxError.message("Nothing was marked. " + errors.joined(separator: "; ")) }
-        var before: [String: ReviewComment] = [:]
-        for p in positions {
-            let comment = state.goals![p.goal].reviewGuides![p.guide].comments[p.comment]
-            before[comment.id] = comment
-            state.goals?[p.goal].reviewGuides?[p.guide].comments[p.comment].postedAt = now
-            state.goals?[p.goal].reviewGuides?[p.guide].comments[p.comment].postedURL = url
-            if comment.resolvedAt == nil { state.goals?[p.goal].reviewGuides?[p.guide].comments[p.comment].resolvedAt = now }
-            state.goals?[p.goal].reviewGuides?[p.guide].updatedAt = now
-        }
-        if !positions.isEmpty {
-            // Saved before answering: an agent that's told they're marked won't post them again.
-            do { try await persistDurably("review.comments_posted") } catch {
-                for (id, comment) in before {
-                    guard let p = reviewCommentPosition(id) else { continue }
-                    state.goals?[p.goal].reviewGuides?[p.guide].comments[p.comment].postedAt = comment.postedAt
-                    state.goals?[p.goal].reviewGuides?[p.guide].comments[p.comment].postedURL = comment.postedURL
-                    state.goals?[p.goal].reviewGuides?[p.guide].comments[p.comment].resolvedAt = comment.resolvedAt
-                }
-                throw error
-            }
-        }
+        // Saved before answering: an agent that's told they're marked won't post them again.
+        let marking = positions.map { state.goals![$0.goal].reviewGuides![$0.guide].comments[$0.comment].id }
+        try await recordReviewCommentsPosted(marking, url: url, now: now)
         return ["marked": positions.count, "already_posted": Set(ids).count - positions.count,
                 "note": "They show as posted on the review page, folded like resolved threads" + (url == nil ? "." : ", with the link.")]
     }
@@ -659,7 +760,8 @@ import Foundation
         let checkout = await Self.checkoutFacts(worktree: before.worktree, anchor: commented.anchor)
         guard let position = reviewGuidePosition(guideID), let goal = state.goals?[position.goal], let guide = goal.reviewGuides?[position.guide],
               let c = guide.comments.firstIndex(where: { $0.id == commentID }) else { throw YmuxError.message("This comment is no longer available") }
-        guard guide.comments[c].held != true else { throw YmuxError.message("This comment is kept to post later; send it to the agent first to discuss it") }
+        // A comment kept to post takes replies once the lead has answered in its thread (#452).
+        guard guide.comments[c].held != true || guide.comments[c].canReplyWhileKept else { throw YmuxError.message("This comment is kept to post later; send it to the agent first to discuss it") }
         try reviewLeadCheck(goal)
         var reply = ReviewReply(authorID: "human", body: text, createdAt: now)
         if let id { reply.id = id }
@@ -831,6 +933,7 @@ import Foundation
     /// (`refreshReviewUnseen`) while hidden. Their view: saved, outside the goal's revision,
     /// and not shown to agents.
     public var reviewHideUnavailable: String? { nil }
+    public var reviewPostUnavailable: String? { nil }
     public func setReviewGuideHidden(_ guideID: String, _ hidden: Bool, now: Date = Date()) throws {
         guard let position = reviewGuidePosition(guideID), let goal = state.goals?[position.goal] else { throw YmuxError.message("This guide is no longer available") }
         guard (goal.reviewGuides?[position.guide].hiddenAt != nil) != hidden else { return }
@@ -891,6 +994,11 @@ import Foundation
         guard GoalMoveGit.realPath(guide.worktree) == edit.worktree else {
             throw YmuxError.message("The guide's checkout changed. Reopen the editor to continue.")
         }
+        reviewFileWrites[edit.guideID, default: 0] += 1
+        defer {
+            if let count = reviewFileWrites[edit.guideID], count > 1 { reviewFileWrites[edit.guideID] = count - 1 }
+            else { reviewFileWrites[edit.guideID] = nil }
+        }
         let result = try await Task.detached(priority: .userInitiated) { try edit.write(text) }.value
         switch result {
         case .unchanged: return .unchanged
@@ -907,7 +1015,7 @@ import Foundation
                 Preserve the user's edits, include them in your next commit, and save a new guide version.
                 """
             let prompt = Self.reviewUpdateMessage(guide: currentGuide, latest: currentGuide.latest ?? latest, detail: detail)
-            let sent = queueReviewMessage(recipient, kind: "Review file edit", text: prompt, reason: Self.reviewReasons[3], now: now)
+            let sent = queueReviewMessage(recipient, kind: "Review file edit", text: prompt, guideID: edit.guideID, reason: Self.reviewReasons[3], now: now)
             var notificationError: String?
             do { try await persistDurably("review.file_edited") }
             catch { notificationError = error.localizedDescription }
@@ -937,13 +1045,71 @@ import Foundation
         let previous = guide.updateRequestedAt
         state.goals?[position.goal].reviewGuides?[position.guide].updateRequestedAt = now
         let text = Self.reviewUpdateMessage(guide: guide, latest: latest, detail: detail)
-        let sent = queueReviewMessage(goal, kind: "Review update request", text: text, reason: Self.reviewReasons[2] + " of \(guide.worktree).", now: now)
+        let sent = queueReviewMessage(goal, kind: "Review update request", text: text, guideID: guideID, reason: Self.reviewReasons[2] + " of \(guide.worktree).", now: now)
         do { try await persistDurably("review.update_requested") } catch {
             // Only if no later request has replaced this one's time.
             undoReviewMessage(sent, previousGoal: goal, feedbackAt: now, guide: guideID) { if $0.updateRequestedAt == now { $0.updateRequestedAt = previous } }
             throw error
         }
         afterReviewMessage(goal, messageID: sent)
+    }
+
+    /// Asks the lead to proofread comments waiting to be posted (#452): `commentIDs`, or all of
+    /// the guide's when empty. The lead answers in each comment's thread; the comments stay the
+    /// reviewer's to edit, and posting sends only them.
+    public func requestReviewProofread(guideID: String, commentIDs: [String], now: Date = Date()) async throws {
+        try ensureGuideNotMoving(guideID)
+        guard let position = reviewGuidePosition(guideID), let goal = state.goals?[position.goal], let guide = goal.reviewGuides?[position.guide] else {
+            throw YmuxError.message("This guide is no longer available")
+        }
+        let comments = commentIDs.isEmpty ? Self.commentsToPost(guide) : try commentIDs.map { id in
+            guard let comment = guide.comment(id) else { throw YmuxError.message("This comment is no longer available") }
+            guard comment.awaitsPosting else { throw YmuxError.message("Only comments waiting to be posted can be proofread") }
+            return comment
+        }
+        guard !comments.isEmpty else { throw YmuxError.message("No comments are waiting to be posted") }
+        try reviewLeadCheck(goal, action: "ask for suggestions")
+        let previous = Dictionary(comments.map { ($0.id, $0.proofreadAt) }, uniquingKeysWith: { a, _ in a })
+        for comment in comments {
+            if let c = guide.comments.firstIndex(where: { $0.id == comment.id }) { state.goals?[position.goal].reviewGuides?[position.guide].comments[c].proofreadAt = now }
+        }
+        state.goals?[position.goal].reviewGuides?[position.guide].updatedAt = now
+        let text = Self.reviewProofreadMessage(guide: guide, comments: comments, attachments: reviewAttachmentDirectory(goal.id))
+        let sent = queueReviewMessage(goal, kind: "Review proofreading request", text: text, guideID: guideID, reason: Self.reviewReasons[4] + " of \(guide.worktree).", now: now)
+        do { try await persistDurably("review.proofread_requested") } catch {
+            undoReviewMessage(sent, previousGoal: goal, feedbackAt: now, guide: guideID) { guide in
+                for (id, at) in previous { if let i = guide.comments.firstIndex(where: { $0.id == id }), guide.comments[i].proofreadAt == now { guide.comments[i].proofreadAt = at } }
+            }
+            throw error
+        }
+        afterReviewMessage(goal, messageID: sent)
+    }
+
+    /// The lead's request to proofread comments to post (#452): one `<review_proofread>` block
+    /// with each comment's place and text. Only the text in `<user_text>` is the user's.
+    nonisolated static func reviewProofreadMessage(guide: ReviewGuide, comments: [ReviewComment], attachments: URL?) -> String {
+        var attributes: [(String, String)] = [("guide", guide.id), ("worktree", guide.worktree), ("comments", String(comments.count))]
+        if let pr = guide.pullRequest { attributes.append(("pull_request", pr.url)) }
+        var parts = ["The user asks you to proofread comments they will post on the pull request. For each comment below, reply in its thread with ymux_reply_review_comment(comment_id, text, asks_user: false). Check it against the code for correctness, and for clarity, tone, grammar and spelling, in the comment's own language. If you suggest changes, give the corrected comment in full and say briefly what changed and why; if it reads well, say so in one line. Don't edit the comments, post anything to GitHub, change code for them or call ymux_mark_review_comments_posted: the user edits each comment themselves, and ymux posts only the comment, never your reply."]
+        for comment in comments {
+            let version = guide.version(comment.version)
+            var tag: [(String, String)] = [("comment_id", comment.id)]
+            if comment.isAgent { tag.append(("from", "agent, adopted by the user" + (comment.postText != nil ? " and reworded" : ""))) }
+            if let id = comment.stepID, let number = version?.stepNumber(id) { tag += [("step", String(number)), ("step_title", version?.step(id)?.title ?? "")] }
+            if comment.isOnSummary { tag.append(("on", "summary")) }
+            if let anchor = comment.anchor, anchor.isText { tag += [("on", "step_text"), ("lines", lineRange(anchor))] }
+            else if let anchor = comment.anchor {
+                tag += [("file", anchor.file), ("lines", lineRange(anchor)), ("commit", String(anchor.head.prefix(10)))]
+                if anchor.side == "old" { tag.append(("side", "removed")) }
+            }
+            if !comment.replies.isEmpty { tag.append(("replies", String(comment.replies.count))) }
+            var block = "<comment_to_post " + tag.map { $0.0 + "=" + tagAttribute($0.1) }.joined(separator: " ") + ">\n"
+            if let anchor = comment.anchor, !anchor.lines.isEmpty { block += commentedLines(anchor) + "\n" }
+            block += "<user_text>\n" + quoted(comment.textToPost) + "\n</user_text>"
+            if let note = attachmentNote([comment.textToPost], directory: attachments) { block += "\n" + note }
+            parts.append(block + "\n</comment_to_post>")
+        }
+        return "<review_proofread " + attributes.map { $0.0 + "=" + tagAttribute($0.1) }.joined(separator: " ") + ">\n" + parts.joined(separator: "\n") + "\n</review_proofread>"
     }
 
     /// The tool revision this build gives conversations (named for the guided-review
@@ -955,12 +1121,14 @@ import Foundation
     /// action_choices (#400); 10 added ymux_list_triggers, ymux_propose_trigger and
     /// external_checks[].trigger.
     /// A Codex thread keeps the tools it started with.
-    nonisolated static let reviewToolRevision = 10
-    nonisolated static let asksUserToolRevision = 2, scheduledGoalToolRevision = 3, remoteHostToolRevision = 4, projectArchiveToolRevision = 5, localTaskToolRevision = 6, cancelLocalTaskToolRevision = 7, guideToolRevision = 8, actionChoicesToolRevision = 9, triggerToolRevision = 10
+    nonisolated static let deleteReviewsToolRevision = 12
+    nonisolated static let reviewToolRevision = deleteReviewsToolRevision
+    nonisolated static let asksUserToolRevision = 2, scheduledGoalToolRevision = 3, remoteHostToolRevision = 4, projectArchiveToolRevision = 5, localTaskToolRevision = 6, cancelLocalTaskToolRevision = 7, guideToolRevision = 8, actionChoicesToolRevision = 9, triggerToolRevision = 10, forwardToolRevision = 11
 
     /// The goal-review reasons of review feedback; a prompt that carries the
     /// feedback itself doesn't list them as other waiting work.
-    nonisolated static let reviewReasons = ["The user commented on the guided review", "The user replied on the guided review", "The user asked you to update the guided review", "The user edited a file in the guided review"]
+    nonisolated static let reviewReasons = ["The user commented on the guided review", "The user replied on the guided review", "The user asked you to update the guided review", "The user edited a file in the guided review",
+                                            "The user asked you to proofread their comments to post"]
 
     private func reviewLeadCheck(_ goal: Goal, action: String = "comment") throws {
         guard goal.status != "done" else { throw YmuxError.message("This goal is done. Reopen it to \(action).") }
@@ -969,12 +1137,12 @@ import Foundation
         }
     }
     /// Queues a review message for delivery after the review action has been saved.
-    private func queueReviewMessage(_ goal: Goal, kind: String, text: String, review: ReviewFeedbackRef? = nil, reason: String, now: Date) -> String {
+    private func queueReviewMessage(_ goal: Goal, kind: String, text: String, review: ReviewFeedbackRef? = nil, guideID: String? = nil, reason: String, now: Date) -> String {
         activateGoalForFeedback(goal.id, userFeedbackAt: now)
         var update = SupervisorUpdate(sourceID: "human", managerID: goal.managerID, kind: kind, detail: text)
-        update.goalID = goal.id; update.createdAt = now; update.review = review
+        update.goalID = goal.id; update.createdAt = now; update.review = review; update.reviewGuideID = guideID
         if let i = state.goals?.firstIndex(where: { $0.id == goal.id }) { state.goals?[i].updatedAt = now }
-        update.reviewEventID = queueGoalReview(goal.id, reason: reason)
+        update.reviewEventID = queueGoalReview(goal.id, reason: reason, tracked: true)
         if state.supervisorUpdates == nil { state.supervisorUpdates = [] }
         state.supervisorUpdates?.append(update)
         savingReviewFeedback.insert(update.id)
@@ -1082,6 +1250,10 @@ import Foundation
                                  + "; read them with ymux_read_review_comment(comment_id), paging with after, if you need them.")
                 }
             }
+        }
+        // The reviewer's answer under a comment they keep to post (#452), such as to the lead's suggestions.
+        if reply != nil, comment.held == true, comment.postedAt == nil {
+            parts.append("The user keeps this comment to post on the pull request themselves; this thread is about its wording. Answer in the thread; don't post it, edit it or change code for it.")
         }
         parts.append("<user_text>\n" + quoted(reply?.body ?? comment.body) + "\n</user_text>")
         if let note = attachmentNote(attached + [reply?.body ?? comment.body], directory: attachments) { parts.append(note) }
@@ -1275,7 +1447,8 @@ extension ReviewGuides {
     /// The unit listing `ymux_review_diff` returns, from unit `after + 1`, cut at
     /// about `limit` characters; `next` is the first unit not listed. Without
     /// `showingLines` it is only the map: each unit's place and size.
-    public static func listing(_ diff: ReviewDiff, version: ReviewGuideVersion?, assignment: Assignment?, after: Int = 0, limit: Int = 40000, showingLines: Bool = true, files: Set<Int>? = nil) -> (text: String, next: Int?) {
+    public static func listing(_ diff: ReviewDiff, version: ReviewGuideVersion?, assignment: Assignment?, after: Int = 0, limit: Int = 40000, showingLines: Bool = true, files: Set<Int>? = nil,
+                               split: ReviewLineSplit? = nil) -> (text: String, next: Int?) {
         var text = "", lastFile = -1
         for unit in diff.units where unit.number > after && files?.contains(unit.file) != false {
             var block = ""
@@ -1284,12 +1457,15 @@ extension ReviewGuides {
                 var notes = [file.status.rawValue, "+\(file.addedCount) −\(file.removedCount)"]
                 if file.modeChanged, let old = file.oldMode, let new = file.newMode { notes.append("mode \(old) → \(new)") }
                 if file.untracked { notes.append("untracked") }
+                // Test code (#448): the whole file, or the units below that are.
+                if let split, split.files.indices.contains(unit.file), split.files[unit.file].code.isEmpty, !split.files[unit.file].test.isEmpty || file.units.contains(where: { split.testUnits[$0] == true }) { notes.append("test code") }
                 block += "\n### \(file.displayPath) (\(notes.joined(separator: ", ")))" + (file.wholeReason.map { " — one unit: \($0)" } ?? "") + "\n"
             }
             var tag = ""
             if let version, let owners = assignment?.owners[unit.number] {
                 tag = "  [v\(version.number) " + owners.map { owner in "step \(owner.step + 1)" + (owner.range.map { " lines \($0.lowerBound)-\($0.upperBound)" } ?? "") }.joined(separator: ", ") + "]"
             } else if version != nil { tag = "  [unassigned]" }
+            if let split, let whole = split.testUnits[unit.number], !split.files[unit.file].code.isEmpty { tag += whole ? "  [test]" : "  [partly test]" }
             if unit.isWhole {
                 block += "\(unit.label)  whole file\(unit.lineCount > 0 ? " (\(unit.lineCount) changed lines)" : "")\(tag)\n"
                 if showingLines, unit.lineCount > 0, unit.lineCount <= 60 {

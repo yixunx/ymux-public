@@ -188,6 +188,13 @@ import YmuxMac
         for split in [false, true] {
             var expansion = ReviewExpansion()
             func html() -> String { ReviewPage.html(presentation, view: step, expansion: expansion, sideBySide: split) }
+            func update(_ options: [String: Any] = [:]) async throws {
+                try await withCheckedThrowingContinuation { continuation in
+                    ReviewPagePatch.apply(html(), options: options, to: view) { result in
+                        continuation.resume(with: result.map { _ in () })
+                    }
+                }
+            }
             reload.load(view, html: html(), restore: [:])
             try await until { reload.loaded }
 
@@ -208,8 +215,7 @@ import YmuxMac
             XCTAssertLessThan(top, 550)
             let key = try XCTUnwrap(ReviewPage.action(try XCTUnwrap(URL(string: href)))?.values["k"])
             expansion.gaps.insert(key)
-            reload.load(view, html: html(), restore: ["y": y, "gapAnchor": anchor])
-            try await until { reload.loaded }
+            try await update(["gapAnchor": anchor])
 
             let after = try await number(view, rect)
             XCTAssertEqual(after, top, accuracy: 1, "anchor moved when split=\(split)")
@@ -222,8 +228,7 @@ import YmuxMac
             XCTAssertTrue(below == nil || below is NSNull, "a gap below the viewport should not pick an anchor")
             let tailKey = try XCTUnwrap(ReviewPage.action(try XCTUnwrap(URL(string: tail)))?.values["k"])
             expansion.gaps.insert(tailKey)
-            reload.load(view, html: html(), restore: ["y": newY])
-            try await until { reload.loaded }
+            try await update()
             let tailY = try await number(view, "window.scrollY")
             XCTAssertEqual(tailY, newY, accuracy: 1, "expansion below the viewport moved the scroll position")
         }

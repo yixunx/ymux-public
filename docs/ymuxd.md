@@ -31,7 +31,7 @@ coder ssh <workspace> -- '~/.local/bin/ymuxd' connect     # or: ssh <server> '~/
 | `ymuxd.lock`, `ymuxd.pid` | One server per data directory: `serve` holds an exclusive `flock` for its lifetime. |
 | `ymuxd-supervisor.lock` | One supervisor per data directory: `supervise` holds an `fcntl` write lock, which also tells other commands its PID. |
 | `ymuxd.heartbeat` | The time and uptime, rewritten every minute while the server runs; removed by a clean stop. |
-| `ymuxd.log` | The log of the server, its supervisor, and the `connect`, `ensure-running` and `stop` commands that start, wake or stop them. |
+| `ymuxd.log` | The log of the server, its supervisor, and the `connect`, `ensure-running` and `stop` commands that start, wake or stop them, with a record of any crash ("Crash records"). |
 | `state/` | The Coordinator's data directory, as `~/Library/Application Support/ymux` is the Mac app's. |
 | `projects/` | The server's projects folder, with `0_meta` (the home project) created on the first start. |
 
@@ -101,7 +101,7 @@ On SIGTERM, SIGINT or SIGHUP, ymuxd does what the Mac app does when it quits, wi
 2026-12-04T22:36:46Z ymuxd[8545] supervisor: serve (pid 8546) was killed by signal 9 (SIGKILL) after 3 h 7 min; restarting in 1.0 s
 ```
 
-A server ended by a signal it can't catch (SIGKILL) or by a crash (SIGSEGV, SIGILL, SIGTRAP: a Swift runtime trap prints a reason first, a libdispatch one or a stack overflow doesn't) writes nothing itself, so this line is the only record. The supervisor then starts it again, so goals keep running while no Mac is connected:
+A server ended by a signal it can't catch (SIGKILL) writes nothing itself, so this line is the only record; one ended by a crash writes a crash record first ("Crash records" below). The supervisor then starts it again, so goals keep running while no Mac is connected:
 
 - **Back-off.** It waits 1 second before the first restart and doubles the wait for each quick failure in a row (a run shorter than 10 minutes), up to 5 minutes. After 10 quick failures in a row it gives up and exits; the next `connect` or `ensure-running` starts a new supervisor. A run of 10 minutes or more starts the count again. `YMUXD_RESTART_DELAY`, `YMUXD_RESTART_MAX_DELAY`, `YMUXD_STABLE_RUN` (seconds) and `YMUXD_RESTART_LIMIT` change these, for tests.
 - **What isn't restarted.** A server that stopped cleanly (exit status 0, after SIGTERM, SIGINT or SIGHUP to the server alone, such as a workspace shutdown or a `kill <pid>`): the supervisor exits too. A server that found another one holding the data directory's lock (status 3). Any server after the supervisor got SIGTERM, SIGINT or SIGHUP: it passes SIGTERM on to the server, waits for it to finish saving, and exits without restarting. `ymuxd stop` uses this.
@@ -111,6 +111,52 @@ A server ended by a signal it can't catch (SIGKILL) or by a crash (SIGSEGV, SIGI
 - **Without a supervisor.** `ymuxd serve` run by hand, a server started by an older ymuxd, or one whose supervisor was killed, runs unsupervised until its next restart: `status` says so, and its "serving" line says "not supervised". `YMUXD_NO_SUPERVISOR=1` makes `connect` and `ensure-running` start `serve` directly, as before.
 
 The log also says who started or stopped what: `connect: serve isn't running; started a supervisor (pid N)`, `ensure-running: serve isn't running; asked the supervisor (pid N) to start it now`, and `stop: pid N (bash) asked to stop serve (pid N) and its supervisor (pid N)`. Every way `serve` ends is logged with its reason: `signal 15 (SIGTERM): stopping` … `stopped`, `not starting: ymuxd is already running`, `can't start: …`, and a line for an `exit()` from anywhere else. While it runs, `serve` rewrites `ymuxd.heartbeat` every minute and logs `alive: up …` every hour, so the last heartbeat bounds when a server that left nothing ended. The heartbeat runs on the main actor: a stale file while the process is alive means the server is stuck.
+
+### Crash records
+
+`serve` and `supervise` catch the signals a crash raises (SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE, SIGABRT) and write a record to `ymuxd.log` before the signal ends the process as it would have: the supervisor still logs `was killed by signal 11 (SIGSEGV)`, and a core is still dumped where the system keeps cores (#429). The handler is C (`Sources/CYmuxdCrashLog`) and uses only async-signal-safe calls: `write(2)` to stderr, which is the log, and reads of `/proc/self/maps` and `/proc/self/task/<tid>/comm`; it allocates nothing and takes no lock. Its startup line is `crash log: on (build id …)`. A record looks like this (from a test build's `swift-overflow` crash on arm64, the timestamps cut):
+
+```
+ymuxd[2265] crash: SIGSEGV (signal 11), si_code 2 (SEGV_ACCERR, no permission for this access), fault address 0xffff82801fc0
+ymuxd[2265] crash: thread 2270 "DispatchWorker", ymuxd issue429-segv (harness), binary /root/ymuxd build-id b89264d854859fe407b6f785802f94eb37215864 loaded at bias 0x0
+ymuxd[2265] crash: registers: pc 0x129cd5c sp 0xffff82802030 fp 0xffff82802040 lr 0x7cdca8
+ymuxd[2265] crash: where: STACK OVERFLOW: the address is 64 bytes below this thread's stack 0xffff82802000-0xffff83003000 rw-p (8196 KiB), in its guard 0xffff82800000-0xffff82802000 ---p; sp is 112 bytes above the address
+ymuxd[2265] crash: backtrace (return addresses; symbolize the hex after "+" with the unstripped binary, see docs/ymuxd.md):
+ymuxd[2265] crash:   #0 0x000000000129cd5c ymuxd+0x129cd5c (pc)
+ymuxd[2265] crash:   #1 0x00000000007cdca8 ymuxd+0x7cdca8 (lr)
+ymuxd[2265] crash:   #2 0x00000000007cdcb4 ymuxd+0x7cdcb4
+…
+ymuxd[2265] crash:   ... 131016 frames not shown ...
+…
+ymuxd[2265] crash:   #131113 0x0000000001ef308c ymuxd+0x1ef308c
+ymuxd[2265] crash:   (131114 frames)
+ymuxd[2265] crash: end of record; SIGSEGV goes on to end the process
+```
+
+- **Signal and address.** The signal, its `si_code` (for SIGSEGV, `SEGV_MAPERR` is an address nothing is mapped at, `SEGV_ACCERR` one the access isn't allowed to, such as a guard page or read-only memory), and the fault address. A signal that was sent (`SI_USER`, `SI_TKILL`) names the sender's pid instead; it has no fault address.
+- **Thread.** Its id, `(main)` for the main thread, and its name as `/proc` has it (`DispatchWorker` for libdispatch's).
+- **Where.** For a fault: `STACK OVERFLOW` when the address is in the inaccessible guard page(s) right below the faulting thread's stack (the readable mapping that holds its `sp`), or, for the main thread, in the unmapped gap below `[stack]` that the kernel couldn't grow it into; otherwise `not a stack overflow`, with what's at the address (no mapping, `near null` for a small address, or the mapping and its permissions, and whether that's another thread's stack guard). The check compares the address with the memory map read in the handler, so it needs nothing recorded per thread beforehand.
+- **Backtrace.** The pc, then (arm64) `lr` when it isn't already the first saved return address (a leaf function, or one stopped in its prologue, as in an overflow), then the return addresses along the frame-pointer chain, which stays inside the thread's stack mapping. Swift and the static SDK's libraries keep frame pointers; a frame of a function that omits them (some of musl's) or a tail call is missing. The first 64 frames and the last 32 are written; a deep recursion's middle is counted. Each address is followed by `<module>+<address to symbolize>`, which for the static binary (not position-independent) is the address itself.
+
+**Alternate stacks on every thread.** A thread whose stack overflowed can't run a handler on that stack: the kernel can't push the signal frame and ends the process silently. So each thread gets an alternate signal stack (64 KiB, with a guard page) that the handler runs on: the main thread when the handler is installed, every other thread when it starts. `ymuxd` links with `--wrap=pthread_create` on Linux (`Package.swift`), so every `pthread_create` in the binary goes through `__wrap_pthread_create`, which starts the thread in a function that sets up its alternate stack and frees it at thread exit (a `pthread_key` destructor). In the static release build that is every thread: libdispatch's workers (which run Swift concurrency's jobs), Foundation's `Thread`s and musl's own. In a glibc build that links Foundation and libdispatch dynamically (`scripts/linux-test.sh`), threads those libraries create get none, and an overflow on one ends the process without a record.
+
+**Two crashes at once.** The first thread to crash writes its record; another one that crashes meanwhile waits up to 5 seconds for the first to end the process. A crash inside the handler (it shouldn't happen: it reads only memory it checked is mapped) ends the process with the signal, the record cut short.
+
+**Symbolizing a record.** Release binaries are stripped, so the record holds addresses only. `scripts/build-ymuxd-linux.sh` keeps the unstripped binary of every build it makes ("Build" below): `dist/ymuxd-linux-x86_64.debug` for the last one, and `dist/ymuxd-debug/<build id>.debug` for the newest 10, on the Mac that built the release. The record's `build-id` names the file: `dist/ymuxd-debug/<that id>.debug`. If it isn't there (an older build, or one made elsewhere), any unstripped binary whose `readelf -n` `Build ID` is the record's will do; builds of ymuxd 0.293.0 and earlier were stripped while linking and have none. The build's own image `ymux-static-sdk:6.4.2-jammy` has `llvm-symbolizer` and `swift demangle` (on the Mac, `brew install llvm` gives `llvm-symbolizer`, and `xcrun swift-demangle` demangles). From the checkout:
+
+```sh
+pid=2265                                       # the crashed serve's pid, from the record's lines
+id=b89264d854859fe407b6f785802f94eb37215864    # the record's build-id
+grep "ymuxd\[$pid\] crash:   #" ymuxd.log | grep -oE 'ymuxd\+0x[0-9a-f]+' | cut -d+ -f2 > /tmp/addresses
+docker run --rm -v "$PWD/dist/ymuxd-debug:/d:ro" -v /tmp/addresses:/a:ro ymux-static-sdk:6.4.2-jammy sh -c \
+  "llvm-symbolizer --obj=/d/$id.debug --functions=linkage --no-inlines < /a | swift demangle --simplified"
+```
+
+A return address points just past its call, so its line number can be the next line; the function is right. On arm64 the `lr` frame can name the same function as the pc when that function had already called something.
+
+**Cores.** `YMUXD_CORE_DIR=<absolute path>` (in the environment of `connect` or `ensure-running`, which the supervisor and `serve` inherit) raises the core size limit to its hard limit and makes the handler change to that directory just before the core is dumped. That only matters when the kernel's `core_pattern` names a file relative to the working directory (such as `core` or `core.%p`); a `core_pattern` that pipes to a program (`|/usr/share/apport/apport …`, `systemd-coredump`) or names an absolute path decides where the core goes, and the startup line says `YMUXD_CORE_DIR has no effect here`. `core_pattern` is the host kernel's setting, which a container can't change.
+
+**Tests.** `YMUXD_TEST_CRASH=<kind>` makes `serve` crash `YMUXD_TEST_CRASH_DELAY` seconds (0.5) after it starts serving, for the tests (`CrashLogTests`): `wild`, `null`, `bus`, `raise`, `main-overflow`, `pthread-overflow`, `dispatch-overflow`, `swift-overflow`, `swift-trap`. Nothing sets it otherwise.
 
 ### Signals at shutdown
 
@@ -122,10 +168,17 @@ At a workspace stop, the Codex host may exit before ymuxd interrupts the turn, a
 scripts/build-ymuxd-linux.sh     # → dist/ymuxd-linux-x86_64
 ```
 
-A static Linux x86_64 binary (about 65 MB, stripped) that runs on any x86_64 Linux. musl gives every thread except the main one a 128 KiB stack unless the binary asks for more, which ymuxd's dispatch and Swift concurrency threads can overflow: the server then dies of SIGSEGV with nothing in its log, the likely cause of #429; the `ymuxd` target links with `-z stack-size=8388608` on Linux (`Package.swift`), which sets musl's default to 8 MiB, glibc's. Check a built binary with `readelf -lW dist/ymuxd-linux-x86_64`: its `GNU_STACK` size should be `0x800000`. Docker runs the Swift toolchain image for this Mac's architecture (`swift:6.4.2-jammy`) with the Swift static Linux SDK (musl), so nothing is installed on the Mac (`scripts/linux/static/Dockerfile`, image `ymux-static-sdk:<version>`). The checkout is copied into the `ymuxd-static-build` Docker volume, where the build gets:
+A static Linux x86_64 binary (about 74 MB, stripped) that runs on any x86_64 Linux. musl gives every thread except the main one a 128 KiB stack unless the binary asks for more, which ymuxd's dispatch and Swift concurrency threads can overflow: the server then dies of SIGSEGV with nothing in its log, the likely cause of #429; the `ymuxd` target links with `-z stack-size=8388608` on Linux (`Package.swift`), which sets musl's default to 8 MiB, glibc's. Check a built binary with `readelf -lW dist/ymuxd-linux-x86_64`: its `GNU_STACK` size should be `0x800000`. Docker runs the Swift toolchain image for this Mac's architecture (`swift:6.4.2-jammy`) with the Swift static Linux SDK (musl), so nothing is installed on the Mac (`scripts/linux/static/Dockerfile`, image `ymux-static-sdk:<version>`). The checkout is copied into the `ymuxd-static-build` Docker volume, where the build gets:
 
 - the SQLite amalgamation, which the static SDK doesn't have: `sqlite-amalgamation-3540100.zip` from sqlite.org, pinned by its SHA-256 in the script and cached in the volume. `YMUX_VENDORED_SQLITE=1` makes `Package.swift` build `CSQLite` from it (`Vendor/sqlite`, gitignored) instead of the system library.
 - this checkout's `VERSION` and commit in `Sources/ymuxd/BuildInfo.swift` (a `+changes` suffix for uncommitted changes).
+
+It's linked with its symbols and stripped afterwards with `llvm-objcopy --strip-all`, which keeps the code, its addresses and the GNU build ID (stripping while linking, as builds of 0.293.0 and earlier did, gives the same code another build ID). The script keeps the unstripped binary, about 200 MB, for symbolizing crash records ("Crash records" above):
+
+- `dist/ymuxd-linux-x86_64.debug`: the last build's.
+- `dist/ymuxd-debug/<build id>.debug`: one per build, a hard link to the first where the file system allows, so no second copy; the newest 10 by modification time stay (`YMUXD_DEBUG_KEEP=<n>` keeps another number), about 2 GB.
+
+The script checks that the stripped binary has the `.debug`'s build ID and prints it. Only `dist/ymuxd-linux-x86_64` is a release asset; the `.debug` files stay on the Mac.
 
 The first build takes a few minutes; later ones reuse the volume's build directory. `swift build --product ymuxd` builds it for macOS too, which the tests and local checks use.
 

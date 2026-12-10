@@ -30,7 +30,8 @@ enum AppVersion {
     static let commit = Bundle.main.object(forInfoDictionaryKey: "YmuxCommit") as? String ?? "unknown"
     static let channel = Bundle.main.object(forInfoDictionaryKey: "YmuxChannel") as? String ?? "unpackaged"
     /// What the build leaves out, from its Info.plist: "no phone" for one without phone access
-    /// (#310, `scripts/distribute.py --no-phone`); nil for the full app.
+    /// (#310, `scripts/distribute.py --no-phone`); nil for the full app. `--version` prints it; the
+    /// About panel doesn't (#457).
     static let variant = Bundle.main.object(forInfoDictionaryKey: "YmuxVariant") as? String
     static var description: String { "\(name) \(version) (build \(build), \(channel), \(commit)\(variant.map { ", " + $0 } ?? ""))" }
 }
@@ -262,7 +263,7 @@ enum AppVersion {
             .applicationIcon: NSApp.applicationIconImage as Any,
             .applicationName: AppVersion.name,
             .applicationVersion: "\(AppVersion.version) (build \(AppVersion.build))",
-            .version: "\(AppVersion.channel) · \(AppVersion.commit)" + (AppVersion.variant.map { " · " + $0 } ?? ""),
+            .version: "\(AppVersion.channel) · \(AppVersion.commit)",
             .credits: NSAttributedString(string: "A workspace for your coding agents.\nhttps://github.com/yixunx/ymux")
         ])
     }

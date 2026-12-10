@@ -75,6 +75,8 @@ public struct WorkspaceView {
         var connectionDetail: String = ""
         var sessionRestoration: SessionRestorationProgress? = nil
         var hostDraining: Bool = false
+        var drainingSince: Date? = nil
+        var restoreFailures: [String: RestoreFailure] = [:]
         var busy: Bool = false
         var updateRetry: [String: (attempts: Int, next: Date, reason: String)] = [:]
         var sendingReviewsTo: Set<String> = []
@@ -147,6 +149,17 @@ public struct WorkspaceView {
     public var connectionDetail: String { storage.connectionDetail }
     public var sessionRestoration: SessionRestorationProgress? { storage.sessionRestoration }
     public var hostDraining: Bool { storage.hostDraining }
+    /// When Codex started its restart drain, as this Mac saw it (#445).
+    public var drainingSince: Date? { storage.drainingSince }
+    /// Sessions whose restore failed, and those ymux stopped restoring (#445).
+    public var restoreFailures: [String: RestoreFailure] { storage.restoreFailures }
+    /// The Codex agents whose running turns a restart drain waits for (#445). Codex may
+    /// also wait for turns of clients other than ymux, which aren't here.
+    public var turnsBlockingDrain: [Session] {
+        guard hostDraining else { return [] }
+        // One whose restore failed isn't loaded in Codex, so its turn can't be what Codex waits for.
+        return state.sessions.filter { $0.provider == .codex && !$0.archived && $0.activeTurn != nil && restoreFailures[$0.id] == nil }
+    }
     public var busy: Bool { storage.busy }
     /// Updates ymux keeps failing to send each lead (by lead), for the goal's note.
     public var updateRetry: [String: (attempts: Int, next: Date, reason: String)] { storage.updateRetry }
@@ -249,6 +262,7 @@ final class StateCaches {
         storage.restartingAgents = restartingAgents
         storage.restoringSessionIDs = restoringSessionIDs; storage.wakingSessionIDs = wakingSessionIDs; storage.lostConversationIDs = lostConversationIDs; storage.embeddedAttachments = embeddedAttachments; storage.connection = connection
         storage.connectionDetail = connectionDetail; storage.sessionRestoration = sessionRestoration; storage.hostDraining = hostDraining; storage.busy = busy
+        storage.drainingSince = drainingSince; storage.restoreFailures = restoreFailures
         storage.updateRetry = updateRetry; storage.sendingReviewsTo = sendingReviewsTo; storage.discoveringProjects = discoveringProjects
         storage.projectDiscoveryError = projectDiscoveryError; storage.ledgerExportErrors = ledgerExportErrors; storage.pullRequestPollsRunning = pullRequestPollsRunning
         storage.host = WorkspaceView.Host(codexInstanceID: host.record?.instanceID, codexVersion: host.record?.version, codexConnected: client.connected,

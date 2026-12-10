@@ -43,6 +43,8 @@ import YmuxProtocol
     @ObservationIgnored private var triggerMarks: [String]?
     /// A trigger link the user opened: the Scheduled tab shows that trigger's card.
     var triggerRequest: TriggerRequest?
+    var reviewLinkNotice: String?
+    @ObservationIgnored private var reviewLinkRequest: Task<Void, Never>?
     /// The Mac's goal manager and its discussion (feature `managerDiscussion`, #280).
     private(set) var manager: HostAPI.ManagerState?
     private(set) var managerThread: HostClient.ManagerThread?
@@ -394,6 +396,31 @@ import YmuxProtocol
     func openTrigger(_ url: URL) -> Bool {
         guard let link = HostAPI.triggerLink(url) else { return false }
         triggerRequest = TriggerRequest(id: link.id, version: link.version)
+        return true
+    }
+
+    /// Guided reviews open on the Mac. Check the live host before sending the reader there.
+    func openReviewLink(_ url: URL) -> Bool {
+        guard let id = HostAPI.reviewGuideID(url) else { return false }
+        reviewLinkRequest?.cancel()
+        guard connection == .connected else {
+            reviewLinkNotice = "Connect to your Mac to check whether this review is still available."
+            return true
+        }
+        guard supports(.reviewAvailability) else {
+            reviewLinkNotice = "Open this link in ymux on your Mac. This Mac cannot check the link from your iPhone."
+            return true
+        }
+        let client = self.client
+        reviewLinkRequest = Task {
+            let available = try? await client.reviewIsAvailable(id)
+            guard !Task.isCancelled, client === self.client else { return }
+            switch available {
+            case true?: reviewLinkNotice = "Open this review in ymux on your Mac."
+            case false?: reviewLinkNotice = "This review was deleted or is no longer available."
+            case nil: reviewLinkNotice = "Couldn't check this review. Connect to your Mac and try again."
+            }
+        }
         return true
     }
 

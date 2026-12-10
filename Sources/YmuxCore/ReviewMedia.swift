@@ -31,6 +31,32 @@ public enum ReviewMedia {
     public static func isName(_ text: String) -> Bool {
         name.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
+    static func storedNames(in text: String) -> [String] {
+        let ns = text as NSString
+        return reference.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+            let target = ns.substring(with: match.range(at: 2))
+            guard target.hasPrefix(scheme + ":") else { return nil }
+            let name = String(target.dropFirst(scheme.count + 1))
+            return isName(name) ? name : nil
+        }
+    }
+
+    /// Removes only regular, content-named files from the app's media directories.
+    static func removeUnused(in folder: URL, keeping names: Set<String>, onError: (Error) -> Void) {
+        for directory in [folder, folder.deletingLastPathComponent()] {
+            let values = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values?.isDirectory == true, values?.isSymbolicLink == false else { return }
+        }
+        do {
+            let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            for file in files where isName(file.lastPathComponent) && !names.contains(file.lastPathComponent) {
+                let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values?.isRegularFile == true, values?.isSymbolicLink == false else { continue }
+                do { try FileManager.default.removeItem(at: file) } catch { onError(error) }
+            }
+        } catch { onError(error) }
+    }
+
     public static func mimeType(_ name: String) -> String {
         switch (name as NSString).pathExtension {
         case "png": "image/png"

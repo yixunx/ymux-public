@@ -31,13 +31,16 @@ final class ThreadHistoryTests: XCTestCase {
         let result = try await c.resumeWithRecentTurns(session)
         let turns = object(result["thread"])["turns"] as? [Object] ?? []
         XCTAssertEqual(turns.map { string($0["id"]) }, ["turn-38", "turn-39", "compaction"], "Oldest first, as a full resume gives them")
-        XCTAssertEqual(methods(log), ["thread/resume", "thread/turns/list"])
+        // The turns' summaries, then the few items of the one with no answer, a compaction (#445).
+        XCTAssertEqual(methods(log), ["thread/resume", "thread/turns/list", "thread/items/list"])
+        XCTAssertEqual(turns.map { string($0["itemsView"]) }, ["summary", "summary", "summary"])
         try await c.refresh(session.id)
         XCTAssertEqual(c.state.sessions[0].latestOutput, "Answer 39", "A trailing compaction turn isn't the answer")
         XCTAssertEqual(c.state.sessions[0].activity, "Idle")
     }
 
-    /// A provider change needs the whole conversation: all of it, in order, a page at a time.
+    /// A provider change needs the whole conversation: all of it, in order, a page at a time:
+    /// the turns without items, then each turn's items (#445).
     @MainActor func testAProviderHandoffPagesThroughEveryTurn() async throws {
         let log = FileManager.default.temporaryDirectory.appendingPathComponent("ymux-thread-history-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: log) }
@@ -47,7 +50,8 @@ final class ThreadHistoryTests: XCTestCase {
         let result = try await c.resumeWithAllTurns(session)
         let turns = object(result["thread"])["turns"] as? [Object] ?? []
         XCTAssertEqual(turns.map { string($0["id"]) }, (0..<12).map { "turn-\($0)" } + ["compaction"])
-        XCTAssertEqual(methods(log), ["thread/resume", "thread/turns/list", "thread/turns/list", "thread/turns/list"])
+        XCTAssertEqual(turns.map { ($0["items"] as? [Object])?.count }, Array(repeating: 1, count: 13))
+        XCTAssertEqual(methods(log), ["thread/resume", "thread/turns/list"] + Array(repeating: "thread/items/list", count: 13))
     }
 
     /// An older Codex without the list method, or one that ignores excludeTurns, still resumes fully.

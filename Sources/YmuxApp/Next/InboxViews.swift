@@ -551,7 +551,7 @@ struct InboxActionText: View {
             HStack(alignment: .top, spacing: 6) {
                 Text(LedgerMarkdown.attributedInline(action)).font(.title3.weight(.medium)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).tint(theme.inboxInk(.link, over: backdrop))
                     .environment(\.openURL, OpenURLAction { url in
-                        if ReviewLinks.open(url, model: host) { return .handled }
+                        if ReviewLinks.open(url) { return .handled }
                         if let safe = LedgerMarkdown.linkURL(url.absoluteString) { LocalLinks.openGoalLink(safe, model: host, goalID: goalID) }
                         return .handled
                     })

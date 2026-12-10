@@ -1,17 +1,9 @@
 import WebKit
 import YmuxCore
 
-/// Replaces the Review page's HTML without moving the reviewer (#259). Before a
-/// re-render the page's place is read (`ReviewPage.snapshotScript`: scroll,
-/// comment boxes' text, focus, highlighted block, opened sections), and once
-/// the new page has loaded it is put back (`ReviewPage.restoreBody`).
-///
-/// Posting a comment re-renders several times within a moment (sending, sent,
-/// the guide updated). On a long page the next starts while the last is still loading, and two
-/// things went wrong: the page read then was the new page at its top with empty
-/// boxes, and the replaced page's didFinish took the place meant for the latest
-/// page, which then stayed at the top. So while a page loads, its place is the
-/// one waiting to be put back, and only the latest page's load puts it back.
+/// Loads a review document on first display or when changing pages. The
+/// most recent navigation owns the pending snapshot (#259). Same-page changes
+/// can reconcile the live document with `ReviewPagePatch`.
 @MainActor public final class ReviewPageReload {
     /// The latest page has loaded and its place was put back.
     public private(set) var loaded = false

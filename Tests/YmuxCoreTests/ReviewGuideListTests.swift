@@ -110,6 +110,65 @@ final class ReviewGuideListTests: XCTestCase {
         XCTAssertEqual(repeated["changed"] as? Bool, false)
     }
 
+    @MainActor func testReviewerMovePersistsAndKeepsHiddenAndDoneSlots() async throws {
+        let dir = directory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let c = try Coordinator(directory: dir)
+        var lead = Session(projectID: "meta", title: "Lead", workspace: dir.path, manager: true)
+        lead.threadID = "lead-thread"
+        c.state.sessions = [lead]
+        var goal = try c.updateGoal(managerID: lead.id, args: ["title": "Reviews"])
+        var guides = (0..<5).map { ReviewGuide(goalID: goal.id, worktree: "/tmp/review-\($0)") }
+        guides[1].hiddenAt = Date()
+        guides[3].removedAt = Date()
+        goal.reviewGuides = guides
+        let ids = guides.map(\.id)
+
+        // Sidebar moves keep the full order and the off-sidebar guides' positions.
+        let desired = try XCTUnwrap(goal.reviewOrder(moving: ids[4], relativeTo: ids[0], after: false, listedOnly: true))
+        XCTAssertEqual(desired, [ids[4], ids[1], ids[0], ids[3], ids[2]])
+        XCTAssertNil(goal.reviewOrder(moving: ids[0], relativeTo: ids[2], after: false, listedOnly: true), "already adjacent")
+        XCTAssertNil(goal.reviewOrder(moving: ids[0], relativeTo: ids[1], after: false, listedOnly: true), "hidden target")
+        let fromTab = try XCTUnwrap(goal.reviewOrder(moving: ids[1], relativeTo: ids[2], after: true, listedOnly: false))
+        XCTAssertEqual(fromTab, [ids[0], ids[2], ids[1], ids[3], ids[4]])
+        c.state.goals = [goal]
+        let workspace: any WorkspaceHost = c
+        let changed = try await workspace.setReviewGuideOrder(goalID: goal.id, guideIDs: desired, expectedOrder: ids)
+        XCTAssertTrue(changed)
+        c.projection.applyIfStale()
+        XCTAssertEqual(c.projection.reviews[goal.id]?.map(\.id), [ids[4], ids[0], ids[2]])
+
+        let restored = try StoreReadback.snapshot(dir.appendingPathComponent("ymux.sqlite"))
+        let saved = try XCTUnwrap(restored.goals?.first)
+        XCTAssertEqual(saved.orderedReviewGuides.map(\.id), desired)
+        XCTAssertEqual(saved.reviewGuides, guides, "hide, done, and guide contents survive")
+    }
+
+    @MainActor func testReviewerMoveRejectsAnotherGoalsGuideAndAnOrderChangedByTheLead() async throws {
+        let dir = directory()
+        let c = try Coordinator(directory: dir)
+        let s = try await setup(c, dir: dir); defer { s.cleanUp() }
+        let ids = s.guides.map(\.id)
+        var other = Goal(managerID: "other-lead", title: "Other goal")
+        let foreign = ReviewGuide(goalID: other.id, worktree: "/tmp/other")
+        other.reviewGuides = [foreign]
+        c.state.goals?.append(other)
+        let before = try XCTUnwrap(c.state.goals?.first { $0.id == s.goal.id })
+        XCTAssertNil(before.reviewOrder(moving: ids[2], relativeTo: foreign.id, after: false, listedOnly: true))
+        XCTAssertThrowsError(try c.setReviewGuideOrder(goalID: s.goal.id, guideIDs: [ids[1], foreign.id, ids[0]], expectedOrder: ids)) {
+            XCTAssertEqual($0 as? ReviewOrderConflict, .membership)
+        }
+        let pendingDrop = try XCTUnwrap(before.reviewOrder(moving: ids[2], relativeTo: ids[0], after: false, listedOnly: true))
+        let leadOrder = [ids[0], ids[2], ids[1]]
+        _ = try c.reorderReviews(manager: s.lead, args: ["goal_id": s.goal.id, "guide_ids": leadOrder, "expected_order": ids])
+        XCTAssertThrowsError(try c.setReviewGuideOrder(goalID: s.goal.id, guideIDs: pendingDrop, expectedOrder: ids)) {
+            XCTAssertEqual($0 as? ReviewOrderConflict, .order)
+        }
+        let snapshot = try StoreReadback.snapshot(dir.appendingPathComponent("ymux.sqlite"))
+        XCTAssertEqual(snapshot.goals?.first { $0.id == s.goal.id }?.reviewGuideOrder, leadOrder)
+        XCTAssertEqual(snapshot.goals?.first { $0.id == other.id }?.reviewGuides, [foreign])
+    }
+
     @MainActor func testFailedReviewOrderSaveRollsBack() async throws {
         let dir = directory()
         let c = try Coordinator(directory: dir)
