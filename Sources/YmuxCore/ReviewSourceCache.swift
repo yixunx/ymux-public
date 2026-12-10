@@ -38,6 +38,10 @@ public struct ReviewSourceCache: Sendable {
         return true
     }
 
+    mutating func remove(guideIDs: Set<String>) {
+        entries.removeAll { guideIDs.contains($0.source.guideID) }
+    }
+
     public var totalBytes: Int { entries.reduce(0) { $0 + $1.bytes } }
     public var storedCount: Int { entries.count }
 }

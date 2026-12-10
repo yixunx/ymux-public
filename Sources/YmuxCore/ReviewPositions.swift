@@ -78,6 +78,14 @@ public final class ReviewPositionStore {
     public func record(_ guideID: String, view: ReviewView, at date: Date = Date()) {
         guard positions.entries[guideID]?.view != ReviewPositions.encode(view) else { return }
         positions.record(guideID, view: view, at: date)
+        save()
+    }
+    public func remove(_ guideIDs: Set<String>) {
+        guard guideIDs.contains(where: { positions.entries[$0] != nil }) else { return }
+        for id in guideIDs { positions.entries[id] = nil }
+        save()
+    }
+    private func save() {
         guard let file, let data = try? JSONEncoder.positions.encode(positions) else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: file, options: .atomic)

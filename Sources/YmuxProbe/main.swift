@@ -54,6 +54,8 @@ import YmuxCore
             if CommandLine.arguments.contains("--pending-work-reply") { try await pendingWorkReplyProbe(); return }
             if CommandLine.arguments.contains("--artifact-edits") { try await artifactEditsProbe(); return }
             if CommandLine.arguments.contains("--goal-ownership") { try await goalOwnershipProbe(); return }
+            if CommandLine.arguments.contains("--cross-goal") { try await crossGoalProbe(); return }
+            if CommandLine.arguments.contains("--cross-goal-live") { try await crossGoalLiveProbe(); return }
             if CommandLine.arguments.contains("--goal-direct-turns") { try await goalDirectTurnProbe(); return }
             if CommandLine.arguments.contains("--standalone") { try await standaloneProbe(); return }
             if CommandLine.arguments.contains("--navigation") { try await navigationProbe(); return }

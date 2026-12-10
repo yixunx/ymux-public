@@ -18,10 +18,12 @@ import CryptoKit
     /// The reviews (guide IDs) each client shows (#309), and the unseen time last marked seen
     /// per review, or per goal for a whole goal's.
     var viewing: [String: Set<String>] = [:]
+    var draftGuides: Set<String> = []
+    var presenceSequence = 0
     var markedReplies: [String: Date] = [:]
     var observation: AnyCancellable?
     /// Downloads of review pictures in progress, by "goal/name".
-    var media: [String: Task<URL?, Never>] = [:]
+    var media: [String: Task<Data?, Never>] = [:]
 }
 
 /// Guided review of the remote host's checkouts (feature `review`): the guides come with the
@@ -107,7 +109,7 @@ extension RemoteHost: WorkspaceReviewSources {
                 source = try await read(true)
             }
         } catch { return failed("ymux couldn't read the checkout from \(config.name): " + reviewError(error)) }
-        reviewState.sources.store(source, ticket: ticket)
+        if view.reviewGuide(guide.id) != nil { reviewState.sources.store(source, ticket: ticket) }
         return source
     }
 
@@ -124,22 +126,27 @@ extension RemoteHost: WorkspaceReviewSources {
         if FileManager.default.fileExists(atPath: file.path) { return file }
         guard hasReview, link == .connected else { return nil }
         let key = goalID + "/" + name
-        if let running = reviewState.media[key] { return await running.value }
+        if let running = reviewState.media[key] { return await receiveReviewMedia(running, key: key, folder: folder, file: file) }
         let client = self.client
-        let task = Task.detached(priority: .userInitiated) { () -> URL? in
+        let task = Task.detached(priority: .userInitiated) { () -> Data? in
             guard let data = try? await client.reviewMedia(goalID: goalID, name: name), data.count <= ReviewMedia.videoLimit,
                   // The name is the content's SHA-256: anything else isn't the picture the guide shows.
                   SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == String(name.prefix(64)) else { return nil }
-            do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                try data.write(to: file, options: .atomic)
-                return file
-            } catch { return nil }
+            return data
         }
         reviewState.media[key] = task
-        let result = await task.value
+        return await receiveReviewMedia(task, key: key, folder: folder, file: file)
+    }
+
+    private func receiveReviewMedia(_ task: Task<Data?, Never>, key: String, folder: URL, file: URL) async -> URL? {
+        let data = await task.value
         reviewState.media[key] = nil
-        return result
+        guard !task.isCancelled, let data else { return nil }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            if !FileManager.default.fileExists(atPath: file.path) { try data.write(to: file, options: .atomic) }
+            return file
+        } catch { return nil }
     }
 
     // MARK: The reviewer's actions
@@ -250,6 +257,58 @@ extension RemoteHost: WorkspaceReviewSources {
         guard (guide.hiddenAt != nil) != hidden else { return }
         try change(guideID, "hidden", on: hidden)
     }
+    /// Posting and proofreading (#452) need a host that has them, and posting needs it online:
+    /// unlike a comment, a post isn't queued to go out later.
+    public var reviewPostUnavailable: String? {
+        if hello?.supports(.reviewPost) != true { return "Update ymux on \(config.name) to post comments and ask for suggestions (Settings → Remote hosts)." }
+        return link == .connected ? nil : "\(config.name) is offline."
+    }
+    public func prepareReviewPost(guideID: String) async throws -> ReviewPostPlan {
+        let goal = try reviewTarget(guideID).goal
+        if let reason = reviewPostUnavailable { throw YmuxError.message(reason) }
+        do { return try await client.reviewPostPlan(HostAPI.ReviewPostQuery(goalID: goal.id, guideID: guideID)) } catch { throw YmuxError.message(reviewError(error)) }
+    }
+    public func postReviewComments(_ plan: ReviewPostPlan, now: Date) async throws -> ReviewPostResult {
+        let goal = try reviewTarget(plan.guideID).goal
+        if let reason = reviewPostUnavailable { throw YmuxError.message(reason + " Nothing was posted.") }
+        let result: ReviewPostResult
+        do { result = try await client.reviewPost(HostAPI.ReviewPostRequest(goalID: goal.id, plan: plan)) } catch {
+            // A post whose answer didn't come back may still have gone out: Post again finds it.
+            if case HostClient.ClientError.timedOut = error { throw YmuxError.message("\(config.name) didn't answer in time. The review may have been posted; post again to check, which won't post it twice.") }
+            throw YmuxError.message(reviewError(error))
+        }
+        let ids = Set(plan.items.map(\.commentID))
+        await awaitWorkspaceEcho { view in (view.reviewGuide(plan.guideID)?.comments ?? []).filter { ids.contains($0.id) }.allSatisfy { $0.postedAt != nil } }
+        return result
+    }
+    public func requestReviewProofread(guideID: String, commentIDs: [String], now: Date) async throws {
+        let goal = try reviewTarget(guideID).goal
+        if hello?.supports(.reviewPost) != true { throw YmuxError.message("Update ymux on \(config.name) to ask for suggestions (Settings → Remote hosts).") }
+        _ = try await awaitReview(.proofread(HostAPI.ReviewProofreadRequest(goalID: goal.id, guideID: guideID, commentIDs: commentIDs, requestID: UUID().uuidString)))
+        await awaitWorkspaceEcho { view in
+            let comments = view.reviewGuide(guideID)?.comments ?? []
+            return comments.contains { $0.proofreadAt != nil && (commentIDs.isEmpty || commentIDs.contains($0.id)) }
+        }
+    }
+    public var reviewReorderUnavailable: String? {
+        if hello?.supports(.reviewReorder) != true { return "Update ymux on \(config.name) to reorder its reviews (Settings → Remote hosts)." }
+        return link == .connected ? nil : "\(config.name) is offline."
+    }
+
+    @discardableResult
+    public func setReviewGuideOrder(goalID: String, guideIDs: [String], expectedOrder: [String]) async throws -> Bool {
+        if let reason = reviewReorderUnavailable { throw YmuxError.message(reason) }
+        let command = HostAPI.ReviewReorder(goalID: goalID, guideIDs: guideIDs, expectedOrder: expectedOrder, requestID: UUID().uuidString)
+        do {
+            let result = try await awaitReview(.reorder(command))
+            return !result.duplicate
+        } catch {
+            // Refresh from the owner after a rejection. The UI never applies an optimistic order.
+            try? await client.refresh()
+            throw error
+        }
+    }
+
     public func setReviewCommentResolved(guideID: String, commentID: String, resolved: Bool, now: Date) throws { try change(guideID, "resolved", commentID: commentID, on: resolved) }
     public func setReviewCommentAdopted(guideID: String, commentID: String, adopted: Bool, now: Date) throws { try change(guideID, "adopted", commentID: commentID, on: adopted) }
     public func dismissReviewComment(guideID: String, commentID: String, now: Date) throws { try change(guideID, "dismissed", commentID: commentID) }
@@ -286,6 +345,7 @@ extension RemoteHost: WorkspaceReviewSources {
     func reviewsViewed(client: String, _ reviews: Set<String>) {
         let before = reviewState.viewing[client] ?? []
         reviewState.viewing[client] = reviews.isEmpty ? nil : reviews
+        if reviews != before { syncReviewPresence() }
         for id in reviews.subtracting(before).sorted() { markReviewGuideSeen(id) }
         let watching = !reviewState.viewing.isEmpty
         if watching, reviewState.observation == nil {
@@ -299,6 +359,52 @@ extension RemoteHost: WorkspaceReviewSources {
         } else if !watching { reviewState.observation = nil }
     }
 
+    public func reportReviewDraft(guideID: String, hasText: Bool) {
+        if hasText, view.reviewGuide(guideID) != nil {
+            guard reviewState.draftGuides.insert(guideID).inserted else { return }
+        } else {
+            guard reviewState.draftGuides.remove(guideID) != nil else { return }
+        }
+        syncReviewPresence()
+    }
+
+    func syncReviewPresence() {
+        guard link == .connected, hello?.supports(.reviewPresence) == true else { return }
+        reviewState.presenceSequence += 1
+        let viewing = reviewState.viewing.values.reduce(into: Set<String>()) { $0.formUnion($1) }
+        let presence = HostAPI.ReviewPresence(sequence: reviewState.presenceSequence, viewing: viewing.sorted(), drafts: reviewState.draftGuides.sorted())
+        let client = self.client
+        Task { try? await client.reportReviewPresence(presence) }
+    }
+
+    /// Drops caches once the host's workspace confirms that the guide is gone.
+    @discardableResult
+    func removeDeletedReviews(previous: WorkspaceView) -> Set<String> {
+        var removed: Set<String> = []
+        let goals = view.state.goals ?? []
+        let old = previous.state.goals ?? []
+        let previousGoals = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for goal in goals {
+            guard let before = previousGoals[goal.id]?.reviewGuides, before != goal.reviewGuides else { continue }
+            let remaining = goal.reviewGuides ?? []
+            let remainingIDs = Set(remaining.map(\.id))
+            let deleted = before.filter { !remainingIDs.contains($0.id) }
+            guard !deleted.isEmpty else { continue }
+            removed.formUnion(deleted.map(\.id))
+            guard let folder = reviewMediaFolder(goal.id) else { continue }
+            let liveMedia = Set(remaining.flatMap(\.storedMediaNames))
+            let unused = Set(deleted.flatMap(\.storedMediaNames)).subtracting(liveMedia)
+            for name in unused { reviewState.media[goal.id + "/" + name]?.cancel() }
+            ReviewMedia.removeUnused(in: folder, keeping: liveMedia) { _ in }
+        }
+        guard !removed.isEmpty else { return [] }
+        reviewState.sources.remove(guideIDs: removed)
+        for id in removed { reviewState.markedReplies[id] = nil }
+        reviewState.draftGuides.subtract(removed)
+        for client in Array(reviewState.viewing.keys) { reviewState.viewing[client]?.subtract(removed) }
+        return removed
+    }
+
     /// How the waiting list names a review command.
     static func describeReview(_ command: HostAPI.ReviewCommand) -> (goalID: String?, title: String, text: String) {
         switch command {
@@ -307,6 +413,8 @@ extension RemoteHost: WorkspaceReviewSources {
         case .sendKept(let p): return (p.goalID, "Send a kept review comment", "")
         case .requestUpdate(let p): return (p.goalID, "Ask for a guide update", "")
         case .edit(let p): return (p.goalID, "Edit a review comment to post", p.text)
+        case .reorder(let p): return (p.goalID, "Reorder reviews", "")
+        case .proofread(let p): return (p.goalID, "Ask for suggestions on comments to post", "")
         case .set(let p):
             let title: String = switch p.change {
             case "resolved": p.on == false ? "Reopen a review comment" : "Resolve a review comment"

@@ -36,6 +36,14 @@ import Foundation
         return guide
     }
 
+    /// Runs the owner's delete tool from a fixture that has no live agent turn.
+    public static func delete(_ c: Coordinator, lead: Session, goalID: String, guideIDs: [String]) async -> Object {
+        await c.executeTool(id: UUID().uuidString, params: [
+            "threadId": lead.threadID, "callId": UUID().uuidString, "tool": "ymux_delete_reviews",
+            "arguments": ["goal_id": goalID, "guide_ids": guideIDs]
+        ])
+    }
+
     /// The lead's reply in a review thread, as `ymux_reply_review_comment` posts it.
     public static func reply(_ c: Coordinator, lead: Session, commentID: String, text: String) async throws {
         _ = try await c.reviewTool("ymux_reply_review_comment", manager: lead, args: ["comment_id": commentID, "text": text, "asks_user": false])

@@ -13,10 +13,17 @@ import YmuxProtocol
             }
             .onOpenURL { url in
                 if let pairing = HostPairing(link: url) { model.pair(pairing) }
-                else { _ = model.openTrigger(url) }
+                else if !model.openTrigger(url) { _ = model.openReviewLink(url) }
             }
             // A trigger link in a request or post opens its card here, without leaving the app.
-            .environment(\.openURL, OpenURLAction { url in model.openTrigger(url) ? .handled : .systemAction })
+            .environment(\.openURL, OpenURLAction { url in
+                model.openTrigger(url) || model.openReviewLink(url) ? .handled : .systemAction
+            })
+            .alert("Guided review", isPresented: Binding(get: { model.reviewLinkNotice != nil }, set: { if !$0 { model.reviewLinkNotice = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(model.reviewLinkNotice ?? "")
+            }
             .onChange(of: phase, initial: true) { _, now in
                 switch now {
                 case .active: model.becameActive()

@@ -55,7 +55,10 @@ public enum HostAPI {
         case reviewSource = "review.source", reviewMedia = "review.media", reviewComment = "review.comment", reviewReply = "review.reply"
         case reviewSendKept = "review.sendKept", reviewRequestUpdate = "review.requestUpdate", reviewSet = "review.set"
         /// Editing a comment waiting to be posted (feature `review.edit`, #285).
-        case reviewEdit = "review.edit"
+        case reviewEdit = "review.edit", reviewReorder = "review.reorder"
+        /// Posting a review's comments to its pull request and asking the lead to proofread them (feature `review.post`, #452).
+        case reviewPostPlan = "review.postPlan", reviewPost = "review.post", reviewProofread = "review.proofread"
+        case reviewPresence = "review.presence", reviewAvailability = "review.availability"
         /// The client's model settings, which the host follows (feature `modelSettings`, #273; `ModelSettings`).
         case settingsSetModels = "settings.setModels"
         /// The viewing Mac's terminal appearance (#337; `TerminalAppearance`).
@@ -71,7 +74,8 @@ public enum HostAPI {
         public var version: Int {
             switch self {
             case .workspaceGet, .attentionAnswer, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach: 2
-            case .reviewSource, .reviewPullRequest, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit: 2
+            case .reviewSource, .reviewPullRequest, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit, .reviewReorder: 2
+            case .reviewPostPlan, .reviewPost, .reviewProofread, .reviewPresence: 2
             case .settingsSetModels, .terminalSetAppearance: 2
             case .goalPinArtifact, .goalRemoveArtifact, .goalUndoArtifactRemoval: 2
             case .movePreflight, .moveProbe, .moveBegin, .moveStatus, .moveDecide, .moveRead, .moveCommit, .moveOffer, .moveWrite, .moveImport, .moveActivate, .moveCancel: 2
@@ -173,6 +177,8 @@ public enum HostAPI {
         /// sidebar, or puts it back, and a guide carries `hiddenAt`. Unlike `removed` (done), a new
         /// version or an agent reply leaves it hidden. An older host refuses `hidden`.
         case reviewHide = "review.hide"
+        /// Protocol 2: the reviewer can reorder a goal's guides with compare-and-save.
+        case reviewReorder = "review.reorder"
         /// Attachments in the goal manager's discussion (#325): `attachments` on `manager.message`
         /// (images, as on `goal.reply`) and `manager.attachment`, which reads the files its entries
         /// link. An older host ignores `attachments` and would post only the text, so a client
@@ -198,6 +204,13 @@ public enum HostAPI {
         /// or delete exactly the version shown) and `trigger.runOnce`. A client of an older host
         /// shows no Triggers section; `WorkspaceCheck.trigger` is nil there.
         case triggers
+        /// Protocol 2 (#452): `review.postPlan` and `review.post` post a review's comments to its pull
+        /// request with the host's `gh` login, and `review.proofread` asks the lead to check them.
+        /// A guide's comments carry `proofreadAt`, and the reviewer can reply under a comment kept to
+        /// post once the lead has answered in its thread. An older host has none of them.
+        case reviewPost = "review.post"
+        /// A Mac reports review pages and drafts over v2. A phone can check a review link over v1.
+        case reviewPresence = "review.presence", reviewAvailability = "review.availability"
     }
     /// What this host supports beyond protocol 1's original methods.
     public static let features = Feature.allCases.map(\.rawValue)

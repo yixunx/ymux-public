@@ -242,11 +242,48 @@ extension Probe {
             c.state.goals![s].background = true; c.state.goals![s].automaticOwner = true
             c.state.goals![s].ownerSetupError = "The lead agent's folder is missing."
         }
+        // `--post-comments` (#452): the sync review is of a pull request on GitHub, with comments
+        // kept to post (on the summary, on new lines, on removed lines), an agent comment the
+        // reviewer adopted and one posted earlier. The lead stays, so it can be asked to proofread
+        // (no agent can start). `gh-stub` stands in for gh on both hosts: it answers for the fixture
+        // repositories from `gh/` and records the reviews it is sent.
+        let postComments = args.contains("--post-comments")
+        if postComments {
+            try GitHubStub.write(root: root, pulls: [("example/sidebar-app/7", root.appendingPathComponent("git/sidebar-app")),
+                                                     ("example/server-tls/3", root.appendingPathComponent("coder/git/server-tls"))])
+            let f = index(c, fix.id), g = c.state.goals![f].reviewGuides!.firstIndex { $0.id == app }!
+            c.state.goals![f].reviewGuides![g].pullRequest = ReviewPullRequest(url: "https://github.com/example/sidebar-app/pull/7", number: 7)
+            let v = c.state.goals![f].reviewGuides![g].latest!
+            func at(_ file: String, _ side: String, _ start: Int, _ lines: [String]) -> ReviewAnchor {
+                ReviewAnchor(file: file, side: side, start: start, end: start + lines.count - 1, head: v.head, lines: lines)
+            }
+            let store = v.steps.first { $0.title.contains("Store") } ?? v.steps[0], syncStep = v.steps.first { $0.title.contains("Sync") } ?? v.steps[v.steps.count - 1]
+            try await c.postReviewComment(guideID: app, version: v.number, stepID: nil, anchor: nil, text: "Thanks, this fixes the duplicate saves I saw last week. Two small questions below.", keep: true)
+            try await c.postReviewComment(guideID: app, version: v.number, stepID: store.id, anchor: at("Sources/Store.swift", "new", 3, ["    var revision = 0"]),
+                                          text: "Does `revision` need to survive a relaunch? If it does, it should be saved with the items.", keep: true)
+            try await c.postReviewComment(guideID: app, version: v.number, stepID: syncStep.id,
+                                          anchor: at("Sources/Sync.swift", "new", 1, ["func sync(_ store: inout Store) {", "    guard !store.items.isEmpty else { return }"]),
+                                          text: "nit: with `inout` every caller has to pass `&store`. Returning the new store might reads better.", keep: true)
+            try await c.postReviewComment(guideID: app, version: v.number, stepID: store.id, anchor: at("Sources/Store.swift", "old", 3, ["    func save() {}"]),
+                                          text: "Was anything still calling the old non-mutating `save()`?", keep: true)
+            try await c.postReviewComment(guideID: app, version: v.number, stepID: syncStep.id, anchor: nil, text: "Could the sync skip be logged, so an empty store isn't a silent no-op?", keep: true)
+            var agent = ReviewComment(version: v.number, stepID: syncStep.id, anchor: at("Sources/Sync.swift", "new", 2, ["    guard !store.items.isEmpty else { return }"]), authorID: mac.id,
+                                      body: "An empty store is never synced now, so deleting the last item won't reach the server.")
+            agent.authorName = "Lead"; agent.kind = "issue"; agent.adoptedAt = Date()
+            c.state.goals![f].reviewGuides![g].comments.append(agent)
+            let earlier = try await c.postReviewComment(guideID: app, version: v.number, stepID: nil, anchor: nil, text: "First pass: the approach looks right to me.", keep: true)
+            if let e = c.state.goals![f].reviewGuides![g].comments.firstIndex(where: { $0.id == earlier.id }) {
+                c.state.goals![f].reviewGuides![g].comments[e].postedAt = Date().addingTimeInterval(-3600)
+                c.state.goals![f].reviewGuides![g].comments[e].postedURL = "https://github.com/example/sidebar-app/pull/7#pullrequestreview-1"
+                c.state.goals![f].reviewGuides![g].comments[e].resolvedAt = Date().addingTimeInterval(-3600)
+            }
+        }
         try c.acknowledgeInbox(mac.id, ids: (c.state.supervisorUpdates ?? []).map(\.id))
         let mid = c.state.sessions.firstIndex { $0.id == mac.id }!
-        c.state.sessions[mid].archived = !inbox
+        c.state.sessions[mid].archived = !(inbox || postComments)
         c.state.settings.remoteHosts = [RemoteHostConfig(id: "coder-sim", name: "Coder sim",
-            command: "YMUXD_DATA='\(root.path)/coder/ymuxd' YMUXD_HOST_NAME=coder-sim YMUX_MOVE_HOME='\(root.path)/coder' '\(ymuxd)' connect")]
+            command: "YMUXD_DATA='\(root.path)/coder/ymuxd' YMUXD_HOST_NAME=coder-sim YMUX_MOVE_HOME='\(root.path)/coder' "
+                + (postComments ? "YMUX_GH_EXECUTABLE='\(root.path)/gh-stub' " : "") + "'\(ymuxd)' connect")]
         if args.contains("--fresh-lead") {
             for i in c.state.goals!.indices { c.state.goals![i].automaticOwner = true }
             c.state.goals![index(c, fix.id)].background = true
@@ -282,6 +319,12 @@ extension Probe {
             let t = index(r, tls.id)
             r.state.goals![t].localTasks = [LocalTask(id: "inbox-local-task", goalID: tls.id, sessionID: host.id, requester: "Lead", title: "Download the DNS zone file from the registrar portal",
                                                       brief: "Sign in to the registrar's portal in your browser, export the zone file for example.com and send it back.", why: "The portal only allows logins from a residential IP; this host can't reach it.")]
+        }
+        if postComments, let t = r.state.goals?.firstIndex(where: { $0.id == tls.id }), let guide = r.state.goals![t].reviewGuides?.first, let v = guide.latest {
+            r.state.goals![t].reviewGuides![0].pullRequest = ReviewPullRequest(url: "https://github.com/example/server-tls/pull/3", number: 3)
+            r.state.sessions[r.state.sessions.firstIndex { $0.id == host.id }!].archived = false
+            try await r.postReviewComment(guideID: guide.id, version: v.number, stepID: v.steps.first?.id, anchor: ReviewAnchor(file: "server.conf", side: "new", start: 2, end: 2, head: v.head, lines: ["ciphers modern"]),
+                                          text: "Which clients did you check still connect with only the modern ciphers?", keep: true)
         }
         try r.persist("fixture.review_sidebar")
         print("GOALS fix=\(fix.id) notes=\(notes.id) ship=\(ship.id) api=\(api.id) tidy=\(tidy.id) remote=\(tls.id)")

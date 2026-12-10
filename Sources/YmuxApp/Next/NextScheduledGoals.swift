@@ -22,7 +22,7 @@ struct NextScheduledGoalsPage: View {
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                WorkspaceTabPicker(title: "", selection: $segment) {
+                WorkspaceTabPicker(title: "Schedule tabs", selection: $segment) {
                     Text("Scheduled goals").tag("goals")
                     Text(pending > 0 ? "Triggers (\(pending))" : "Triggers").tag("triggers")
                 }

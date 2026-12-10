@@ -62,6 +62,11 @@ import YmuxCore
 
     /// Notifies of agents' posts on another host too (a remote host, step 6b).
     func add(_ host: any WorkspaceHost) {
+        _ = host.addClientListener(client: "") { event in
+            guard case .reviewsDeleted(let ids) = event else { return }
+            ReviewMemory.shared.remove(ids)
+            NotificationCenter.default.post(name: .reviewsDeleted, object: ids)
+        }
         _ = host.addAgentPostListener { [weak self, weak host] goal, entry in
             // A trusted goal's request that started here by itself isn't a request for the user (#362).
             if let remote = host as? RemoteHost, RemoteHosts.shared.localTasks?.startedAutomatically(goal: goal, entry: entry, host: remote.config.id) == true { return }

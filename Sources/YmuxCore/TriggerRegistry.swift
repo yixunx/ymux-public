@@ -355,7 +355,8 @@ public struct TriggerWaiter: Equatable {
                                            args: waiter.wait.args.mapValues(\.hostJSON), argsSummary: waiter.wait.args.summary, everySeconds: waiter.wait.everySeconds,
                                            version: waiter.wait.version.map { String($0.prefix(8)) }, approval: runs ? "approved" : resolution.word,
                                            status: runs ? Self.watchStatusWord(waiter.wait.watch) : resolution.word, lastPollAt: waiter.wait.watch.lastPollAt,
-                                           baselineAt: waiter.wait.watch.baselineAt, lastError: error, running: pullRequestPollIsRunning(waiter.check))
+                                           baselineAt: waiter.wait.watch.baselineAt, lastError: error, running: pullRequestPollIsRunning(waiter.check),
+                                           wakeQueuedAt: waiter.goal.pendingWatchWakeAt(for: waiter.check))
             })
         })
     }

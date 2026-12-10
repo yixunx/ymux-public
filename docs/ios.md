@@ -81,6 +81,7 @@ xcrun devicectl device install app --device <udid> build/DerivedData/Build/Produ
 
 `ymux-probe --phone-fixture [--port 47900] [--token T] [--perf] [--host IP] [--dns NAME]` serves a small workspace (or, with `--perf`, the perf probe's) over the real phone listener, bound to 127.0.0.1. It prints a `PAIRING` link and a `CONTROL` URL. The control port (`port + 1`) accepts:
 
+- `/review-link?goal=…` posts a guided-review link in that goal. Passing `delete=1` deletes the guide through the owner's tool and leaves the discussion link. `ReviewLinkUITests` opens the link before and after deletion.
 - `/reset`: start over with a freshly built workspace, as the fixture started (#299). The host ID, port and token stay, so the pairing link still works; connected phones are disconnected and see the new state when they connect again. A spare workspace is built in the background after each reset, so a reset takes a moment unless two come within about six seconds. Every UI test resets first;
 - `/stop` and `/start`: turn the listener off and on;
 - `/count?text=…`: count discussion entries with exactly that text;

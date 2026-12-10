@@ -76,6 +76,7 @@ import Combine
     /// What the host did that this client's selection follows.
     private func follow(_ event: ClientEvent) {
         switch event {
+        case .reviewsDeleted: break
         case .connected:
             if selected == nil || selected?.archived == true { selectedID = model.view.topManager?.id ?? model.view.state.sessions.first(where: { !$0.archived })?.id }
         case .sessionCreated(let id, let select):
@@ -245,6 +246,8 @@ public enum ClientEvent: Equatable, Sendable {
     case sessionCreated(String, select: Bool)
     /// A session was archived; `goalLead` is its goal's lead, if that's another, unarchived session.
     case sessionArchived(String, goalLead: String?)
+    /// The goal's owner deleted these reviews.
+    case reviewsDeleted(Set<String>)
     /// A goal got a new lead; the previous one was `previousLead`.
     case goalLeadReplaced(goalID: String, previousLead: String)
     /// A goal's projects changed (its primary may be another).
@@ -280,6 +283,15 @@ public enum ClientEvent: Equatable, Sendable {
     public func isGoalViewed(_ id: String) -> Bool { viewing.values.contains { $0.goals.contains(id) } }
     /// Whether some client shows this review (#309).
     public func isReviewGuideViewed(_ guideID: String) -> Bool { viewing.values.contains { $0.reviews.contains(guideID) } }
+
+    public func reportReviewDraft(guideID: String, hasText: Bool) {
+        if hasText, reviewGuide(guideID) != nil { reviewDrafts.insert(guideID) }
+        else { reviewDrafts.remove(guideID) }
+    }
+
+    func hasUnsentReviewDraft(_ guideID: String) -> Bool {
+        reviewDrafts.contains(guideID) || remoteReviewDrafts.values.contains { $0.contains(guideID) }
+    }
 
 }
 

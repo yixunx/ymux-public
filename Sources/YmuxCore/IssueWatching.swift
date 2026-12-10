@@ -12,7 +12,7 @@ import Foundation
         }
     }
 
-    /// Called on every maintenance tick, after the pull request watches.
+    /// Called on every watch tick (`watchTick`, #444), after the pull request watches.
     func issueWatchTick(now: Date = Date()) {
         // One poll per repository, at the shortest interval among the checks that watch it.
         let groups = Dictionary(grouping: activeIssueWatches().map(\.watch), by: \.key)
@@ -20,8 +20,7 @@ import Foundation
             guard let repo = watches[0].repository, let interval = watches.map(\.everySeconds).min() else { continue }
             // The login is read once per host: until it is known, one poll of that host at a time.
             if gitHubLogins[repo.host] == nil, pullRequestPollsRunning.contains(where: { $0.hasPrefix(repo.host + "/") }) { continue }
-            let last = pullRequestPolls[key] ?? watches.compactMap(\.watch.lastPollAt).max() ?? .distantPast
-            if now.timeIntervalSince(last) >= TimeInterval(interval) || pullRequestPollsForced[key]?.isEmpty == false { startIssuePoll(key, repo) }
+            if watchPollIsDue(key, watches: watches.map(\.watch), interval: TimeInterval(interval), now: now) { startIssuePoll(key, repo) }
         }
     }
 
@@ -31,7 +30,7 @@ import Foundation
     }
 
     private func startIssuePoll(_ key: String, _ repo: GitRepository) {
-        let started = Date()
+        let started = watchClock()
         pullRequestPolls[key] = started; pullRequestPollsRunning.insert(key)
         let forced = pullRequestPollsForced.removeValue(forKey: key) ?? []
         let executable = GitHubCLI.executable(override: ghExecutable), login = gitHubLogins[repo.host]
@@ -39,7 +38,7 @@ import Foundation
             let result = await Task.detached { Result { try GitHubCLI.pollIssues(repo, executable: executable, knownLogin: login) } }.value
             guard let self else { return }
             self.pullRequestPollsRunning.remove(key)
-            self.applyIssuePoll(key, repo: repo, result: result.map { $0.snapshot }, login: try? result.get().login, startedAt: started, forced: forced)
+            self.applyIssuePoll(key, repo: repo, result: result.map { $0.snapshot }, login: try? result.get().login, startedAt: started, forced: forced, now: self.watchClock())
             if self.pullRequestPollsForced[key]?.isEmpty == false { self.startIssuePoll(key, repo) }
         }
     }
@@ -85,7 +84,7 @@ import Foundation
         }
         guard changed else { return }
         persistInBackground(woken.isEmpty ? "goal.issue_watch_polled" : "goal.issue_watch_changed")
-        for goalID in woken { if let manager = state.goals?.first(where: { $0.id == goalID })?.managerID { wakeInbox(manager) } }
+        for goalID in woken { scheduleWatchWake(goalID) }
     }
 
     /// How an issue watch's wake-ups begin, so a turn's prompt can carry them.

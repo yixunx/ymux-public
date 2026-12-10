@@ -12,7 +12,7 @@ struct NextReviewItemPage: View {
         if let goal = model.view.state.goals?.first(where: { $0.id == goalID }), goal.reviewGuides?.contains(where: { $0.id == guideID }) == true {
             NextReviewPage(model: model, goal: goal, guideID: guideID)
         } else {
-            ContentUnavailableView("Review unavailable", systemImage: "list.bullet.rectangle", description: Text("Its goal no longer has this review."))
+            ContentUnavailableView("Review unavailable", systemImage: "list.bullet.rectangle", description: Text("This review was deleted or is no longer available."))
         }
     }
 }

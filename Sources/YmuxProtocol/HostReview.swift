@@ -33,6 +33,36 @@ extension HostAPI {
         }
     }
 
+    /// A Mac's open reviews and unsent composers. The host forgets these on disconnect.
+    public struct ReviewPresence: Codable, Sendable, Equatable {
+        public var sequence: Int
+        public var viewing: [String]
+        public var drafts: [String]
+        public init(sequence: Int, viewing: [String], drafts: [String]) {
+            self.sequence = sequence; self.viewing = viewing; self.drafts = drafts
+        }
+    }
+
+    public struct ReviewAvailabilityQuery: Codable, Sendable {
+        public var guideID: String
+        public init(guideID: String) { self.guideID = guideID }
+    }
+
+    public struct ReviewAvailability: Codable, Sendable {
+        public var available: Bool
+        public init(available: Bool) { self.available = available }
+    }
+
+    /// Parses the review links in discussion posts and human actions.
+    public static func reviewGuideID(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == "ymux", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.host?.lowercased() == "review", parts.path.isEmpty || parts.path == "/",
+              parts.user == nil, parts.password == nil, parts.port == nil, let items = parts.queryItems,
+              items.count == 1, items[0].name == "guide", let id = items[0].value, (1...64).contains(id.count),
+              id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return nil }
+        return id
+    }
+
     /// `review.pullRequest` identifies a guide whose checkout the host will query.
     public struct ReviewPullRequestQuery: Codable, Sendable, Equatable {
         public var goalID: String
@@ -208,9 +238,19 @@ extension HostAPI {
         }
     }
 
+    /// `review.reorder` (feature `review.reorder`): compare the complete guide order and save.
+    public struct ReviewReorder: Codable, Sendable, Equatable {
+        public var goalID: String; public var guideIDs: [String]; public var expectedOrder: [String]; public var requestID: String
+        public init(goalID: String, guideIDs: [String], expectedOrder: [String], requestID: String) {
+            self.goalID = goalID; self.guideIDs = guideIDs; self.expectedOrder = expectedOrder; self.requestID = requestID
+        }
+    }
+
     /// A review command as `HostClient` queues it (`HostClient.Command.review`).
     public enum ReviewCommand: Codable, Sendable, Equatable {
-        case comment(ReviewCommentPost), reply(ReviewReplyPost), sendKept(ReviewKeptSend), requestUpdate(ReviewUpdateRequest), set(ReviewChange), edit(ReviewCommentEdit)
+        case comment(ReviewCommentPost), reply(ReviewReplyPost), sendKept(ReviewKeptSend), requestUpdate(ReviewUpdateRequest), set(ReviewChange), edit(ReviewCommentEdit), reorder(ReviewReorder)
+        /// Feature `review.post` (#452).
+        case proofread(ReviewProofreadRequest)
         public var requestID: String {
             switch self {
             case .comment(let p): p.requestID
@@ -219,6 +259,8 @@ extension HostAPI {
             case .requestUpdate(let p): p.requestID
             case .set(let p): p.requestID
             case .edit(let p): p.requestID
+            case .reorder(let p): p.requestID
+            case .proofread(let p): p.requestID
             }
         }
         public var goalID: String {
@@ -229,6 +271,8 @@ extension HostAPI {
             case .requestUpdate(let p): p.goalID
             case .set(let p): p.goalID
             case .edit(let p): p.goalID
+            case .reorder(let p): p.goalID
+            case .proofread(let p): p.goalID
             }
         }
         public var method: Method {
@@ -239,6 +283,8 @@ extension HostAPI {
             case .requestUpdate: .reviewRequestUpdate
             case .set: .reviewSet
             case .edit: .reviewEdit
+            case .reorder: .reviewReorder
+            case .proofread: .reviewProofread
             }
         }
         var params: any Encodable & Sendable {
@@ -249,12 +295,24 @@ extension HostAPI {
             case .requestUpdate(let p): p
             case .set(let p): p
             case .edit(let p): p
+            case .reorder(let p): p
+            case .proofread(let p): p
             }
         }
     }
 }
 
 extension HostClient {
+    public func reportReviewPresence(_ presence: HostAPI.ReviewPresence) async throws {
+        guard supports(.reviewPresence) else { return }
+        let _: HostAPI.CommandResult = try await call(.reviewPresence, presence)
+    }
+
+    public func reviewIsAvailable(_ guideID: String) async throws -> Bool {
+        let result: HostAPI.ReviewAvailability = try await call(.reviewAvailability, HostAPI.ReviewAvailabilityQuery(guideID: guideID))
+        return result.available
+    }
+
     /// `review.source`. Needs a connection and a host with `.review`. A large diff takes a
     /// while to arrive, so the response is given time for `ReviewSource.maximumBytes`.
     public func reviewSource(_ query: HostAPI.ReviewSourceQuery) async throws -> HostAPI.ReviewSource {

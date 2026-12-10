@@ -55,6 +55,8 @@ struct NextWorkspaceView: View {
     @State private var pendingSelection: Task<Void, Never>?
     /// Counts goal picks, so only the latest one's in-place switch goes on (#270).
     @State private var showRequest = 0
+    @State private var detailWidth = WorkspaceLayout.detailMinWidth
+    @State private var goalTabsWidth: CGFloat = 310
     @State private var tab: GoalTab = .discussion
     @State private var discussionReveal: GoalDiscussionReveal?
     /// The goal manager page's tab (#280); it opens on the discussion.
@@ -84,7 +86,7 @@ struct NextWorkspaceView: View {
                 HStack {
                     // The status of where the panel's agents run: a remote goal's host, else this Mac's Codex (#275).
                     if agentPanelMode == .agent, let remote = pageModel as? RemoteHost { RemoteLinkLine(host: remote) }
-                    else { NextConnectionIndicator(model: model).buttonStyle(.borderless).labelStyle(.titleAndIcon).font(.callout) }
+                    else { NextConnectionIndicator(model: model, openSession: { openSession($0, attention: nil) }).buttonStyle(.borderless).labelStyle(.titleAndIcon).font(.callout) }
                     Spacer()
                     inspectorToggle.buttonStyle(.borderless).labelStyle(.iconOnly).font(.title3)
                 }
@@ -205,6 +207,7 @@ struct NextWorkspaceView: View {
                 } }
                 .environment(\.inboxHidden, inboxHidden)
                 .frame(minWidth: WorkspaceLayout.detailMinWidth, maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
                 .background(theme.backgroundColor)
                 .toolbarBackground(theme.backgroundColor, for: .windowToolbar)
                 .toolbarBackground(.visible, for: .windowToolbar)
@@ -334,6 +337,17 @@ struct NextWorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: .openReviewGuide)) { note in
             // From the goal's Reviews tab (#323), opening leaves the review as listed or not.
             if workspace.isActive, let id = note.object as? String { openReview(id, focus: true, keepListing: note.userInfo?[ReviewLinks.keepListing] != nil) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .reviewsDeleted)) { note in
+            guard let ids = note.object as? Set<String> else { return }
+            inbox.session?.removeDeletedReviews(ids)
+            if case .review(let goalID, let guideID) = destination, ids.contains(guideID) {
+                goalTabs.shown(goalID, tab: GoalTab.reviews.rawValue)
+                destination = .goal(goalID)
+            } else if case .review(_, let guideID) = sidebarSelection, ids.contains(guideID) {
+                pendingSelection?.cancel(); pendingSelection = nil
+                sidebarSelection = destination
+            }
         }
         .onChange(of: model.ui.conversationRequest) { _, _ in if workspace.isActive { showAgentPanel() } }
         .onReceive(remoteConversationRequests) { _ in if workspace.isActive { showAgentPanel() } }
@@ -510,15 +524,38 @@ struct NextWorkspaceView: View {
         }
     }
 
+    // The middle pane can reach 380 pt even in a wide window with both side panes open.
+    private var compactGoalTabs: Bool { detailWidth < 480 }
+    private var toolbarTitleWidth: CGFloat {
+        guard goal != nil else { return 360 }
+        // Reserve the measured tabs plus room for the toolbar margins and chevron.
+        let budget = detailWidth - goalTabsWidth - 48
+        return min(360, max(20, (budget / 16).rounded(.down) * 16))
+    }
+
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
+        let heading = title
+        let caption = subtitle
+        let titleHelp = goal != nil && !caption.isEmpty ? heading + "\n" + caption : heading
+        // AppKit does not measure an overflowed custom item again when its SwiftUI view
+        // shrinks. A new item when the width changes makes it consider the smaller title.
+        ToolbarItem(id: "workspace-title-\(Int(toolbarTitleWidth))", placement: .navigation) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(title).font(.headline).lineLimit(1).truncationMode(.tail)
-                if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            }.frame(maxWidth: 360, alignment: .leading).help(title)
+                Text(heading).font(.headline).lineLimit(1).truncationMode(.tail)
+                if !caption.isEmpty {
+                    Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }.frame(maxWidth: toolbarTitleWidth, alignment: .leading).help(titleHelp)
         }
         if let goal {
-            ToolbarItem(placement: .principal) { GoalTabPicker(host: pageModel, goalID: goal.id, tab: $tab) }
+            let tabs = ToolbarItem(placement: .principal) {
+                // At the tightest widths, AppKit sizes every segment for the longest label.
+                // Keep the counts in help there so all four tab names still fit.
+                GoalTabPicker(host: pageModel, goalID: goal.id, showsCounts: detailWidth >= 440, tab: $tab)
+                    .transformEnvironment(\.controlSize) { if compactGoalTabs { $0 = .small } }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { goalTabsWidth = $0 }
+            }
+            if #available(macOS 26.1, *) { tabs.visibilityPriority(.high) } else { tabs }
         }
         if destination == .manager, workspaceView.topManager != nil {
             ToolbarItem(placement: .principal) {
@@ -729,7 +766,16 @@ struct NextWorkspaceView: View {
             let shows: any WorkspaceHost = Self.host(of: .goal(guide.goalID), local: localView) ?? model
             return shows === host ? (host, guide) : nil
         }.first
-        guard let (host, guide) = found else { NSSound.beep(); return }
+        guard let (host, guide) = found else {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "Review unavailable"
+            alert.informativeText = "This review was deleted or is no longer available."
+            alert.addButton(withTitle: "OK")
+            if let window = workspace.window, window.isVisible { alert.beginSheetModal(for: window) }
+            else { alert.runModal() }
+            return
+        }
         if guide.removedAt != nil, !keepListing { ReviewActions.setDone(host, guideID, false) }
         let target = Destination.review(goal: guide.goalID, guide: guideID)
         if destination != target { destination = target }
@@ -1098,6 +1144,8 @@ struct NextWorkspaceView: View {
 /// App-wide connection state, shown in the agent panel's title bar with details on click.
 struct NextConnectionIndicator: View {
     @LiveModel var model: any WorkspaceHost
+    /// Shows an agent the popover names.
+    var openSession: (String) -> Void = { _ in }
     private var workspaceView: WorkspaceView { model.view }
     @State private var showing = false
     @Environment(\.workspaceTheme) private var theme
@@ -1111,6 +1159,9 @@ struct NextConnectionIndicator: View {
             }
         }
         .help("Codex: " + workspaceView.connectionStatus)
+        #if DEBUG || YMUX_PROBE
+        .task { await ConnectionCapture.run(model: model) { showing = $0 } }
+        #endif
         .popover(isPresented: $showing) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(workspaceView.sessionRestoration == nil ? (workspaceView.connection.hasPrefix("Codex") ? workspaceView.connection : "Codex " + workspaceView.connection.lowercased()) : workspaceView.connectionStatus).font(.headline)
@@ -1120,8 +1171,55 @@ struct NextConnectionIndicator: View {
                 }
                 if let version = model.view.host.codexVersion { Text(version).font(.caption).foregroundStyle(.secondary) }
                 if !workspaceView.connectionDetail.isEmpty { Text(workspaceView.connectionDetail).font(.callout).textSelection(.enabled) }
+                if workspaceView.hostDraining { drainingTurns }
+                notRestored
                 Button(model.view.host.codexInstanceID == nil ? "Start Codex" : "Reconnect") { model.ui.perform { try await model.connect() } }.disabled(workspaceView.isConnecting)
             }.padding(16).frame(width: 320, alignment: .leading)
+        }
+    }
+}
+
+extension NextConnectionIndicator {
+    /// The running turns a restart drain waits for, each with its agent and Interrupt (#445).
+    @ViewBuilder private var drainingTurns: some View {
+        if let since = workspaceView.drainingSince {
+            Text("Stopping for \(since, style: .relative)").font(.caption).foregroundStyle(.secondary)
+        }
+        let blocking = workspaceView.turnsBlockingDrain
+        if blocking.isEmpty {
+            Text("No ymux agent has a running turn. Codex may be waiting for another client's turn.").font(.callout).foregroundStyle(.secondary)
+        } else {
+            Divider()
+            Text(blocking.count == 1 ? "Codex restarts when this turn ends:" : "Codex restarts when these \(blocking.count) turns end:").font(.callout)
+            ForEach(blocking) { session in
+                HStack {
+                    Button(session.title.isEmpty ? "Untitled agent" : session.title) { showing = false; openSession(session.id) }
+                        .buttonStyle(.link).lineLimit(1).help("Show this agent")
+                    Spacer()
+                    Button("Interrupt") { model.ui.perform { try await model.interrupt(session.id) } }
+                        .help("Stop this turn so Codex can restart")
+                }
+            }
+        }
+    }
+    /// Agents ymux stopped restoring after repeated failures, with Try Again (#445).
+    @ViewBuilder private var notRestored: some View {
+        let stopped = workspaceView.state.sessions.filter { !$0.archived && workspaceView.restoreFailures[$0.id]?.stopped == true }
+        if !stopped.isEmpty {
+            Divider()
+            Text(stopped.count == 1 ? "Not restored:" : "Not restored (\(stopped.count)):").font(.callout)
+            ForEach(stopped) { session in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Button(session.title.isEmpty ? "Untitled agent" : session.title) { showing = false; openSession(session.id) }
+                            .buttonStyle(.link).lineLimit(1).help("Show this agent; you can archive it from its menu")
+                        Spacer()
+                        Button("Try Again") { model.ui.perform { _ = try await model.refresh(session.id) } }
+                            .disabled(!workspaceView.canStartWork)
+                    }
+                    Text(workspaceView.restoreFailures[session.id]?.reason ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+                }
+            }
         }
     }
 }
@@ -1717,6 +1815,132 @@ extension NextWorkspaceView {
     /// (logged), marking a review done, a goal dropped through the sidebar's own drag code with
     /// its reviews, and the project grouping. `YMUX_CAPTURE_LIGHT` takes them in a light theme.
     /// The sidebar settings it changes are put back at the end.
+    /// `YMUX_CAPTURE_REVIEW_LINES=1` (#448): the first goal's first review, its header and Summary,
+    /// then All files, with the code and test line counts and their tooltip in `review-lines.log`.
+    func captureReviewLines(_ model: Coordinator, out: URL) async {
+        typealias H = CaptureHarness
+        NSApp.windows.first { $0.frame.width > 600 }?.setContentSize(NSSize(width: 1440, height: 900))
+        guard let goal = model.view.state.goals?.first(where: { !($0.reviewGuides ?? []).isEmpty }), let guide = goal.reviewGuides?.first else {
+            try? "FAIL no review\n".write(to: out.appendingPathComponent("review-lines.log"), atomically: true, encoding: .utf8); return
+        }
+        destination = .review(goal: goal.id, guide: guide.id); await H.wait(5)
+        await H.shot("448_summary")
+        let p = ReviewPresentation(guide: guide, source: ReviewSource.load(guide, version: nil))
+        let log = "header: \(p.lineSplit.text)\ntooltip: \(p.lineSplit.detail)\n\(ReviewLineSplit.method)\n"
+            + p.source.diff.files.indices.map { "file \(p.source.diff.files[$0].path): \(p.lineSplit.fileText($0) ?? "")" }.joined(separator: "\n") + "\n"
+        try? log.write(to: out.appendingPathComponent("review-lines.log"), atomically: true, encoding: .utf8)
+        ReviewMemory.shared.update(guide.id) { $0.view = .all }; await H.wait(3)
+        await H.shot("448_all_files")
+        try? "done".write(to: out.appendingPathComponent("DONE"), atomically: true, encoding: .utf8)
+    }
+
+    /// `YMUX_CAPTURE_POST_COMMENTS=1` (#452) on `--review-sidebar-fixture … --post-comments` data:
+    /// the sync review's comments to post on its Summary, Comments and a step, in the theme
+    /// `YMUX_CAPTURE_LIGHT` picks. `post-comments.log` says what each step saw.
+    func capturePostComments(_ model: Coordinator, out: URL) async {
+        typealias H = CaptureHarness
+        var log: [String] = []
+        func step(_ text: String) { log.append(text); try? (log.joined(separator: "\n") + "\n").write(to: out.appendingPathComponent("post-comments.log"), atomically: true, encoding: .utf8) }
+        func done() { try? "done".write(to: out.appendingPathComponent("DONE"), atomically: true, encoding: .utf8) }
+        let light = ProcessInfo.processInfo.environment["YMUX_CAPTURE_LIGHT"] != nil
+        if light { model.state.settings.theme = "catppuccin-latte" }
+        let suffix = light ? "_light" : "_dark"
+        NSApp.windows.first { $0.frame.width > 600 }?.setContentSize(NSSize(width: 1440, height: 900))
+        guard let goal = model.view.state.goals?.first(where: { $0.title.hasPrefix("Fix the sidebar") }), let guide = goal.reviewGuides?.first(where: { $0.pullRequest != nil }),
+              let version = guide.latest else { step("FAIL no review with a pull request"); done(); return }
+        func current() -> ReviewGuide? { model.view.reviewGuide(guide.id) }
+        func toPost() -> Int { current()?.comments.filter(\.awaitsPosting).count ?? -1 }
+        step("review \(guide.name): \(toPost()) to post")
+        destination = .review(goal: goal.id, guide: guide.id); await H.wait(5)
+        await H.shot("452_01_summary" + suffix)
+        ReviewMemory.shared.update(guide.id) { $0.view = .comments }; await H.wait(3)
+        await H.shot("452_02_comments" + suffix)
+        if let sync = version.steps.last {
+            ReviewMemory.shared.update(guide.id) { $0.view = .step(sync.id) }; await H.wait(3)
+            await H.shot("452_03_step" + suffix)
+        }
+        // After #452: the To post panel's actions, through the functions its buttons call.
+        let memory = ReviewMemory.shared
+        guard let lead = model.view.state.sessions.first(where: { $0.id == goal.managerID }) else { step("FAIL no lead"); done(); return }
+        ReviewMemory.shared.update(guide.id) { $0.view = .comments }
+        do { try await model.requestReviewProofread(guideID: guide.id, commentIDs: []) } catch { step("FAIL proofread: \(error.localizedDescription)") }
+        await H.wait(3)
+        step("proofreading pending: \(current()?.comments.filter { $0.proofreadPending() }.count ?? -1) of \(toPost())")
+        await H.shot("452_04_proofreading" + suffix)
+        // The lead answers each in its thread, as ymux_reply_review_comment does.
+        for comment in Coordinator.commentsToPost(current()!) {
+            let text = comment.textToPost.contains("might reads better")
+                ? "One fix: “might reads” → “might read”. Suggested:\n\n> nit: with `inout` every caller has to pass `&store`. Returning the new store might read better."
+                : "Reads well; no changes."
+            do { try await ProbeReviewGuides.reply(model, lead: lead, commentID: comment.id, text: text) } catch { step("FAIL reply: \(error.localizedDescription)") }
+        }
+        await H.wait(3)
+        step("after the lead's replies: pending \(current()?.comments.filter { $0.proofreadPending() }.count ?? -1), replies allowed \(current()?.comments.filter(\.canReplyWhileKept).count ?? -1)")
+        await H.shot("452_05_suggestions" + suffix)
+        if let typo = current()?.comments.first(where: { $0.textToPost.contains("might reads better") }) {
+            try? await model.editReviewComment(guideID: guide.id, commentID: typo.id, text: typo.textToPost.replacingOccurrences(of: "might reads better", with: "might read better"))
+        }
+        // Post…: reading the pull request, then the confirmation.
+        memory.posts[guide.id] = .checking; await H.wait(1.5)
+        await H.shot("452_06_checking" + suffix)
+        do {
+            let plan = try await model.prepareReviewPost(guideID: guide.id)
+            memory.posts[guide.id] = nil
+            step("plan: \(plan.items.count) items, \(plan.lineCount) on lines, \(plan.bodyCount) in the body, commit \(plan.commit.prefix(7)), login \(plan.login ?? "-")")
+            for item in plan.items { step("  \(item.target ?? "body") · \(item.location)\(item.note.map { " · " + $0 } ?? "")") }
+            memory.postPlans[guide.id] = ShownReviewPostPlan(plan: plan); await H.wait(2.5)
+            await H.shot("452_07_confirm" + suffix, sheet: true)
+            await H.shot("452_07_confirm_window" + suffix)
+            memory.postPlans[guide.id] = nil
+            memory.posts[guide.id] = .posting(plan.items.count); await H.wait(1.5)
+            await H.shot("452_08_posting" + suffix)
+            let result = try await model.postReviewComments(plan)
+            memory.posts[guide.id] = .posted(count: plan.items.count, url: result.url, found: result.found)
+            step("posted: \(result.posted) url \(result.url ?? "-") found \(result.found); to post now \(toPost())")
+        } catch { memory.posts[guide.id] = .failed(error.localizedDescription); step("FAIL post: \(error.localizedDescription)") }
+        await H.wait(3)
+        await H.shot("452_09_posted" + suffix)
+        ReviewMemory.shared.update(guide.id) { $0.view = .summary }; await H.wait(2)
+        await H.shot("452_10_posted_summary" + suffix)
+        // GitHub refuses: nothing posted, the comment stays on the list.
+        if let stub = ProcessInfo.processInfo.environment["YMUX_GH_EXECUTABLE"] {
+            memory.posts[guide.id] = nil
+            _ = try? await model.postReviewComment(guideID: guide.id, version: version.number, stepID: nil, anchor: nil, text: "One more thought: the save counter could be a UInt.", keep: true)
+            FileManager.default.createFile(atPath: (stub as NSString).deletingLastPathComponent + "/gh/fail-post", contents: Data())
+            do {
+                let plan = try await model.prepareReviewPost(guideID: guide.id)
+                _ = try await model.postReviewComments(plan)
+                step("FAIL the refused post went through")
+            } catch { memory.posts[guide.id] = .failed(error.localizedDescription); step("refused: \(error.localizedDescription); to post now \(toPost())") }
+            await H.wait(2)
+            await H.shot("452_11_failed" + suffix)
+            memory.posts[guide.id] = nil
+        }
+        // The remote host's review: posted with the host's gh.
+        if let remote = RemoteHosts.shared.hosts.first {
+            for _ in 0..<60 where !(remote.isConnected && (remote.view.state.goals ?? []).contains { $0.reviewGuides?.first?.pullRequest != nil }) { await H.wait(1) }
+            if let tls = remote.view.state.goals?.first(where: { $0.reviewGuides?.first?.pullRequest != nil }), let remoteGuide = tls.reviewGuides?.first {
+                destination = .review(goal: tls.id, guide: remoteGuide.id); await H.wait(6)
+                step("remote: unavailable \(remote.reviewPostUnavailable ?? "no"), to post \(Coordinator.commentsToPost(remoteGuide).count)")
+                await H.shot("452_12_remote" + suffix)
+                do {
+                    try await remote.requestReviewProofread(guideID: remoteGuide.id, commentIDs: [])
+                    let plan = try await remote.prepareReviewPost(guideID: remoteGuide.id)
+                    memory.postPlans[remoteGuide.id] = ShownReviewPostPlan(plan: plan); await H.wait(2.5)
+                    await H.shot("452_13_remote_confirm" + suffix, sheet: true)
+                    memory.postPlans[remoteGuide.id] = nil
+                    let result = try await remote.postReviewComments(plan)
+                    memory.posts[remoteGuide.id] = .posted(count: plan.items.count, url: result.url, found: result.found)
+                    step("remote posted: \(result.posted) url \(result.url ?? "-"); to post now \(remote.view.reviewGuide(remoteGuide.id).map { Coordinator.commentsToPost($0).count } ?? -1)")
+                } catch { step("FAIL remote: \(error.localizedDescription)") }
+                await H.wait(3)
+                await H.shot("452_14_remote_posted" + suffix)
+            } else { step("FAIL no remote review with a pull request") }
+        }
+        step("done")
+        done()
+    }
+
     func captureReviews(_ model: Coordinator, out: URL) async {
         typealias H = CaptureHarness
         var log: [String] = []
@@ -2243,6 +2467,22 @@ extension NextWorkspaceView {
         step("sections:\n  " + sections().joined(separator: "\n  "))
         await shot("gr_03_moved_by_menu")
 
+        // Moving one of two group members while the other is selected used to leave
+        // a blank row in the destination and a duplicate of the selected row (#443).
+        destination = .goal(mine.id); await H.wait(1)
+        _ = try? model.placeGoal(tlsKey, relativeTo: mine.id, after: false, among: [tlsKey, mine.id])
+        await H.wait(1)
+        if let starred = groupID("Starred"), let drag = dragger(), let header = region(header: starred) {
+            drag.update(sourceID: tlsKey, point: point(header, lower: false), window: window)
+            drag.finish(); await H.wait(2)
+            let rows = Self.sidebarRowCheck(window)
+            check("cross-group drop keeps the moved and selected rows",
+                  model.goalGroupID(ofKey: tlsKey) == starred && sidebarSelection == .goal(mine.id)
+                  && marker("goal:" + tls.id) != nil && marker("goal:" + mine.id) != nil && rows.clean,
+                  rows.summary)
+            try? model.setGoalGroup(tlsKey, to: work.id); await H.wait(1)
+        } else { check("cross-group drop has a source and header", false) }
+
         // 4. Drops: a Needs you goal onto Reading list's header; another onto Work's first row.
         let needsYou = MergedSidebar.statusSections(hosts()).first { $0.phase == .needsYou }?.nodes.map(\.key) ?? []
         if needsYou.count >= 2, let drag = dragger(), let onHeader = region(header: reading.id) {
@@ -2438,6 +2678,8 @@ extension NextWorkspaceView {
         if ProcessInfo.processInfo.environment["YMUX_CAPTURE_LOCAL_TASK_REOPEN"] != nil { await captureLocalTaskReopen(model, out: out); return }
         if let script = ProcessInfo.processInfo.environment["YMUX_CAPTURE_LOCAL_TASK_TRUST"] { await captureLocalTaskTrust(model, out: out, script: script); return }
         if ProcessInfo.processInfo.environment["YMUX_CAPTURE_LOCAL_TASK"] != nil { await captureLocalTask(model, out: out); return }
+        if ProcessInfo.processInfo.environment["YMUX_CAPTURE_REVIEW_LINES"] != nil { await captureReviewLines(model, out: out); return }
+        if ProcessInfo.processInfo.environment["YMUX_CAPTURE_POST_COMMENTS"] != nil { await capturePostComments(model, out: out); return }
         if ProcessInfo.processInfo.environment["YMUX_CAPTURE_REVIEWS"] != nil { await captureReviews(model, out: out); return }
         if ProcessInfo.processInfo.environment["YMUX_CAPTURE_REGROUP"] != nil { await captureRegroup(model, out: out); return }
         if ProcessInfo.processInfo.environment["YMUX_CAPTURE_GROUPS"] != nil { await captureGroups(model, out: out); return }

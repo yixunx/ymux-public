@@ -10,6 +10,16 @@ extension GoalCheck {
     }
 }
 
+extension Goal {
+    /// A change's timestamp while its review event still awaits confirmed delivery.
+    public func pendingWatchWakeAt(for check: GoalCheck) -> Date? {
+        guard let wake = check.trigger?.watch.wake,
+              let event = reviewEvents?.first(where: { $0.id == wake.eventID }),
+              event.delivery == "pending" || event.delivery == "sending" else { return nil }
+        return wake.observedAt
+    }
+}
+
 /// Polls the pull requests that goals' checks watch (#257) and wakes their leads
 /// only when the lines change, or when polling keeps failing.
 @MainActor extension Coordinator {
@@ -20,7 +30,7 @@ extension GoalCheck {
         }
     }
 
-    /// Called on every maintenance tick: moves baselines whose wake-ups arrived and
+    /// Called on every watch tick (`watchTick`, #444): moves baselines whose wake-ups arrived and
     /// starts the polls that are due. All due watches poll after a restart or sleep.
     func pullRequestWatchTick(now: Date = Date()) {
         settlePullRequestWatches()
@@ -31,48 +41,63 @@ extension GoalCheck {
             // The login is read once per host: until it is known, one poll of that host at a time.
             let host = pr.repository.host
             if gitHubLogins[host] == nil, pullRequestPollsRunning.contains(where: { $0.hasPrefix(host + "/") }) { continue }
-            let last = pullRequestPolls[key] ?? watches.compactMap(\.watch.lastPollAt).max() ?? .distantPast
-            if now.timeIntervalSince(last) >= TimeInterval(interval) || pullRequestPollsForced[key]?.isEmpty == false { startPullRequestPoll(key, pr) }
+            if watchPollIsDue(key, watches: watches.map(\.watch), interval: TimeInterval(interval), now: now) { startPullRequestPoll(key, pr) }
         }
     }
 
-    /// The user's "Poll now": polls at once; wakes the lead only if the lines changed,
-    /// without waiting for the quiet period.
+    /// Polls at once, skips the quiet period, and retries any watch wake already queued
+    /// for the goal without waiting for the new poll.
     public func pollPullRequestWatchNow(goalID: String, checkID: String) {
-        // A script trigger's "Poll now" too.
-        if let entry = activeScriptWaits().first(where: { $0.goal.id == goalID && $0.check.id == checkID }) {
-            let key = entry.wait.key(version: entry.version.version)
+        guard let goal = state.goals?.first(where: { $0.id == goalID }), goal.status == "active", goalIsEffectivelyActive(goal),
+              let check = goal.checks.first(where: { $0.id == checkID }), watchRuns(check) else { return }
+        if (goal.reviewEvents ?? []).contains(where: { $0.delivery == "pending" && Self.carriesWatchWake($0.reason) }) {
+            // A manual retry skips the delay after a refused send. Delivery still
+            // checks for an open turn and for wakes whose outcome was repeatedly unknown.
+            if let owner = goalOwner(goal) { updateRetry[owner.id]?.next = .distantPast }
+            scheduleWatchWake(goalID)
+        }
+        if let wait = check.scriptTrigger, case .runs(let version) = resolve(wait) {
+            let key = wait.key(version: version.version)
             pullRequestPollsForced[key, default: []].insert(checkID)
-            if !pullRequestPollsRunning.contains(key) { startTriggerPoll(key, entry.version, args: entry.wait.args) }
-            return
+            if !pullRequestPollsRunning.contains(key) { startTriggerPoll(key, version, args: wait.args) }
+        } else if let watch = check.issueWatch, let repo = watch.repository {
+            pollIssueWatchNow(watch.key, checkID: checkID, repo: repo)
+        } else if let watch = check.prWatch, let pr = watch.pullRequest {
+            pullRequestPollsForced[watch.key, default: []].insert(checkID)
+            if !pullRequestPollsRunning.contains(watch.key) { startPullRequestPoll(watch.key, pr) }
         }
-        // An issue watch's "Poll now" too (#279).
-        if let entry = activeIssueWatches().first(where: { $0.goal.id == goalID && $0.check.id == checkID }), let repo = entry.watch.repository {
-            return pollIssueWatchNow(entry.watch.key, checkID: checkID, repo: repo)
-        }
-        guard let entry = activePullRequestWatches().first(where: { $0.goal.id == goalID && $0.check.id == checkID }), let pr = entry.watch.pullRequest else { return }
-        pullRequestPollsForced[entry.watch.key, default: []].insert(checkID)
-        if !pullRequestPollsRunning.contains(entry.watch.key) { startPullRequestPoll(entry.watch.key, pr) }
+    }
+
+    /// A lead waiting in a tool can read its inbox in the current turn. An idle lead
+    /// needs a review turn, even if another session is holding up maintenance.
+    func scheduleWatchWake(_ goalID: String) {
+        if let manager = state.goals?.first(where: { $0.id == goalID })?.managerID { wakeInbox(manager) }
+        scheduleGoalWork(goalID)
     }
     public func pullRequestPollIsRunning(_ check: GoalCheck) -> Bool { check.polledWatch.map { pullRequestPollsRunning.contains($0.key) } ?? false }
 
     private func startPullRequestPoll(_ key: String, _ pr: PullRequest) {
-        let started = Date()
+        let started = watchClock()
         pullRequestPolls[key] = started; pullRequestPollsRunning.insert(key)
         let forced = pullRequestPollsForced.removeValue(forKey: key) ?? []
         let executable = GitHubCLI.executable(override: ghExecutable), login = gitHubLogins[pr.repository.host]
+        let includeCheckContexts = activePullRequestWatches().contains { $0.watch.key == key && $0.watch.wakeOn.contains("ci") }
         Task { @MainActor [weak self] in
-            let result = await Task.detached { Result { try GitHubCLI.poll(pr, executable: executable, knownLogin: login) } }.value
+            let result = await Task.detached {
+                Result { try GitHubCLI.poll(pr, executable: executable, knownLogin: login, includeCheckContexts: includeCheckContexts) }
+            }.value
             guard let self else { return }
             self.pullRequestPollsRunning.remove(key)
-            self.applyPullRequestPoll(key, pr: pr, result: result.map { $0.snapshot }, login: try? result.get().login, startedAt: started, forced: forced)
+            self.applyPullRequestPoll(key, pr: pr, result: result.map { $0.snapshot }, login: try? result.get().login,
+                                      startedAt: started, forced: forced, now: self.watchClock(), includeCheckContexts: includeCheckContexts)
             // A "Poll now" that came while this poll was running gets a poll of its own.
             if self.pullRequestPollsForced[key]?.isEmpty == false { self.startPullRequestPoll(key, pr) }
         }
     }
 
     /// Applies one poll to every check that watches the pull request, each with its own filters.
-    func applyPullRequestPoll(_ key: String, pr: PullRequest, result: Result<PullRequestSnapshot, Error>, login: String?, startedAt: Date, forced: Set<String> = [], now: Date = Date()) {
+    func applyPullRequestPoll(_ key: String, pr: PullRequest, result: Result<PullRequestSnapshot, Error>, login: String?,
+                              startedAt: Date, forced: Set<String> = [], now: Date = Date(), includeCheckContexts: Bool = true) {
         if let login { gitHubLogins[pr.repository.host] = login }
         var changed = false, woken: Set<String> = []
         var failing: [String: [(GoalCheck, String)]] = [:]
@@ -81,9 +106,12 @@ extension GoalCheck {
             var updated = watch
             switch result {
             case .success(let snapshot):
-                let lines = PullRequestLines.lines(snapshot, pr: pr, filters: .init(watch, ownLogin: gitHubLogins[pr.repository.host]))
+                // A CI watch can resume after this shared poll started without requesting its contexts.
+                guard startedAt >= watch.watch.armedAt, includeCheckContexts || !watch.wakeOn.contains("ci") else { continue }
+                let observation = PullRequestLines.observation(snapshot, pr: pr, filters: .init(watch, ownLogin: gitHubLogins[pr.repository.host]))
+                updated.pendingChecks = observation.pendingChecks
                 let previous = updated.watch
-                if let wake = updated.watch.observe(lines, at: now, startedAt: startedAt, force: forced.contains(check.id)) {
+                if let wake = updated.watch.observe(observation.lines, at: now, startedAt: startedAt, force: forced.contains(check.id)) {
                     let text = Self.pullRequestWakeText(check: check, watch: previous, lines: wake, now: now)
                     if let eventID = queueGoalReview(goal.id, reason: text, evidence: true, tracked: true, reasonLimit: Self.pullRequestWakeLimit) {
                         updated.watch.woke(eventID: eventID, lines: wake, at: now); woken.insert(goal.id)
@@ -102,7 +130,7 @@ extension GoalCheck {
         }
         guard changed else { return }
         persistInBackground(woken.isEmpty ? "goal.pr_watch_polled" : "goal.pr_watch_changed")
-        for goalID in woken { if let manager = state.goals?.first(where: { $0.id == goalID })?.managerID { wakeInbox(manager) } }
+        for goalID in woken { scheduleWatchWake(goalID) }
     }
 
     /// Moves a watch's baseline to the lines of its wake-up once that has reached the lead:

@@ -97,6 +97,62 @@ import CryptoKit
         XCTAssertNil(HostWorkspaceMapping.goal(plain).reviewGuides)
     }
 
+    func testRemotePresenceAndDeletionPropagateThroughTheWorkspaceStream() async throws {
+        let s = try await fixture(), guide = s.guide
+        let client = try await connected(s)
+        let link = Link()
+        let host = RemoteHost(config: RemoteHostConfig(id: "review-deletion-" + UUID().uuidString, name: "Coder", command: "x"),
+                              cacheDirectory: nil, baseSettings: { Settings() }, connector: link.connector(s.service))
+        host.start(); defer { host.stop() }
+        await eventually("remote guide") { host.link == .connected && host.view.reviewGuide(guide.id) != nil }
+        let cachedMedia = await host.reviewMediaFile(goalID: s.goal.id, name: s.picture)
+        let file = try XCTUnwrap(cachedMedia)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        let source = await host.loadReviewSource(guide, version: 1, load: [], expanded: [], commits: [])
+        XCTAssertNil(source.error)
+        XCTAssertNotNil(host.cachedReviewSource(guide, version: 1))
+        host.reportViewing(client: "window", goals: [], reviews: [guide.id])
+        await eventually("remote viewer") { s.c.isReviewGuideViewed(guide.id) }
+
+        let args: Object = ["goal_id": s.goal.id, "guide_ids": [guide.id], "discard_user_comments": true]
+        let showing = try s.c.deleteReviews(manager: s.lead, args: args)
+        XCTAssertEqual((showing["deleted"] as? [Object])?.count, 0)
+        host.reportReviewDraft(guideID: guide.id, hasText: true)
+        host.reportViewing(client: "window", goals: [], reviews: [])
+        await eventually("remote draft") { !s.c.isReviewGuideViewed(guide.id) && s.c.hasUnsentReviewDraft(guide.id) }
+        let drafting = try s.c.deleteReviews(manager: s.lead, args: args)
+        XCTAssertEqual((drafting["deleted"] as? [Object])?.count, 0)
+        host.reportReviewDraft(guideID: guide.id, hasText: false)
+        await eventually("draft sent or discarded") { !s.c.hasUnsentReviewDraft(guide.id) }
+
+        let available = try await client.reviewIsAvailable(guide.id)
+        XCTAssertTrue(available)
+        let response = await s.c.executeTool(id: 1, params: [
+            "threadId": s.lead.threadID, "callId": "delete", "tool": "ymux_delete_reviews", "arguments": args
+        ])
+        XCTAssertEqual(response["success"] as? Bool, true, jsonText(response))
+        await eventually("remote deletion") { host.view.reviewGuide(guide.id) == nil }
+        await eventually("workspace deletion") {
+            await client.workspace?.goals.first { $0.id == s.goal.id }?.reviewGuides == nil
+        }
+        let deleted = try await client.reviewIsAvailable(guide.id)
+        XCTAssertFalse(deleted)
+        XCTAssertNil(host.view.state.goals?.first { $0.id == s.goal.id }?.shownReviewGuideID)
+        XCTAssertNil(host.cachedReviewSource(guide, version: 1))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testClosingAReviewConnectionReleasesItsPresence() async throws {
+        let s = try await fixture(), guideID = s.guide.id
+        let client = try await connected(s)
+        try await client.reportReviewPresence(.init(sequence: 2, viewing: [guideID], drafts: [guideID]))
+        try await client.reportReviewPresence(.init(sequence: 1, viewing: [], drafts: []))
+        XCTAssertTrue(s.c.isReviewGuideViewed(guideID))
+        XCTAssertTrue(s.c.hasUnsentReviewDraft(guideID))
+        await client.disconnect()
+        await eventually("viewer disconnects") { !s.c.isReviewGuideViewed(guideID) && !s.c.hasUnsentReviewDraft(guideID) }
+    }
+
     func testLeadReorderPropagatesThroughTheWorkspaceStream() async throws {
         let s = try await fixture(), first = s.guide
         let second = ReviewGuide(goalID: s.goal.id, worktree: "/tmp/second")
@@ -115,6 +171,55 @@ import CryptoKit
         let wire = try XCTUnwrap(received?.goals.first { $0.id == s.goal.id })
         XCTAssertEqual(HostReviewMapping.guides(wire.reviewGuides)?.map(\.id), expected)
         XCTAssertEqual(HostWorkspaceMapping.goal(wire, entries: []).orderedReviewGuides.map(\.id), desired)
+    }
+
+    func testReviewerReordersOnTheRemoteHostAndAStaleDropKeepsTheLeadOrder() async throws {
+        let s = try await fixture()
+        let first = s.guide, second = ReviewGuide(goalID: s.goal.id, worktree: "/tmp/second")
+        s.c.state.goals![0].reviewGuides!.append(second)
+        let original = [first.id, second.id], desired = [second.id, first.id]
+        let link = Link()
+        let host = RemoteHost(config: RemoteHostConfig(id: "review-order", name: "Coder", command: "x"), cacheDirectory: nil, baseSettings: { Settings() }, connector: link.connector(s.service))
+        host.start(); defer { host.stop() }
+        await eventually("the order and ability are available") { host.link == .connected && host.reviewReorderUnavailable == nil }
+        let applied = try await host.setReviewGuideOrder(goalID: s.goal.id, guideIDs: desired, expectedOrder: original)
+        XCTAssertTrue(applied)
+        await eventually("the Mac sidebar follows the host") {
+            host.projection.applyIfStale()
+            return host.projection.reviews[s.goal.id]?.map(\.id) == desired
+        }
+        let saved = try StoreReadback.snapshot(s.c.directory.appendingPathComponent("ymux.sqlite"))
+        XCTAssertEqual(saved.goals?.first { $0.id == s.goal.id }?.orderedReviewGuides.map(\.id), desired)
+
+        _ = try s.c.reorderReviews(manager: s.lead, args: ["goal_id": s.goal.id, "guide_ids": original, "expected_order": desired])
+        do {
+            try await host.setReviewGuideOrder(goalID: s.goal.id, guideIDs: desired, expectedOrder: desired)
+            XCTFail("Accepted a drop that raced the lead")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("review order changed"), error.localizedDescription)
+        }
+        await eventually("the host's current order is shown after rejection") {
+            host.projection.applyIfStale()
+            return host.projection.reviews[s.goal.id]?.map(\.id) == original
+        }
+        XCTAssertEqual(s.c.state.goals!.first?.reviewGuideOrder, original)
+    }
+
+    func testReviewReorderIsUnavailableOnOlderHosts() async throws {
+        let s = try await fixture()
+        s.service.withheldFeatures = [HostAPI.Feature.reviewReorder.rawValue]
+        let link = Link()
+        let host = RemoteHost(config: RemoteHostConfig(id: "review-order-old", name: "Old", command: "x"), cacheDirectory: nil, baseSettings: { Settings() }, connector: link.connector(s.service))
+        host.start(); defer { host.stop() }
+        await eventually("connected to the older host") { host.link == .connected && host.view.reviewGuide(s.guide.id) != nil }
+        XCTAssertTrue(host.reviewReorderUnavailable?.contains("Update ymux on Old") == true)
+        do {
+            try await host.setReviewGuideOrder(goalID: s.goal.id, guideIDs: [s.guide.id], expectedOrder: [s.guide.id])
+            XCTFail("Sent a reorder to an older host")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Update ymux on Old"), error.localizedDescription)
+        }
+        XCTAssertTrue(host.queue.isEmpty)
     }
 
     // MARK: review.source
@@ -506,6 +611,53 @@ import CryptoKit
         do { try old.deleteReviewComment(guideID: s.guide.id, commentID: other.id); XCTFail("deleted through an old host") }
         catch { XCTAssertTrue(error.localizedDescription.contains("needs a newer ymuxd on Old"), error.localizedDescription) }
         XCTAssertEqual(s.guide.comment(other.id)?.body, "Another")
+    }
+
+    /// #452: the Mac posts a remote host's comments with the host's gh (`review.postPlan`, then
+    /// `review.post`) and asks its lead to proofread them (`review.proofread`); an older host
+    /// has neither, and the page says to update it.
+    func testARemoteHostPostsCommentsAndAsksForProofreading() async throws {
+        let s = try await fixture()
+        if let g = s.c.state.goals?.firstIndex(where: { $0.id == s.goal.id }) {
+            s.c.state.goals![g].reviewGuides![0].pullRequest = ReviewPullRequest(url: "https://github.com/owner/repo/pull/7", number: 7)
+        }
+        let github = FakeGitHub(head: s.head, files: try FakeGitHub.files(s.repo, base: s.base, head: s.head))
+        s.c.gitHubRunOverride = github.run
+        let kept = try await s.c.postReviewComment(guideID: s.guide.id, version: 1, stepID: s.guide.latest!.steps[0].id,
+                                                   anchor: ReviewAnchor(file: "Sources/Store.swift", side: "new", start: 6, end: 6, head: s.head, lines: ["store inserted"]), text: "Why here?", keep: true)
+        let link = Link()
+        let host = RemoteHost(config: RemoteHostConfig(id: "review-post", name: "Coder", command: "x"), cacheDirectory: nil, baseSettings: { Settings() }, connector: link.connector(s.service))
+        host.start(); defer { host.stop() }
+        await eventually("connected") { host.link == .connected && host.view.reviewGuide(s.guide.id)?.comment(kept.id) != nil }
+        XCTAssertNil(host.reviewPostUnavailable)
+
+        try await host.requestReviewProofread(guideID: s.guide.id, commentIDs: [])
+        XCTAssertNotNil(s.guide.comment(kept.id)?.proofreadAt)
+        XCTAssertEqual(s.c.state.supervisorUpdates?.last?.kind, "Review proofreading request")
+        XCTAssertEqual(host.view.reviewGuide(s.guide.id)?.comment(kept.id)?.proofreadPending(), true, "shown here when the call returns")
+
+        let plan = try await host.prepareReviewPost(guideID: s.guide.id)
+        XCTAssertEqual(plan.items.map(\.target), ["Sources/Store.swift:6"]); XCTAssertEqual(plan.login, "octocat")
+        let result = try await host.postReviewComments(plan)
+        XCTAssertFalse(result.found); XCTAssertEqual(github.reviewCount, 1)
+        XCTAssertNotNil(s.guide.comment(kept.id)?.postedAt)
+        XCTAssertNotNil(host.view.reviewGuide(s.guide.id)?.comment(kept.id)?.postedAt)
+        // The same plan again finds it posted.
+        let again = try await host.postReviewComments(plan)
+        XCTAssertTrue(again.found); XCTAssertEqual(github.reviewCount, 1)
+        // A refusal on the host comes back as its message.
+        do { _ = try await host.prepareReviewPost(guideID: s.guide.id); XCTFail() }
+        catch { XCTAssertEqual(error.localizedDescription, "No comments are waiting to be posted") }
+
+        let oldService = HostService(model: s.c, hostName: "old", ymuxVersion: "0.303.0")
+        oldService.withheldFeatures = [HostAPI.Feature.reviewPost.rawValue]
+        let oldLink = Link()
+        let old = RemoteHost(config: RemoteHostConfig(id: "review-post-old", name: "Old", command: "x"), cacheDirectory: nil, baseSettings: { Settings() }, connector: oldLink.connector(oldService))
+        old.start(); defer { old.stop() }
+        await eventually("connected to the old host") { old.link == .connected }
+        XCTAssertEqual(old.reviewPostUnavailable, "Update ymux on Old to post comments and ask for suggestions (Settings → Remote hosts).")
+        do { _ = try await old.prepareReviewPost(guideID: s.guide.id); XCTFail() } catch { XCTAssertTrue(error.localizedDescription.hasPrefix("Update ymux on Old"), error.localizedDescription) }
+        do { try await old.requestReviewProofread(guideID: s.guide.id, commentIDs: []); XCTFail() } catch { XCTAssertTrue(error.localizedDescription.hasPrefix("Update ymux on Old"), error.localizedDescription) }
     }
 
     /// #320: `review.set` `renamed` sets the reviewer's name by value, and none resets it.

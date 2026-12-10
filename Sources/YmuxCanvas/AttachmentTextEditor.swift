@@ -190,8 +190,15 @@ public final class AttachmentTextView: NSTextView {
         return true
     }
     public override func paste(_ sender: Any?) {
-        guard !pasteAttachments(from: .general) else { return }
-        super.paste(sender)
+        let board = NSPasteboard.general
+        guard !pasteAttachments(from: board) else { return }
+        if isEditable, let markdown = PastedLinks.markdown(from: board) {
+            breakUndoCoalescing()
+            insertText(markdown, replacementRange: selectedRange())
+            breakUndoCoalescing()
+        } else {
+            super.paste(sender)
+        }
     }
 
     // Drag and drop (#325): files from Finder and images dragged from other apps go through

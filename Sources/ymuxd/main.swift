@@ -1,6 +1,7 @@
 import Foundation
 import YmuxCore
 import YmuxProtocol
+import CYmuxdCrashLog
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -102,6 +103,60 @@ func logUnexpectedExits() {
 /// Logs why this `serve` or `supervise` ends, then exits with `code`.
 func quit(_ code: Int32, _ reason: String) -> Never {
     log(reason); exitLogged = true; exit(code)
+}
+
+/// Turns on the crash log (#429, CYmuxdCrashLog): a crash (SIGSEGV, SIGBUS, SIGILL, SIGTRAP,
+/// SIGFPE, SIGABRT) writes what crashed, where, and a backtrace to this process's stderr, the
+/// log, and then ends the process as before. `YMUXD_CORE_DIR` is where a core goes when the
+/// system's core_pattern names a file (it can't move a core that core_pattern pipes to a program).
+func installCrashLog() {
+    #if os(Linux)
+    let environment = ProcessInfo.processInfo.environment
+    let coreDirectory = environment["YMUXD_CORE_DIR"].flatMap { $0.hasPrefix("/") ? $0 : nil }
+    guard ymuxd_crash_log_install("\(BuildInfo.version) (\(BuildInfo.commit))", coreDirectory) == 0 else { return }
+    let buildID = String(cString: ymuxd_crash_log_build_id())
+    var line = "crash log: on" + (buildID.isEmpty ? "" : " (build id \(buildID))")
+    if let coreDirectory {
+        let pattern = (try? String(contentsOfFile: "/proc/sys/kernel/core_pattern", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
+        let limit = ymuxd_crash_log_core_size_limit()
+        line += pattern.hasPrefix("|") || pattern.hasPrefix("/")
+            ? "; YMUXD_CORE_DIR has no effect here: core_pattern is \(pattern)"
+            : "; cores go to \(coreDirectory) (core_pattern \(pattern), core size limit \(limit < 0 ? "unlimited" : "\(limit) bytes"))"
+    }
+    log(line)
+    #endif
+}
+
+/// For tests only: `YMUXD_TEST_CRASH=<kind>` makes `serve` crash `YMUXD_TEST_CRASH_DELAY` seconds
+/// (0.5) after it starts, to check the crash log. Kinds: wild, null, bus, raise, main-overflow,
+/// pthread-overflow, dispatch-overflow, swift-overflow (on a dispatch thread), swift-trap.
+func scheduleTestCrash() {
+    let environment = ProcessInfo.processInfo.environment
+    guard let kind = environment["YMUXD_TEST_CRASH"], !kind.isEmpty else { return }
+    let delay = environment["YMUXD_TEST_CRASH_DELAY"].flatMap(Double.init) ?? 0.5
+    log("crashing on purpose in \(delay) s (YMUXD_TEST_CRASH=\(kind))")
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+        switch kind {
+        case "main-overflow": ymuxd_crash_log_test_crash("overflow")
+        case "dispatch-overflow": DispatchQueue.global().async { ymuxd_crash_log_test_crash("overflow") }
+        case "swift-overflow": DispatchQueue.global().async { _ = testRecursion(0) }
+        case "swift-trap":
+            DispatchQueue.global().async {
+                let missing = ProcessInfo.processInfo.environment["YMUXD_TEST_CRASH_NO_SUCH_VALUE"].flatMap { Int($0) }
+                log("unwrapped \(missing!)")
+            }
+        default: kind.withCString { ymuxd_crash_log_test_crash($0) }
+        }
+    }
+}
+/// Recursion the optimizer can't turn into a loop: each call goes through a variable.
+nonisolated(unsafe) var testRecursionStep: (Int) -> Int = testRecursion
+@inline(never) func testRecursion(_ depth: Int) -> Int {
+    var frame = (depth, depth, depth, depth, depth, depth, depth, depth)
+    return withUnsafeMutableBytes(of: &frame) { bytes in
+        bytes[0] ^= 1
+        return depth < 0 ? 0 : testRecursionStep(depth + 1) &+ Int(bytes[1])
+    }
 }
 
 /// Who ran this command: its parent's PID, with its name where /proc has it.
@@ -248,7 +303,7 @@ func repositoryFolderOverrides() -> [String]? {
         c.startMaintenance()
         let socket = try HostSocket(path: paths.socket)
         let service = self.service
-        let user = getpwuid(getuid()).map { String(cString: $0.pointee.pw_name) } ?? "uid \(getuid())"
+        let user = UserAccount.current()?.name ?? "uid \(getuid())"
         socket.start { fd in
             let connection = StreamHostConnection(input: fd, output: fd)
             Task { @MainActor in
@@ -374,6 +429,7 @@ func repositoryFolderOverrides() -> [String]? {
 /// 70 if the main run loop ever returned. What it can't log (SIGKILL, a crash) its supervisor does.
 func serve(_ paths: Paths) -> Never {
     logUnexpectedExits()
+    installCrashLog()
     let supervisor = ProcessInfo.processInfo.environment["YMUXD_SUPERVISOR"].flatMap { pid_t($0) }
     unsetenv("YMUXD_SUPERVISOR")  // not for its agents
     do { try paths.prepare() } catch { quit(1, "can't start: \(error.localizedDescription)") }
@@ -392,6 +448,7 @@ func serve(_ paths: Paths) -> Never {
             server.supervisor = supervisor
             try server.start()
             running = server
+            scheduleTestCrash()
         } catch {
             unlink(paths.pid)
             quit(1, "can't start: \(error.localizedDescription)")
@@ -408,6 +465,7 @@ func serve(_ paths: Paths) -> Never {
 /// `connect`, `stop` and `status` its PID. A second one asks the first to start `serve` now.
 func supervise(_ paths: Paths) -> Never {
     logUnexpectedExits()
+    installCrashLog()
     do { try paths.prepare() } catch { quit(1, "supervisor: can't start: \(error.localizedDescription)") }
     let lockFD = open(paths.supervisorLock, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
     guard lockFD >= 0 else { quit(1, "supervisor: can't open \(paths.supervisorLock): \(String(cString: strerror(errno)))") }

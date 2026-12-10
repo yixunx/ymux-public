@@ -29,6 +29,12 @@ enum HostReviewMapping {
         private var decoded: [String: (value: HostAPI.JSONValue, guide: ReviewGuide)] = [:]
         static let limit = 2000
 
+        func remove(guideIDs: Set<String>) {
+            lock.withLock {
+                for id in guideIDs { wired[id] = nil; decoded[id] = nil }
+            }
+        }
+
         func wire(_ guide: ReviewGuide) -> HostAPI.JSONValue? {
             if let hit = lock.withLock({ wired[guide.id] }), hit.guide == guide { return hit.value }
             guard let data = try? JSONEncoder().encode(guide), let value = try? JSONDecoder().decode(HostAPI.JSONValue.self, from: data) else { return nil }

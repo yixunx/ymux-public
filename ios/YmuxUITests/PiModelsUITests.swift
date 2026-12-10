@@ -6,10 +6,10 @@ final class PiModelsUITests: FixtureUITestCase {
     override func prepareFixture() throws { XCTAssertEqual(call("/pi", ["manager": "1"]), "pi fixture") }
     func testMenusAndProviderLabels() throws {
         XCTAssertTrue(app.navigationBars["Goal manager"].waitForExistence(timeout: 20))
-        app.buttons["managerMenu"].tap(); app.buttons["Clear Goal Manager…"].tap()
-        XCTAssertTrue(app.staticTexts["Clear the goal manager?"].waitForExistence(timeout: 5))
+        // Clearing has no confirmation since 35eb4f4; ManagerTabUITests covers the clear itself.
         let before = Self.environment["YMUX_PI_BEFORE"] == "1"
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", before ? "Codex's transcript" : "Pi's transcript")).firstMatch.exists)
+        app.buttons["managerMenu"].tap()
+        XCTAssertTrue(app.buttons["Clear Goal Manager"].waitForExistence(timeout: 5))
         shot("pi-manager-clear"); app.terminate(); app.launch()
         XCTAssertTrue(app.navigationBars["Goal manager"].waitForExistence(timeout: 15))
         app.tabBars.buttons["Goals"].tap(); app.buttons["newGoal"].tap()

@@ -118,13 +118,24 @@ public struct HostCaller: Sendable, Equatable {
                 await self.handle(request, caller: caller, state: state, outbox: outbox)
             }
             if let self { await self.terminalsClosed(self.terminals.detachAll(outbox)) }
+            await self?.clearReviewPresence(state.reviewClientID)
             await self?.unsubscribe(outbox)
             await self?.workspaceFeed.unsubscribe(outbox)
             await self?.updateEntryHook()
         }
     }
 
-    final class ConnectionState { var protocolVersion: Int?; var subscribed = false }
+    final class ConnectionState {
+        var protocolVersion: Int?
+        var subscribed = false
+        let reviewClientID = UUID().uuidString
+        var reviewPresenceSequence = -1
+    }
+
+    private func clearReviewPresence(_ id: String) {
+        model.reportViewing(client: id, goals: [], reviews: [])
+        model.remoteReviewDrafts[id] = nil
+    }
 
     /// A request with its parameters decoded for its method.
     enum Request: Sendable {
@@ -145,6 +156,7 @@ public struct HostCaller: Sendable, Equatable {
         case workspace, answer(HostAPI.AttentionAnswer), setStarred(HostAPI.GoalStar)
         case terminalAttach(HostAPI.TerminalAttach), terminalInput(HostAPI.TerminalInput), terminalResize(HostAPI.TerminalResize), terminalDetach(HostAPI.TerminalRef)
         case review(HostReviewRequest)
+        case reviewPresence(HostAPI.ReviewPresence), reviewAvailability(HostAPI.ReviewAvailabilityQuery)
         case setModels(HostAPI.ModelSettings)
         case terminalAppearance(HostAPI.TerminalAppearance)
         case move(HostMoveRequest)
@@ -197,7 +209,10 @@ public struct HostCaller: Sendable, Equatable {
             case .terminalInput: request = .terminalInput(try params(HostAPI.TerminalInput.self))
             case .terminalResize: request = .terminalResize(try params(HostAPI.TerminalResize.self))
             case .terminalDetach: request = .terminalDetach(try params(HostAPI.TerminalRef.self))
-            case .reviewSource, .reviewPullRequest, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit: request = .review(try HostReviewRequest(method, data: data, decoder: decoder))
+            case .reviewSource, .reviewPullRequest, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit, .reviewReorder,
+                 .reviewPostPlan, .reviewPost, .reviewProofread: request = .review(try HostReviewRequest(method, data: data, decoder: decoder))
+            case .reviewPresence: request = .reviewPresence(try params(HostAPI.ReviewPresence.self))
+            case .reviewAvailability: request = .reviewAvailability(try params(HostAPI.ReviewAvailabilityQuery.self))
             case .settingsSetModels: request = .setModels(try params(HostAPI.ModelSettings.self))
             case .terminalSetAppearance: request = .terminalAppearance(try params(HostAPI.TerminalAppearance.self))
             case .managerGet: request = .manager
@@ -266,6 +281,17 @@ public struct HostCaller: Sendable, Equatable {
             }
             subscribe(outbox)
             return HostAPI.Subscribed(revision: revision)
+        case .reviewPresence(let presence):
+            if presence.sequence > state.reviewPresenceSequence {
+                state.reviewPresenceSequence = presence.sequence
+                let drafts = Set(presence.drafts.filter { model.reviewGuide($0) != nil })
+                model.remoteReviewDrafts[state.reviewClientID] = drafts.isEmpty ? nil : drafts
+                let reviews = Set(presence.viewing.filter { model.reviewGuide($0) != nil })
+                model.reportViewing(client: state.reviewClientID, goals: [], reviews: reviews)
+            }
+            return HostAPI.CommandResult(outcome: "updated", duplicate: false)
+        case .reviewAvailability(let query):
+            return HostAPI.ReviewAvailability(available: model.reviewGuide(query.guideID) != nil)
         case .workspace: return workspaceFeed.workspace()
         case .answer(let p): return try await workspaceFeed.answer(p)
         case .setStarred(let p): return try workspaceFeed.setStarred(p)

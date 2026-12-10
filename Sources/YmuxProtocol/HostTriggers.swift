@@ -101,12 +101,15 @@ extension HostAPI {
         public var lastPollAt: Date?
         public var baselineAt: Date?
         public var lastError: String?
+        /// When a change was queued, while the lead's delivery is still unconfirmed.
+        public var wakeQueuedAt: Date?
         public var running: Bool
         public init(goalID: String, goalTitle: String, checkID: String, condition: String, args: [String: JSONValue], argsSummary: String, everySeconds: Int, version: String? = nil,
-                    approval: String, status: String, lastPollAt: Date? = nil, baselineAt: Date? = nil, lastError: String? = nil, running: Bool = false) {
+                    approval: String, status: String, lastPollAt: Date? = nil, baselineAt: Date? = nil, lastError: String? = nil, running: Bool = false, wakeQueuedAt: Date? = nil) {
             self.goalID = goalID; self.goalTitle = goalTitle; self.checkID = checkID; self.condition = condition; self.args = args; self.argsSummary = argsSummary
             self.everySeconds = everySeconds; self.version = version; self.approval = approval; self.status = status
             self.lastPollAt = lastPollAt; self.baselineAt = baselineAt; self.lastError = lastError; self.running = running
+            self.wakeQueuedAt = wakeQueuedAt
         }
     }
 

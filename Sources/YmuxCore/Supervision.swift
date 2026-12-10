@@ -20,10 +20,15 @@ public struct SupervisorUpdate: Codable, Identifiable {
     public var retirementReason: String?
     /// Sender provenance, separate from goal-addressed feedback (which follows lead replacement).
     public var sourceGoalID: String?
+    /// A message one goal's lead sent another goal (#441): addressed to that goal (`goalID`), so it
+    /// follows its lead's replacement, and from the sender's goal (`sourceGoalID`). Agent evidence.
+    public var isCrossGoal: Bool { kind == "Message" && goalID != nil && sourceGoalID != nil && goalID != sourceGoalID }
     /// The guided-review comment or reply this message delivers; its block is
     /// written for the reader when delivered, so a reply carries only what the
     /// reader's conversation hasn't seen. Nil for update requests and older messages.
     public var review: ReviewFeedbackRef?
+    /// The guide targeted by requests that address the whole review.
+    var reviewGuideID: String?
     /// The goal event queued with this review feedback, when the goal has a lead.
     var reviewEventID: String?
     /// When the goal manager read it with ymux_read_inbox (#393): it then starts no turn of its own,
@@ -96,7 +101,8 @@ public enum Hierarchy {
     }
     public func retireWorker(_ id: String, expectedRevision: Int) throws {
         guard let s = state.sessions.first(where: { $0.id == id }), !s.manager, !s.isStandalone, !s.archived else { throw YmuxError.message("Choose an active worker") }
-        try ControlPolicy.validate(session: s, expectedRevision: expectedRevision, caller: "manager")
+        // A worker ymux stopped restoring can't be confirmed idle; it can still be retired (#445).
+        try ControlPolicy.validate(session: s, expectedRevision: expectedRevision, caller: "manager", unconfirmable: restoreStopped(id))
         guard !inFlight.contains(id), !attention.contains(where: { $0.sessionID == id }), !externalTerminalIsOpen(id), s.terminalPID == nil else {
             throw YmuxError.message("Settle pending actions, human input, and external terminals before retiring this worker")
         }
@@ -208,9 +214,12 @@ public enum Hierarchy {
                 do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { break }
             }
         }
+        // Watches and triggers poll on their own loop: nothing a maintenance tick waits on holds them up (#444).
+        startWatchLoop()
     }
     public func stopMaintenance() {
         maintenanceEnabled = false; maintenanceTask?.cancel(); maintenanceTask = nil
+        stopWatchLoop(); maintenanceProgress = MaintenanceProgress()
         for task in goalWorkTasks.values { task.cancel() }; goalWorkTasks.removeAll()
         goalWorkNeedsPass.removeAll()
         cancelHibernation()
@@ -237,7 +246,15 @@ public enum Hierarchy {
             }
         }
     }
+    /// One pass of maintenance. Its steps run one after another and several wait (a connect
+    /// restores every saved session before it returns), so a tick can take long; the watch loop
+    /// notes one that waits more than a minute in `maintenance.log`, with the step (#444).
     func maintenanceTick() async {
+        beginMaintenanceTick()
+        defer { finishMaintenanceTick() }
+        await maintenanceSteps()
+    }
+    private func maintenanceSteps() async {
         guard maintenanceEnabled, !isConnecting else { return }
         notePower()
         cleanupReplacedQuickChats()
@@ -247,22 +264,22 @@ public enum Hierarchy {
         runDueScheduledGoals()
         if hostDraining && host.isRunning { return }
         if hostDraining {
+            maintenanceStep("connect after Codex drained")
             do { try await connect() } catch { connectionDetail = "Waiting to reconnect: " + error.localizedDescription }
             return
         }
         do { try reconcileGoals() } catch { errorMessage = "Goal reconciliation: " + error.localizedDescription }
-        // Pull request and issue watches need only gh, not Codex (#257, #279). Not in a maintenance
-        // wake, whose network may not reach GitHub: those polls would count as failures (#412).
-        if systemFullyAwake?() != false {
-            pullRequestWatchTick()
-            issueWatchTick()
-            // Script triggers share their bookkeeping and the limit of 4 polls at once.
-            scriptTriggerTick()
-        }
+        // Pull request and issue watches and script triggers poll from `watchTick`, on their own loop (#444).
         if !client.connected {
             if Date() >= nextReconnect {
-                do { try await connect(); return }
-                catch {
+                maintenanceStep("connect (starts Codex and restores saved sessions)")
+                do {
+                    try await connect()
+                    if client.connected || hostDraining { return }
+                    // It connected, then lost the connection while restoring sessions: that is
+                    // a failed attempt too, and the next one waits longer (#445).
+                    throw YmuxError.message(lostWhileRestoringDescription())
+                } catch {
                     reconnectAttempt += 1
                     let delay = min(30.0, pow(2, Double(min(5, reconnectAttempt))))
                     nextReconnect = Date().addingTimeInterval(delay)
@@ -270,13 +287,18 @@ public enum Hierarchy {
                 }
             }
             // Claude agents keep working without Codex; each step below checks its agent's provider.
+            maintenanceStep("restore Claude sessions without Codex")
             await startClaudeWithoutCodex()
             guard !isConnecting else { return }
         }
+        maintenanceStep("reconcile goal owners")
         await reconcileGoalOwners()
+        maintenanceStep("deliver goal reviews")
         do { try await deliverGoalReviews() } catch { errorMessage = "Goal review needs attention: " + error.localizedDescription }
         releaseWaitsForGoalEvents()
+        maintenanceStep("deliver idle mail")
         await deliverIdleMail()
+        maintenanceStep("")
         // A fresh lead's handover is a turn too: not in a maintenance wake (#412).
         if systemFullyAwake?() != false { startFreshLeadsWhenIdle() }
         hibernationTick()
@@ -289,13 +311,18 @@ public enum Hierarchy {
             // A settled agent of a finished goal stays stopped (#210): refreshing it
             // would start its Claude process or load its Codex thread.
             // So does a hibernated one (#390).
-            for id in state.sessions.filter({ !$0.archived && !$0.threadID.isEmpty && ($0.activity != "Idle" || $0.activeTurn != nil) && !waitsForFinishedGoal($0) && !$0.isHibernated }).map(\.id) {
+            // Nor one ymux stopped restoring (#445): Refresh status tries it again.
+            for id in state.sessions.filter({ !$0.archived && !$0.threadID.isEmpty && ($0.activity != "Idle" || $0.activeTurn != nil) && !waitsForFinishedGoal($0) && !$0.isHibernated && !restoreStopped($0.id) }).map(\.id) {
                 guard maintenanceEnabled else { return }
                 if inFlight.contains(id) { continue }
+                maintenanceStep("reconcile session \(id.prefix(8))")
                 do {
                     guard let session = state.sessions.first(where: { $0.id == id }) else { continue }
                     if session.provider.terminalHosted { _ = try await refresh(id); continue }
                     guard client.connected else { continue }
+                    // One whose restore failed isn't loaded, so Codex can't read it (#445):
+                    // try the restore again, which counts, so it's set aside by name.
+                    if restoreFailures[id] != nil { try await refresh(id); persistInBackground("supervision.reconciled"); continue }
                     let response = try await client.call("thread/read", ["threadId": session.threadID, "includeTurns": false])
                     // A human may start/steer while the read is in flight; stale
                     // reads must not overwrite its live state.
@@ -310,9 +337,12 @@ public enum Hierarchy {
                     } else { reconcileObservedThread(thread, sessionID: id) }
                     persistInBackground("supervision.reconciled")
                 }
-                catch { reconciliationFailed = true; connectionDetail = "Session reconciliation: \(error.localizedDescription)" }
+                catch {
+                    reconciliationFailed = true
+                    connectionDetail = stoppedRestoresDescription() ?? "Session reconciliation (\(sessionName(id))): \(error.localizedDescription)"
+                }
             }
-            if !reconciliationFailed, connectionDetail.hasPrefix("Session reconciliation:") { connectionDetail = "" }
+            if !reconciliationFailed, connectionDetail.hasPrefix("Session reconciliation") { connectionDetail = stoppedRestoresDescription() ?? "" }
         }
     }
 }

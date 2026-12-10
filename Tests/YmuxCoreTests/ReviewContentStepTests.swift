@@ -37,6 +37,7 @@ final class ReviewContentStepTests: XCTestCase {
         let c = try Coordinator(directory: dir.appendingPathComponent("data"))
         var lead = Session(projectID: "meta", title: "Lead", workspace: dir.path, manager: true); lead.threadID = "lead-thread"
         c.state.sessions = [lead]
+        c.gitHubRunOverride = { _, _ in Data(#"{"state":"open","body":null}"#.utf8) }
         let goal = try c.updateGoal(managerID: lead.id, args: ["title": "Review PR 7"])
         let listing = try await c.reviewTool("ymux_review_diff", manager: lead, args: ["goal_id": goal.id, "worktree": repo.root.path, "base": "main"]) as! Object
         return Fixture(c: c, lead: lead, goal: goal, repo: repo, head: head, base: string(listing["base"]), units: (1...(listing["units"] as! Int)).map { "U\($0)" }, dir: dir)
@@ -235,9 +236,6 @@ final class ReviewContentStepTests: XCTestCase {
         XCTAssertFalse(html.contains("<img width"), html)
         XCTAssertFalse(html.contains("src=\"https://"), "no remote picture loads")
         XCTAssertTrue(html.contains("script-src 'none'") && html.contains("img-src ymux-media: ymux-asset:; media-src ymux-media:"), "the page's policy")
-        // The agent is told to paste it verbatim as the first content step.
-        let guideText = Coordinator.pullRequestReviewGuide
-        XCTAssertTrue(guideText.contains("titled \"PR description\"") && guideText.contains("exactly as its author wrote it") && guideText.contains("don't rewrite"), guideText)
     }
 
     /// Blocks and list items get their source lines; rendering without blocks is unchanged.

@@ -12,6 +12,8 @@ import Musl
 /// decoded for its method.
 enum HostReviewRequest: Sendable {
     case source(HostAPI.ReviewSourceQuery), pullRequest(HostAPI.ReviewPullRequestQuery), media(HostAPI.ReviewMediaQuery), command(HostAPI.ReviewCommand)
+    /// Posting to the pull request (#452): not queued commands, as each try reads GitHub again.
+    case postPlan(HostAPI.ReviewPostQuery), post(HostAPI.ReviewPostRequest)
 
     init(_ method: HostAPI.Method, data: Data, decoder: JSONDecoder) throws {
         func params<P: Decodable>(_ type: P.Type) throws -> P { try decoder.decode(HostRequestParams<P>.self, from: data).params }
@@ -25,6 +27,10 @@ enum HostReviewRequest: Sendable {
         case .reviewRequestUpdate: self = .command(.requestUpdate(try params(HostAPI.ReviewUpdateRequest.self)))
         case .reviewSet: self = .command(.set(try params(HostAPI.ReviewChange.self)))
         case .reviewEdit: self = .command(.edit(try params(HostAPI.ReviewCommentEdit.self)))
+        case .reviewReorder: self = .command(.reorder(try params(HostAPI.ReviewReorder.self)))
+        case .reviewProofread: self = .command(.proofread(try params(HostAPI.ReviewProofreadRequest.self)))
+        case .reviewPostPlan: self = .postPlan(try params(HostAPI.ReviewPostQuery.self))
+        case .reviewPost: self = .post(try params(HostAPI.ReviewPostRequest.self))
         default: throw HostAPI.Failure(.unknownMethod, "Not a review method: \(method.rawValue)")
         }
     }
@@ -40,6 +46,12 @@ extension HostService {
         case .pullRequest(let query): return try await reviewPullRequest(query)
         case .media(let query): return try reviewMedia(query)
         case .command(let command): return try await reviewCommand(command)
+        case .postPlan(let query):
+            let guide = try reviewGuide(goalID: query.goalID, guideID: query.guideID).guide
+            return try await model.prepareReviewPost(guideID: guide.id)
+        case .post(let request):
+            _ = try reviewGuide(goalID: request.goalID, guideID: request.plan.guideID)
+            return try await model.postReviewComments(request.plan)
         }
     }
 
@@ -143,8 +155,23 @@ extension HostService {
             if guide.updateRequestedAt != nil { return HostAPI.CommandResult(outcome: "requested", duplicate: true, goalID: p.goalID) }
             try await model.requestReviewGuideUpdate(guideID: p.guideID, detail: p.detail)
             return HostAPI.CommandResult(outcome: "requested", duplicate: false, goalID: p.goalID)
+        case .reorder(let p):
+            guard model.state.goals?.contains(where: { $0.id == p.goalID }) == true else {
+                throw HostAPI.Failure(.notFound, "No goal \(p.goalID)")
+            }
+            let changed = try model.setReviewGuideOrder(goalID: p.goalID, guideIDs: p.guideIDs, expectedOrder: p.expectedOrder)
+            return HostAPI.CommandResult(outcome: "reordered", duplicate: !changed, goalID: p.goalID)
         case .set(let p):
             return try reviewChange(p)
+        case .proofread(let p):
+            let guide = try reviewGuide(goalID: p.goalID, guideID: p.guideID).guide
+            // A resent request finds the lead still answering every comment it named.
+            let named = p.commentIDs.isEmpty ? Coordinator.commentsToPost(guide) : p.commentIDs.compactMap { guide.comment($0) }
+            if !named.isEmpty, p.commentIDs.isEmpty || named.count == p.commentIDs.count, named.allSatisfy({ $0.proofreadPending() }) {
+                return HostAPI.CommandResult(outcome: "requested", duplicate: true, goalID: p.goalID)
+            }
+            try await model.requestReviewProofread(guideID: p.guideID, commentIDs: p.commentIDs)
+            return HostAPI.CommandResult(outcome: "requested", duplicate: false, goalID: p.goalID)
         case .edit(let p):
             let guide = try reviewGuide(goalID: p.goalID, guideID: p.guideID).guide
             guard let comment = guide.comment(p.commentID) else { throw HostAPI.Failure(.notFound, "This guide has no comment \(p.commentID)") }

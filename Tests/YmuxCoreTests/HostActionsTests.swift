@@ -59,7 +59,7 @@ import YmuxProtocol
         let greeting = await client.hello
         let hello = try XCTUnwrap(greeting)
         // No `terminals`: this host's agents aren't on its own pseudo-terminals (the Mac's case).
-        XCTAssertEqual(Set(hello.features ?? []), ["apps", "goal.actionChoices", "triggers", "goal.groups", "goal.setStatus", "attachments", "attachments.files", "goal.attachment", "artifactFiles", "linkedFiles", "review", "scheduledGoals", "goal.stopAgents", "goal.runningAgents", "modelSettings", "goal.create.workState", "goal.sideGoals", "goal.background", "goal.background.activity", "goal.background.dismiss", "managerDiscussion", "review.edit", "review.source.workingTree", "review.pullRequest", "projects.archived", "review.sidebar", "artifacts.finished", "artifacts.edit", "goal.freshLead", "review.names", "review.hide", "manager.attachments", "harness.pi", "models.refresh", "session.prompt"])
+        XCTAssertEqual(Set(hello.features ?? []), ["apps", "goal.actionChoices", "triggers", "goal.groups", "goal.setStatus", "attachments", "attachments.files", "goal.attachment", "artifactFiles", "linkedFiles", "review", "scheduledGoals", "goal.stopAgents", "goal.runningAgents", "modelSettings", "goal.create.workState", "goal.sideGoals", "goal.background", "goal.background.activity", "goal.background.dismiss", "managerDiscussion", "review.edit", "review.source.workingTree", "review.pullRequest", "projects.archived", "review.sidebar", "artifacts.finished", "artifacts.edit", "goal.freshLead", "review.names", "review.hide", "review.reorder", "manager.attachments", "harness.pi", "models.refresh", "session.prompt", "review.post", "review.presence", "review.availability"])
         let canSetStatus = await client.supports(.goalSetStatus), canAttach = await client.supports(.attachments)
         XCTAssertTrue(canSetStatus && canAttach)
         // A host from before features sends no such field: the client offers neither.
@@ -77,7 +77,8 @@ import YmuxProtocol
     /// v2 hello lists the features as well.
     func testSetStatusAndAttachmentsAreVersion1AndV2HelloListsFeatures() async throws {
         XCTAssertEqual(HostAPI.Method.goalSetStatus.version, 1); XCTAssertEqual(HostAPI.Method.goalAttachment.version, 1)
-        XCTAssertEqual(HostAPI.Method.allCases.filter { $0.version == 2 }, [.goalPinArtifact, .goalRemoveArtifact, .goalUndoArtifactRemoval, .workspaceGet, .attentionAnswer, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach, .reviewPullRequest, .reviewSource, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit, .settingsSetModels, .terminalSetAppearance,
+        XCTAssertEqual(HostAPI.Method.reviewAvailability.version, 1)
+        XCTAssertEqual(HostAPI.Method.allCases.filter { $0.version == 2 }, [.goalPinArtifact, .goalRemoveArtifact, .goalUndoArtifactRemoval, .workspaceGet, .attentionAnswer, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach, .reviewPullRequest, .reviewSource, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit, .reviewReorder, .reviewPostPlan, .reviewPost, .reviewProofread, .reviewPresence, .settingsSetModels, .terminalSetAppearance,
                                                                                     .movePreflight, .moveProbe, .moveBegin, .moveStatus, .moveDecide, .moveRead, .moveCommit, .moveOffer, .moveWrite, .moveImport, .moveActivate, .moveCancel,
                                                                                     .localTaskList, .localTaskClaim, .localTaskComplete, .localTaskDecline, .localTaskCancel])
         let s = try fixture()

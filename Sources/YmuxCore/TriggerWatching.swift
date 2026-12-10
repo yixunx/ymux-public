@@ -16,8 +16,8 @@ import Foundation
         }
     }
 
-    /// Called on every maintenance tick (outside a maintenance wake, #412), after the pull
-    /// request and issue watches.
+    /// Called on every watch tick (`watchTick`, #444; outside a maintenance wake, #412), after
+    /// the pull request and issue watches.
     func scriptTriggerTick(now: Date = Date()) {
         switchTriggerVersions(now: now)
         let groups = Dictionary(grouping: activeScriptWaits(), by: { $0.wait.key(version: $0.version.version) })
@@ -25,8 +25,7 @@ import Foundation
             let version = entries[0].version
             let base = max(entries.map(\.wait.everySeconds).min() ?? version.manifest.everySeconds, version.manifest.intervals.lowerBound)
             let interval = Self.triggerInterval(base, failures: entries.map(\.wait.watch.failures).max() ?? 0)
-            let last = pullRequestPolls[key] ?? entries.compactMap(\.wait.watch.lastPollAt).max() ?? .distantPast
-            if now.timeIntervalSince(last) >= interval || pullRequestPollsForced[key]?.isEmpty == false { startTriggerPoll(key, version, args: entries[0].wait.args) }
+            if watchPollIsDue(key, watches: entries.map(\.wait.watch), interval: interval, now: now) { startTriggerPoll(key, version, args: entries[0].wait.args) }
         }
         if (triggerStateCleanedAt ?? .distantPast).addingTimeInterval(600) <= now { removeUnusedTriggerState(); triggerStateCleanedAt = now }
     }
@@ -58,7 +57,7 @@ import Foundation
     }
 
     func startTriggerPoll(_ key: String, _ version: TriggerVersion, args: TriggerArgs) {
-        let started = Date()
+        let started = watchClock()
         pullRequestPolls[key] = started; pullRequestPollsRunning.insert(key)
         let forced = pullRequestPollsForced.removeValue(forKey: key) ?? []
         let cancel = ProcessCancel(); triggerRunCancels[key] = cancel
@@ -70,7 +69,7 @@ import Foundation
             if self.triggerRunCancels[key] === cancel { self.triggerRunCancels[key] = nil }
             // A revoked version's run says nothing about the checks.
             guard !cancel.isCancelled else { return }
-            self.applyTriggerPoll(key, version: version.version, result: result, startedAt: started, forced: forced)
+            self.applyTriggerPoll(key, version: version.version, result: result, startedAt: started, forced: forced, now: self.watchClock())
             if self.pullRequestPollsForced[key]?.isEmpty == false, let entry = self.activeScriptWaits().first(where: { $0.wait.key(version: $0.version.version) == key }) {
                 self.startTriggerPoll(key, entry.version, args: entry.wait.args)
             }
@@ -133,7 +132,7 @@ import Foundation
         }
         guard changed else { return }
         persistInBackground(woken.isEmpty ? "goal.trigger_polled" : "goal.trigger_changed")
-        for goalID in woken { if let manager = state.goals?.first(where: { $0.id == goalID })?.managerID { wakeInbox(manager) } }
+        for goalID in woken { scheduleWatchWake(goalID) }
     }
 
     /// Removes state folders no check waits on any more (`TriggerScript.stateDirectory`).

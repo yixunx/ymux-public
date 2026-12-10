@@ -47,11 +47,35 @@ import Foundation
     }
 
     /// How `ymux_read_goal` and `ymux_update_goal` show a check: a built-in trigger's wait
-    /// also as the `pr_watch` or `issue_watch` it is, so older instructions still read.
-    func checkInfo(_ check: GoalCheck) -> Object {
+    /// also as the `pr_watch` or `issue_watch` it is, so older instructions still read. A watch of
+    /// an active goal that hasn't polled for more than 3 × its interval gets `watch_stale` and
+    /// `watch_note` (#444).
+    func checkInfo(_ check: GoalCheck, goal: Goal? = nil, now: Date = Date()) -> Object {
         var info = check.info
         if let wait = check.trigger { info["trigger"] = triggerWaitInfo(wait) }
+        if let goal, goal.status == "active", goalIsEffectivelyActive(goal) {
+            if let since = check.watchStaleSince(now: now), watchRuns(check) {
+                info["watch_stale"] = true
+                info["watch_note"] = Self.staleWatchNote(check, since: since, now: now)
+            }
+            if let queuedAt = goal.pendingWatchWakeAt(for: check) {
+                let timestamp = ISO8601DateFormatter().string(from: queuedAt)
+                info["watch_wake_queued_at"] = timestamp
+                if now.timeIntervalSince(queuedAt) >= 3 * 60 {
+                    info["watch_wake_stale"] = true
+                    info["watch_wake_note"] = "This watch queued a change at \(timestamp) that is not delivered yet."
+                }
+            }
+        }
         return info
+    }
+
+    /// Whether ymux polls this check's watch: a built-in one always, a script trigger's while a version
+    /// approved for it runs (not once it is revoked or the args no longer fit).
+    func watchRuns(_ check: GoalCheck) -> Bool {
+        guard let wait = check.scriptTrigger else { return check.trigger != nil }
+        if case .runs = resolve(wait) { return true }
+        return false
     }
 
     func triggerWaitInfo(_ wait: TriggerWait) -> Object {

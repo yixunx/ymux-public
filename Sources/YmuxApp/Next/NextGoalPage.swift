@@ -24,6 +24,7 @@ struct WorkspaceTabPicker<Selection: Hashable, Content: View>: View {
 struct GoalTabPicker: View {
     @LiveModel var host: any WorkspaceHost
     let goalID: String
+    let showsCounts: Bool
     @Binding var tab: GoalTab
     var body: some View {
         let goal = host.view.state.goals?.first { $0.id == goalID }
@@ -34,12 +35,14 @@ struct GoalTabPicker: View {
         // ones not done (#324), as Artifacts counts current entries.
         let hasReviews = goal?.reviewGuides?.isEmpty == false
         let reviewsTitle = ReviewGuide.tabTitle(goal?.reviewGuides)
-        WorkspaceTabPicker(title: "View", selection: $tab) {
+        let shortcuts = "Discussion ⌘2 · Canvas ⌘3 · Artifacts ⌘4 · the goal's first review ⌥⌘4"
+        let counts = (hasReviews ? [artifactsTitle, reviewsTitle] : [artifactsTitle]).joined(separator: " · ")
+        WorkspaceTabPicker(title: "Goal tabs", selection: $tab) {
             ForEach(GoalTab.allCases.filter { $0 != .reviews || hasReviews }, id: \.self) { tab in
-                Text(tab == .artifacts ? artifactsTitle : tab == .reviews ? reviewsTitle : tab.rawValue).tag(tab)
+                Text(showsCounts && tab == .artifacts ? artifactsTitle : showsCounts && tab == .reviews ? reviewsTitle : tab.rawValue).tag(tab)
             }
         }
-            .help("Discussion ⌘2 · Canvas ⌘3 · Artifacts ⌘4 · the goal's first review ⌥⌘4")
+        .help(showsCounts ? shortcuts : counts + "\n" + shortcuts)
     }
 }
 
@@ -410,7 +413,7 @@ struct NeedsYouPanel: View {
                 Text(actionGoalID != nil ? LedgerMarkdown.attributedInline(text) : AttributedString(text)).lineLimit(3).textSelection(.enabled)
                     .tint(theme.linkColor) // Links in the text; the app's tint is the accent.
                     .environment(\.openURL, OpenURLAction { url in
-                        if ReviewLinks.open(url, model: model) { return .handled }
+                        if ReviewLinks.open(url) { return .handled }
                         if let safe = LedgerMarkdown.linkURL(url.absoluteString), let actionGoalID {
                             LocalLinks.openGoalLink(safe, model: model, goalID: actionGoalID)
                         }
@@ -481,7 +484,18 @@ struct ScheduledChecksPanel: View {
     @State private var expanded = false
     @State private var rowsHeight: CGFloat = 0
     var body: some View {
+        // Each minute, so a watch that stops polling shows as stale by itself (#444).
+        TimelineView(.everyMinute) { context in panel(now: context.date) }
+    }
+    /// When ymux last polled a check's watch, if that was more than 3 × its interval ago and it
+    /// should poll: the goal is active and, for a script trigger, a version approved for it runs.
+    private func staleSince(_ check: GoalCheck, now: Date) -> Date? {
+        guard goal.status == "active", check.polledWatch != nil, check.scriptTrigger == nil || triggerApproval(check) == "approved" else { return nil }
+        return check.watchStaleSince(now: now)
+    }
+    @ViewBuilder private func panel(now: Date) -> some View {
         let checks = goal.checks.sorted { $0.nextCheck < $1.nextCheck }
+        let stale = checks.compactMap { staleSince($0, now: now) }
         VStack(alignment: .leading, spacing: 8) {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 6) {
@@ -495,17 +509,29 @@ struct ScheduledChecksPanel: View {
             .buttonStyle(.plain).font(.callout)
             .help(expanded ? "Hide scheduled checks" : "Show what the lead agent will be reminded to check")
             .accessibilityLabel(expanded ? "Hide scheduled checks" : "Show scheduled checks")
+            if !expanded, let oldestWake = checks.compactMap({ goal.pendingWatchWakeAt(for: $0) }).min() {
+                Label(watchWakeStatus(oldestWake), systemImage: "clock").font(.caption).foregroundStyle(.orange)
+            }
+            if let oldest = stale.min() {
+                Label((stale.count == 1 ? "ymux hasn't polled a watch" : "ymux hasn't polled \(stale.count) watches") + " since " + time(oldest) + ", so a change may not have woken the lead agent. Poll now, or check it yourself.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    .help("ymux polls each watch at its interval. This one has gone more than three intervals without a poll; the lead agent sees the same note when it reads the goal.")
+            }
             if expanded {
                 // Up to 20 checks scroll inside the panel instead of pushing the discussion off the page.
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(checks) { check in
+                            let pendingWake = goal.pendingWatchWakeAt(for: check)
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Image(systemName: "circle.dotted").font(.system(size: 11)).foregroundStyle(.secondary)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(check.condition).textSelection(.enabled)
                                     Text("How: " + check.method).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                                    if let watch = check.polledWatch { PullRequestWatchRow(watch: watch, polling: polling.contains(watch.key)) }
+                                    if let watch = check.polledWatch {
+                                        PullRequestWatchRow(watch: watch, polling: polling.contains(watch.key), staleSince: staleSince(check, now: now), pendingWake: pendingWake)
+                                    }
                                     else if let wait = check.scriptTrigger { TriggerWaitingRow(wait: wait, approval: triggerApproval(check)) }
                                     Text(detail(check)).font(.caption).foregroundStyle(.secondary)
                                 }.fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
@@ -513,8 +539,9 @@ struct ScheduledChecksPanel: View {
                                     Button("Ask to change") { discuss(check) }.controlSize(.small)
                                         .help("Start a reply to the lead agent about this check")
                                     if let watch = check.polledWatch {
-                                        Button("Poll now") { pollNow(check) }.controlSize(.small).disabled(polling.contains(watch.key) || goal.status != "active")
-                                            .help(watch.kind == .script ? "Run the trigger now; ymux wakes the lead agent only if its lines changed" : watch.kind == .issues ? "Read the repository's open issues now; ymux wakes the lead agent only if they changed" : "Read the pull request now; ymux wakes the lead agent only if it changed")
+                                        Button("Poll now") { pollNow(check) }.controlSize(.small)
+                                            .disabled(goal.status != "active" || (polling.contains(watch.key) && pendingWake == nil))
+                                            .help("Poll for changes now and retry delivery of any queued watch update")
                                     }
                                 }
                             }
@@ -558,12 +585,18 @@ struct ScheduledChecksPanel: View {
     }
 }
 
-/// A watched pull request in the checks panel (#257): its link, when ymux last
-/// read it, and whether it changed since the lead agent's baseline.
+func watchWakeStatus(_ queuedAt: Date) -> String {
+    let time = queuedAt.formatted(date: Calendar.current.isDateInToday(queuedAt) ? .omitted : .abbreviated, time: .shortened)
+    return "Changed at " + time + " · not delivered yet"
+}
+
 /// A watched pull request (#257), repository's issues (#279) or script trigger, with how its polls went.
 struct PullRequestWatchRow: View {
     let watch: PolledWatch
     let polling: Bool
+    /// The last poll, when it was more than 3 intervals ago (#444).
+    var staleSince: Date? = nil
+    var pendingWake: Date? = nil
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: watch.kind == .issues ? "exclamationmark.circle" : watch.kind == .script ? "bolt" : "arrow.triangle.pull").font(.caption)
@@ -573,17 +606,28 @@ struct PullRequestWatchRow: View {
             } else if let url = URL(string: watch.url) { Link(watch.key, destination: url).font(.caption) }
             Text("·").font(.caption).foregroundStyle(.secondary)
             status.font(.caption)
+            if let staleSince, !polling { Text("· not polled since " + time(staleSince)).font(.caption).foregroundStyle(.orange) }
             if polling { ProgressView().controlSize(.mini) }
         }
         .accessibilityElement(children: .combine)
     }
     @ViewBuilder private var status: some View {
         let last = watch.watch.lastPollAt.map { "last poll " + time($0) } ?? "not polled yet"
-        switch watch.watch.status {
-        case .waitingForFirstPoll: Text(last).foregroundStyle(.secondary)
-        case .unchanged: Text("Unchanged · " + last).foregroundStyle(.secondary)
-        case .changed: Text((watch.watch.wake != nil ? "Changed · update for the lead agent queued · " : "Changed · waiting for it to settle · ") + last).foregroundStyle(.orange)
-        case .error(let error): Text("Error · " + last + ": " + error).foregroundStyle(.red).lineLimit(3).textSelection(.enabled)
+        if let pendingWake {
+            Text(watchWakeStatus(pendingWake)).foregroundStyle(.orange)
+            if case .error(let error) = watch.watch.status {
+                Text("· " + error).foregroundStyle(.red).lineLimit(3).textSelection(.enabled)
+            } else {
+                Text("· " + last).foregroundStyle(.secondary)
+            }
+        } else {
+            switch watch.watch.status {
+            case .waitingForFirstPoll: Text(last).foregroundStyle(.secondary)
+            case .unchanged: Text("Unchanged · " + last).foregroundStyle(.secondary)
+            case .changed:
+                Text((watch.watch.wake == nil ? "Changed · waiting for it to settle · " : "Changed · ") + last).foregroundStyle(.orange)
+            case .error(let error): Text("Error · " + last + ": " + error).foregroundStyle(.red).lineLimit(3).textSelection(.enabled)
+            }
         }
     }
     private func time(_ date: Date) -> String {

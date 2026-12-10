@@ -15,7 +15,7 @@ Each goal has a discussion thread, and this is where I talk to the agents. The a
 
 <p align="center">
   <img src="screenshots/goal-discussion.png" alt="Goal discussion"><br>
-  <sub>Middle: discussion thread; Right: agent session</sub>
+  <sub>Middle: discussion thread; Right: agent session in Ghostty terminal</sub>
 </p>
 
 This is helpful because I don't really like reading the output of agent CLIs: it's littered with tool calls and intermediate progress messages, and it doesn't render math properly.
@@ -66,7 +66,7 @@ Side note: we all run into the issue of having too much code to review as we get
 1. We can get better at reviewing.
 2. Or we can claim that reviews are no longer useful and get rid of code reviews (in their current form).
 
-I personally think 2 is the way to go (which is more or less the consensus now?), and if the agent's output is not good enough then we should try creating more background agents to catch and fix issues instead of going straight to requiring humans to spend time doing low-value reviews (I'd say this'll be another form of [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html)). That said, I also think 1 is under-invested in general and we can absolutely leverage AI to improve our review workflows as much as we leverage AI to improve our coding workflows. Even if we move to 2, we probably still want to review _something_, and the lessons learned in building 1 can still be useful.
+I personally think 2 is the way to go (which is more or less the consensus now?), and if the agent's output is not good enough then we should try creating more background agents to catch and fix issues instead of going straight to requiring humans to spend time doing low-value reviews (I'd say this'll be another form of [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html): approaches that leverage compute will work better than approaches that leverage human knowledge). That said, I also think 1 is under-invested in general and we can absolutely leverage AI to improve our review workflows as much as we leverage AI to improve our coding workflows. Even if we move to 2, we probably still want to review _something_, and the lessons learned in building 1 can still be useful.
 
 ## Inbox
 It can be a bit overwhelming to look at 50 goals in the sidebar that all require human actions. I sometimes switch to the "inbox view" that shows one goal at a time.

@@ -42,12 +42,16 @@ struct NextSidebar: View, Equatable {
     @AppStorage(SidebarGrouping.key) private var grouping = SidebarGrouping.status.rawValue
     @AppStorage("nextCollapsedSections") private var collapsedSections = ""
     @State private var drag = GoalSidebarDrag()
+    @State private var viewport = SidebarSelectionStyle.Viewport()
     /// Remote hosts' goals share the sections with this Mac's (#274); only adding or removing a host redraws this.
     @ObservedObject private var remotes = RemoteHosts.shared
     @Environment(\.workspaceTheme) private var theme
 
     var body: some View {
         let projection = model.projection
+        let groups = grouping == SidebarGrouping.status.rawValue ? projection.groups : []
+        let listIdentity = SidebarListIdentity(grouping: grouping, groupIDs: groups.map(\.id),
+                                               membership: GoalGroups.membership(groups))
         List(selection: Binding(get: { holdingSelection ? nil : destination }, set: { if !holdingSelection { destination = $0 } })) {
             Section {
                 InboxNavRow(inbox: inbox, model: model, enter: enterInbox)
@@ -79,16 +83,11 @@ struct NextSidebar: View, Equatable {
                 GoalDropRegion(drag: drag, model: local, goalID: "", visibleIDs: [], allowsUngroup: true, sidebarBlank: true)
             }
         }
-        // A new list for each grouping (#309). Switching re-parents every goal row at once, and the
-        // outline view SwiftUI kept for the list applied that as one update: with a row selected it
-        // drew rows for the wrong goals, twice, and kept row views no row owned, on top of others
-        // (with OutlineGroup too). A new list has nothing to update. Not for filter results: a new
-        // list also replaces the filter field, which then lost the focus (and any text being typed
-        // with an input method) at the first letter (#312). Switching between the goals and the
-        // filter results moves every row too, so the list lets go of the selection first, switches
-        // the rows with none, then selects again; the selected row's background is ours, so it
-        // stays drawn throughout.
-        .id(grouping)
+        // AppKit can keep stale rows after re-parenting goals (#309, #443).
+        // Review reordering updates the existing rows, so it keeps this outline.
+        .id(viewport.preservingPosition(for: listIdentity))
+        // Keep the filter field and its focus as results replace the list's rows (#312).
+        // Let go of the AppKit selection during the switch; our selection background stays drawn.
         .onChange(of: query) { _, text in
             guard text.isEmpty != shownQuery.isEmpty else { shownQuery = text; return }
             holdingSelection = true
@@ -98,7 +97,7 @@ struct NextSidebar: View, Equatable {
             }
         }
         .listStyle(.sidebar)
-        .background(SidebarSelectionStyle(selected: selected))
+        .background(SidebarSelectionStyle(selected: selected, identity: listIdentity, viewport: viewport))
         .searchable(text: $query, placement: .sidebar, prompt: "Filter goals")
         // The sidebar's own toolbar items, at the top right of the sidebar (#290): the remote
         // hosts' connection while Settings has any, then the grouping, which stays in place.
@@ -202,6 +201,7 @@ struct GoalSections: View {
     @AppStorage("nextShowClosedRuns") private var showClosedRuns = false
     @State private var closedLimit = 25
     let drag: GoalSidebarDrag
+    @State private var reviewDrag = ReviewDrag()
     @Environment(\.workspaceTheme) private var theme
 
     /// This Mac first, then the remote hosts in Settings order; `MergedSidebar.Node.host` indexes it.
@@ -404,8 +404,8 @@ struct GoalSections: View {
 
     /// Goals are reordered among the siblings they're shown with, by dragging their icon
     /// (#113), remote ones too: this Mac keeps the order (#278). A goal's reviews (#309) are rows
-    /// after it and its subgoals, always shown, with no caret of their own (#312); they don't drag,
-    /// and move with their goal. A drop on the row of a goal with reviews puts the dragged goal
+    /// after it and its subgoals, always shown, with no caret of their own (#312). They move
+    /// with their goal. A drop on the row of a goal with reviews puts the dragged goal
     /// before it, and one on its last review after it, so nothing lands between them.
     /// In a group (`group`, #373), a goal from elsewhere dropped on a top-level row joins it there.
     private func outline(_ nodes: [GoalNode], group: String? = nil, allowsUngroup: Bool = false) -> some View {
@@ -427,7 +427,22 @@ struct GoalSections: View {
     /// A review's row (#309), under its goal.
     private func reviewRow(_ node: GoalNode, _ review: SidebarReview, dropPeers: [String]?, group: String?, allowsUngroup: Bool) -> some View {
         let host = node.host, target = Destination.review(goal: node.id, guide: review.id)
+        let scope = ReviewDrag.Scope(host: host, goalID: node.id)
+        let goal = host.view.state.goals?.first { $0.id == node.id }
+        let canReorder = node.reviews.count > 1 && goal != nil && host.reviewReorderUnavailable == nil
         return SidebarReviewRow(review: review, selected: selected == target).equatable()
+            .overlay(alignment: .leading) {
+                if canReorder, let goal {
+                    ReviewDragHandle(drag: reviewDrag, source: .init(scope: scope, goal: goal, guideID: review.id, listedOnly: true),
+                               title: review.title, reportError: { model.ui.errorMessage = $0 }, onClick: { destination = target })
+                        .frame(width: NextGoalRow.iconWidth, height: 18)
+                }
+            }
+            .overlay {
+                if canReorder {
+                    ReviewDropRegion(drag: reviewDrag, scope: scope, guideID: review.id)
+                }
+            }
             .overlay {
                 if let dropPeers, let orderer = model as? Coordinator, node.goal.status != "done" {
                     GoalDropRegion(drag: drag, model: orderer, goalID: node.key, visibleIDs: dropPeers, only: .after, group: group, allowsUngroup: allowsUngroup).padding(.vertical, -3)
@@ -492,7 +507,7 @@ private struct GoalOutline<GoalRow: View, ReviewRow: View>: View {
     @ViewBuilder let goal: (GoalNode) -> GoalRow
     @ViewBuilder let review: (GoalNode, SidebarReview, Bool) -> ReviewRow
     var body: some View {
-        ForEach(items) { item in
+        ForEach(items, id: \.rowID) { item in
             switch item.kind {
             case .goal(let node):
                 if let children = item.children {
@@ -705,12 +720,21 @@ private extension View {
     }
 }
 
+private struct SidebarListIdentity: Hashable {
+    let grouping: String
+    let groupIDs: [String]
+    let membership: [String: String]
+}
+
 /// Turns off the list's own selection highlight, so the row backgrounds above draw
 /// the selection in the theme's color whether or not the sidebar has focus (#213).
 /// AppKit's unfocused highlight is a fixed grey, drawn over any row background.
 private struct SidebarSelectionStyle: NSViewRepresentable {
     /// Re-applies the style whenever the selection changes, in case the list resets it.
     let selected: Destination?
+    /// Re-applies the style when the list changes underneath the same selected goal.
+    let identity: SidebarListIdentity
+    let viewport: Viewport
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         DispatchQueue.main.async {
@@ -719,10 +743,36 @@ private struct SidebarSelectionStyle: NSViewRepresentable {
             while let current = ancestor {
                 if let outline = WorkspaceKeyboard.descendants(current).lazy.compactMap({ $0 as? NSOutlineView }).first {
                     if outline.selectionHighlightStyle != .none { outline.selectionHighlightStyle = .none }
+                    if let scroll = outline.enclosingScrollView { viewport.attach(to: scroll) }
                     return
                 }
                 ancestor = current.superview
             }
+        }
+    }
+
+    /// Capture the old outline's position before SwiftUI applies the new list identity.
+    @MainActor final class Viewport {
+        private weak var clip: NSClipView?
+        private var identity: SidebarListIdentity?
+        private var savedOrigin: NSPoint?
+        func preservingPosition(for identity: SidebarListIdentity) -> SidebarListIdentity {
+            guard self.identity != identity else { return identity }
+            savedOrigin = self.identity?.grouping == identity.grouping ? savedOrigin ?? clip?.bounds.origin : nil
+            self.identity = identity
+            return identity
+        }
+
+        func attach(to scroll: NSScrollView) {
+            let next = scroll.contentView
+            guard next !== clip else { return }
+            clip = next
+            if let savedOrigin {
+                let bounds = NSRect(origin: savedOrigin, size: next.bounds.size)
+                next.scroll(to: next.constrainBoundsRect(bounds).origin)
+                scroll.reflectScrolledClipView(next)
+            }
+            savedOrigin = nil
         }
     }
 }

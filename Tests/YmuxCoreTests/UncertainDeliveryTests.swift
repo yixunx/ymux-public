@@ -156,6 +156,8 @@ import XCTest
         try c.postGoalLedgerReply(f.goal, text: "Push it")
         await f.ticking("in its turn, acknowledged") { f.texts(f.lead).count == 1 && f.session(f.lead).activeTurn != nil && self.goal(f).reviewState == "none" && !c.inFlight.contains(f.lead) }
         f.crash(f.lead)
+        // The reply goes again as soon as it restarts: that turn ends at once, or it would look unsettled.
+        f.turnTime = 0
         c.watchdogTick(); f.launches = []
         XCTAssertEqual(goal(f).reviewState, "none", "nothing pending: it had the reply")
         minutes(3) { awake += 10; c.watchdogTick() }
@@ -163,7 +165,6 @@ import XCTest
         await f.until("its turn settled") { f.session(f.lead).activeTurn == nil && f.connected.contains(f.lead) }
         XCTAssertEqual(f.mostAtOnce, 1)
         // Whether it handled the reply is unknown: it goes again, saying so.
-        f.turnTime = 0
         await f.ticking("sent again") { f.texts(f.lead).count == 2 && f.session(f.lead).activeTurn == nil && self.goal(f).reviewState == "none" }
         XCTAssertTrue(f.texts(f.lead)[1].hasPrefix(Coordinator.resendNote), f.texts(f.lead)[1])
     }

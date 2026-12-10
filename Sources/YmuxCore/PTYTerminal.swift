@@ -27,11 +27,21 @@ public final class PTYProcess: @unchecked Sendable {
     private var exitStatus: UInt32??
     private var exitHandlers: [@Sendable (UInt32?) -> Void] = []
     private var closed = false
+    /// When the terminal's fd may be closed: only after its read source's cancellation has
+    /// finished (libdispatch's rule), and only once the process is done with it (#429).
+    private let primaryClosing = PrimaryClosing()
+    private final class PrimaryClosing: @unchecked Sendable { var cancelled = false, wanted = false }
     private var size: (columns: Int, rows: Int)
 
     /// Starts `plan` on a new terminal of the plan's size.
     public init(_ plan: LaunchPlan, tailLimit: Int = 64 * 1024, appearance: HostAPI.TerminalAppearance? = nil) throws {
+        // Close-on-exec from the start on Linux: a program another thread spawns in between
+        // would otherwise inherit it, and with it keep the terminal and its epoll entry alive (#429).
+        #if os(Linux)
+        let primary = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
+        #else
         let primary = posix_openpt(O_RDWR | O_NOCTTY)
+        #endif
         guard primary >= 0, grantpt(primary) == 0, unlockpt(primary) == 0, let name = Self.secondaryName(primary) else {
             if primary >= 0 { close(primary) }
             throw YmuxError.message("Can't open a terminal: \(String(cString: strerror(errno)))")
@@ -54,6 +64,14 @@ public final class PTYProcess: @unchecked Sendable {
         _ = fcntl(primary, F_SETFL, fcntl(primary, F_GETFL) | O_NONBLOCK)
         let source = DispatchSource.makeReadSource(fileDescriptor: primary, queue: queue)
         source.setEventHandler { [weak self] in self?.drain() }
+        // The source is cancelled at the end of the output (drain) or by finish, whichever comes
+        // first; the fd is closed once both have happened. Closing it while libdispatch still
+        // has it registered breaks its epoll bookkeeping: a later event for it can reach freed memory.
+        let closing = primaryClosing
+        source.setCancelHandler {
+            closing.cancelled = true
+            if closing.wanted { close(primary) }
+        }
         self.source = source
         source.resume()
         // waitpid blocks, so it gets a thread of its own.
@@ -142,8 +160,9 @@ public final class PTYProcess: @unchecked Sendable {
     private func finish() {
         guard !closed else { return }
         closed = true
-        source?.cancel(); source = nil
-        close(primary)
+        primaryClosing.wanted = true
+        if let source { source.cancel(); self.source = nil }
+        else if primaryClosing.cancelled { close(primary) }
         viewers = [:]
     }
 

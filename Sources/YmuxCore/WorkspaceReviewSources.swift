@@ -55,7 +55,7 @@ extension Coordinator: WorkspaceReviewSources {
                 return source
             }.value
         }, partial: { await partial($0) })
-        reviewSources.store(source, ticket: ticket)
+        if reviewGuide(guide.id) != nil { reviewSources.store(source, ticket: ticket) }
         return source
     }
     public func cachedReviewSource(_ guide: ReviewGuide, version: Int?) -> ReviewSource? {

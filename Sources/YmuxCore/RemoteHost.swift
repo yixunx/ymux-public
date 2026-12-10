@@ -299,6 +299,7 @@ public struct RemoteLink: Sendable {
                     if settings.workspaceTheme.terminal == baseSettings().workspaceTheme.terminal { break }
                 }
                 setLink(.connected)
+                syncReviewPresence()
                 syncModelSettings(baseSettings().modelsForRemoteHost(config.id))
                 await withCheckedContinuation { continuation in
                     if case .connected = link { disconnected = continuation } else { continuation.resume() }
@@ -398,8 +399,14 @@ public struct RemoteLink: Sendable {
     private func apply(_ next: WorkspaceView, _ state: HostClient.State) {
         let previousSeen = seenEntries
         let previousPi = piModelCatalog
+        let previousView = view
         changes.send()
         view = next
+        let removedReviews = removeDeletedReviews(previous: previousView)
+        if !removedReviews.isEmpty {
+            HostReviewMapping.GuideCache.shared.remove(guideIDs: removedReviews)
+            for (_, listener) in clientListeners { listener(.reviewsDeleted(removedReviews)) }
+        }
         lastSnapshot = state.snapshot
         updatedAt = state.snapshot.updatedAt; queue = state.snapshot.queue; inFlight = state.inFlight
         if let hello = state.snapshot.hello { self.hello = hello }

@@ -10,7 +10,7 @@ import Musl
 /// Login-shell exports are held only in memory, never written to diagnostics or settings.
 enum ShellEnvironment {
     static var shell: String {
-        let candidate = ProcessInfo.processInfo.environment["SHELL"] ?? getpwuid(getuid()).flatMap { $0.pointee.pw_shell }.map { String(cString: $0) } ?? "/bin/zsh"
+        let candidate = ProcessInfo.processInfo.environment["SHELL"] ?? UserAccount.current()?.shell ?? "/bin/zsh"
         return candidate.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: candidate) ? candidate : "/bin/zsh"
     }
     /// Runs the login shell once and returns its environment. The shell runs in

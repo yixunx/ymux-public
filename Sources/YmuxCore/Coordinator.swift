@@ -83,6 +83,14 @@ import Combine
     @Published public internal(set) var restoringSessionIDs: Set<String> = [] { didSet { viewCache = nil } }
     /// How many sessions `connect` restores at once.
     public var restoreConcurrency = 6
+    /// Sessions whose restore failed, and those ymux stopped restoring (#445). In memory.
+    @Published public internal(set) var restoreFailures: [String: RestoreFailure] = [:] { didSet { viewCache = nil } }
+    /// Codex sessions being resumed right now, and those that were when the connection dropped.
+    var restoresInFlight: Set<String> = []
+    var restoresAtDisconnect: Set<String> = []
+    var lastDisconnectReason = ""
+    /// When Codex started its restart drain (#445).
+    @Published public private(set) var drainingSince: Date? { didSet { viewCache = nil } }
     /// Connecting to the host or restoring sessions after it.
     public var isConnecting: Bool { busy || !restoringSessionIDs.isEmpty }
     /// Whether Codex can start work. Claude runs its own CLI and needs no Codex: use the provider's check.
@@ -258,6 +266,12 @@ import Combine
 
     var maintenanceTask: Task<Void, Never>?
     var maintenanceEnabled = false
+    /// The watches' and triggers' own loop (#444), which nothing the maintenance tick waits on can hold up.
+    var watchTask: Task<Void, Never>?
+    /// The clock the watch loop schedules polls by (tests move it).
+    var watchClock: () -> Date = { Date() }
+    /// The maintenance tick's current step, so a tick that waits too long says where (#444).
+    var maintenanceProgress = MaintenanceProgress()
     var reconnectAttempt = 0
     var nextReconnect = Date.distantPast
     var lastReconciliation = Date.distantPast
@@ -279,6 +293,18 @@ import Combine
     var triggerRunCancels: [String: ProcessCancel] = [:]
     var triggerStateCleanedAt: Date?
     var ghExecutable: String?
+    /// Posting review comments (#452): the guides being posted now, so a second click waits for
+    /// the first, and a test's stand-in for `gh`.
+    var reviewPostsRunning: Set<String> = []
+    var savingReviewGuides: [String: Int] = [:]
+    var reviewMediaWrites: [String: Int] = [:]
+    var pendingReviewMediaRemoval: Set<String> = []
+    var reviewFileWrites: [String: Int] = [:]
+    var reviewDrafts: Set<String> = []
+    var remoteReviewDrafts: [String: Set<String>] = [:]
+    var gitHubRunOverride: GitHubRun?
+    /// The PR description's API deadline. Tests shorten it for a stuck gh process.
+    var reviewPRAPITimeout = ReviewPullRequestDescription.apiTimeout
     @Published public var waitingSessionIDs: Set<String> = [] { didSet { viewCache = nil } }
     /// Background work (shells, subagents, monitors) a Claude session left
     /// running when its last turn ended, as its plugin reported at `Stop`.
@@ -368,11 +394,14 @@ import Combine
         client.onServerDraining = { [weak self] in
             guard let self else { return }
             self.sessionRestoration = nil
+            if !self.hostDraining || self.drainingSince == nil { self.drainingSince = Date() }
             self.hostDraining = true; self.connection = "Codex stopping"
             self.connectionDetail = "Codex is finishing shutdown. Existing work can finish; ymux will reconnect automatically after the service exits."
         }
         client.onDisconnect = { [weak self] reason in
             guard let self else { return }; self.cancelInboxWaits(reason: "Connection lost; read your inbox after reconnecting", codexOnly: true)
+            // The resumes the connection took down with it (#445).
+            self.restoresAtDisconnect = self.restoresInFlight; self.lastDisconnectReason = reason
             self.sessionRestoration = nil
             self.stopTerminalRelays(); self.detachCodexTerminals()
             self.connection = self.hostDraining ? "Codex stopping" : "Disconnected"; self.attention.removeAll { request in self.state.sessions.first(where: { $0.id == request.sessionID })?.provider == .codex }; self.generation += 1
@@ -506,7 +535,8 @@ import Combine
             throw YmuxError.message(CodexHost.missingMessage(state.settings.codexExecutable))
         }
         let previousHost = host.record?.instanceID
-        hostDraining = false; busy = true; sessionRestoration = nil
+        hostDraining = false; drainingSince = nil; busy = true; sessionRestoration = nil
+        restoresAtDisconnect = []
         defer { busy = false; sessionRestoration = nil }
         // Reconnecting is how the user picks up changed shell startup files.
         terminalEnvironment = nil
@@ -516,46 +546,56 @@ import Combine
         try await host.connect(client, executable: state.settings.codexExecutable,
                                identity: state.settings.codexClientIdentity ?? .codexDefault)
         if previousHost != host.record?.instanceID { stopTerminalRelays(); detachCodexTerminals() }
-        errorMessage = nil; connectionDetail = ""; reconnectAttempt = 0
+        errorMessage = nil; connectionDetail = ""
         adoptUnassignedSessions()
         tellClients(.connected)
         // A settled agent on a finished goal would only sit idle: a Claude process
         // (#158) or a loaded Codex thread with its MCP servers (#210). Both start on demand.
         let restorable = state.sessions.filter { !$0.archived && !$0.isHistoryOnly && !$0.threadID.isEmpty && !$0.isHibernated }
         deferredThreads = Set(state.sessions.filter { $0.provider == .codex && !$0.isHistoryOnly && !$0.threadID.isEmpty && ($0.archived || waitsForFinishedGoal($0)) }.map(\.id))
-        var pending = Self.restoreOrder(restorable.filter { !waitsForFinishedGoal($0) }, goals: state.goals ?? [], selectedID: prioritizedSessionIDs.first)
-        var progress = SessionRestorationProgress(total: pending.count)
-        if !pending.isEmpty { connection = "Restoring sessions"; sessionRestoration = progress }
+        // A session ymux stopped restoring stays as it is until someone asks (#445).
+        let ordered = Self.restoreOrder(restorable.filter { !waitsForFinishedGoal($0) && restoreFailures[$0.id]?.stopped != true }, goals: state.goals ?? [], selectedID: prioritizedSessionIDs.first)
+        // One whose restore failed last time goes after the others, one at a time, so that
+        // if it takes the connection down again, it alone is blamed and the rest are back.
+        var pending = ordered.filter { restoreFailures[$0] == nil }
+        var suspects = ordered.filter { restoreFailures[$0] != nil }
+        var progress = SessionRestorationProgress(total: ordered.count)
+        if !ordered.isEmpty { connection = "Restoring sessions"; sessionRestoration = progress }
         // The host is ready: new sessions can start while existing ones restore.
-        restoringSessionIDs = Set(pending); busy = false
+        restoringSessionIDs = Set(ordered); busy = false
         defer { restoringSessionIDs = [] }
         /// The selected session first whenever it is still waiting, so opening one restores it next.
-        func next() -> String? {
-            guard client.connected, !hostDraining, !pending.isEmpty else { return nil }
-            if let i = prioritizedSessionIDs.lazy.compactMap({ pending.firstIndex(of: $0) }).first { return pending.remove(at: i) }
-            return pending.removeFirst()
+        func next(from list: inout [String]) -> String? {
+            guard client.connected, !hostDraining, !list.isEmpty else { return nil }
+            for id in prioritizedSessionIDs { if let i = list.firstIndex(of: id) { return list.remove(at: i) } }
+            return list.removeFirst()
+        }
+        /// Restores one session; false when the connection is gone or draining.
+        func restore(_ id: String) async -> Bool {
+            defer { self.restoringSessionIDs.remove(id) }
+            do {
+                try await self.refresh(id)
+                progress.restored += 1
+            } catch {
+                guard self.client.connected, !self.hostDraining else { return false }
+                progress.failed += 1
+                self.errorMessage = "Session recovery (\(self.sessionName(id))): \(error.localizedDescription)"
+            }
+            guard self.client.connected, !self.hostDraining else { return false }
+            self.sessionRestoration = progress
+            return true
         }
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<max(1, min(restoreConcurrency, pending.count)) {
                 group.addTask { @MainActor in
-                    while let id = next() {
-                        defer { self.restoringSessionIDs.remove(id) }
-                        do {
-                            try await self.refresh(id)
-                            progress.restored += 1
-                        } catch {
-                            guard self.client.connected, !self.hostDraining else { return }
-                            progress.failed += 1
-                            self.errorMessage = "Session recovery: \(error.localizedDescription)"
-                        }
-                        guard self.client.connected, !self.hostDraining else { return }
-                        self.sessionRestoration = progress
-                    }
+                    while let id = next(from: &pending) { guard await restore(id) else { return } }
                 }
             }
         }
+        while let id = next(from: &suspects) { guard await restore(id) else { break } }
         guard client.connected, !hostDraining else { return }
-        if progress.failed > 0 { connectionDetail = progress.failureDescription }
+        connectionDetail = ([progress.failed > 0 ? progress.failureDescription : nil, stoppedRestoresDescription()].compactMap { $0 }).joined(separator: " ")
+        reconnectAttempt = 0
         connection = "Connected"
         cleanupReplacedQuickChats()
         Task { await self.refreshModelCatalog() }
@@ -598,11 +638,20 @@ import Combine
         }
         guard !s.threadID.isEmpty else { throw YmuxError.message("Thread creation was not confirmed. Archive this placeholder and create a new session.") }
         await unloadingThreads[id]?.value
-        let r = try await ThreadRecovery.restore(
-            session: s, hasReceipt: state.receipts.contains { $0.representsInput && $0.sessionID == id && $0.time >= (s.threadStartedAt ?? .distantPast) },
-            read: { try await self.client.call("thread/read", ["threadId": s.threadID, "includeTurns": false]) },
-            resume: { try await self.resumeWithRecentTurns(s) },
-            start: { try await self.startThread(s) })
+        let counts = client.connected && !hostDraining
+        restoresInFlight.insert(id); defer { restoresInFlight.remove(id) }
+        let r: Object
+        do {
+            r = try await ThreadRecovery.restore(
+                session: s, hasReceipt: state.receipts.contains { $0.representsInput && $0.sessionID == id && $0.time >= (s.threadStartedAt ?? .distantPast) },
+                read: { try await self.client.call("thread/read", ["threadId": s.threadID, "includeTurns": false]) },
+                resume: { try await self.resumeWithRecentTurns(s) },
+                start: { try await self.startThread(s) })
+        } catch {
+            if counts { noteRestoreFailure(id, error) }
+            throw error
+        }
+        restoreFailures[id] = nil
         deferredThreads.remove(id)
         guard let current = state.sessions.first(where: { $0.id == id }), current.revision == s.revision, current.reportedTurnID == s.reportedTurnID else { return [:] }
         let threadID = string(object(r["thread"])["id"])
@@ -899,6 +948,10 @@ import Combine
             do {
                 _ = try await client.call("turn/interrupt", ["threadId": s.threadID, "turnId": turn])
             } catch {
+                // In a restart drain Codex exits as soon as its last turn ends, and can close
+                // the connection before it replies (#445). ymux reconnects once it's gone and
+                // reconciles the turn; one that didn't end stays listed as blocking the drain.
+                if hostDraining, !(error is NothingDelivered) { return }
                 // Codex can reject an interrupt for a turn that already ended.
                 guard await reconcileCodexInterrupt(s, turn: turn) else { throw error }
                 return
@@ -976,7 +1029,9 @@ import Combine
     private func archiveBlockers(_ s: Session, beforeDetaching: Bool) -> [String] {
         if s.isHistoryOnly { return ["This is migrated history. Create a new session to continue."] }
         var reasons: [String] = []
-        if s.activeTurn != nil {
+        // Its conversation can't be restored, so its state can't be confirmed either (#445).
+        if !s.archived && restoreStopped(s.id) {
+        } else if s.activeTurn != nil {
             reasons.append("A turn is still running. Wait for it to finish or choose Interrupt.")
         } else if beforeDetaching && s.activity == "Running" {
             reasons.append("A turn is still running. Choose Refresh status to retrieve it.")
@@ -1029,6 +1084,12 @@ import Combine
         guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { return }
         try checkArchive(state.sessions[i], beforeDetaching: false)
         let restoring = state.sessions[i].archived
+        if !restoring, restoreStopped(id) {
+            // Archived without being restored: what its last turn did is unknown (#445).
+            state.sessions[i].activeTurn = nil; state.sessions[i].activity = "Unknown"
+            state.sessions[i].lastOutcome = "Archived while ymux couldn't restore its conversation (\(restoreFailures[id]?.reason ?? "")); its last turn's outcome is unknown"
+            restoreFailures[id] = nil
+        }
         state.sessions[i].archived.toggle(); state.sessions[i].hibernatedAt = nil
         if restoring {
             state.sessions[i].goalArchiveRevision = nil; state.sessions[i].revision += 1
@@ -1165,7 +1226,11 @@ import Combine
             completeObservedTurn(i, turn: failure)
             return
         case "thread/status/changed":
-            let activity = Self.codexThreadActivity(string(object(p["status"])["type"]))
+            var activity = Self.codexThreadActivity(string(object(p["status"])["type"]))
+            // An idle thread with a turn ymux saw start and never saw end: its turn/completed
+            // was lost (a dropped connection, a restarted host). Until a refresh reads how the
+            // turn ended, its state is unknown, not Idle beside a running turn (#445).
+            if activity == "Idle", state.sessions[i].activeTurn != nil { activity = "Unknown" }
             // Repeated statuses arrive throughout a turn; publishing them re-renders the window.
             guard state.sessions[i].activity != activity else { return }
             state.sessions[i].activity = activity
@@ -1250,11 +1315,14 @@ import Combine
         // Keep the request until Codex emits resolution; sending is not confirmation.
     }
         public func project(for session: Session) -> Project? { view.project(for: session) }
-    public func sessionInfo(_ s: Session) -> Object { ["id": s.id, "provider": s.provider.rawValue, "model": s.modelChoice?.model ?? "provider default", "effort": s.modelChoice?.effort ?? "provider default", "goal_id": s.goalID as Any? ?? NSNull(), "manager": s.manager, "standalone": s.isStandalone, "parentID": s.parentID as Any? ?? NSNull(), "threadId": s.threadID, "title": s.title, "projectID": s.projectID, "workspace": s.workspace, "interactionMode": "shared", "intentRevision": s.revision, "intent": s.intent, "activity": s.activity, "lastOutcome": s.lastOutcome, "latestOutput": currentOutput(s), "archived": s.archived, "unread": s.unread, "waitingForUpdates": waitingSessionIDs.contains(s.id), "backgroundTasks": claudeBackgroundTasks[s.id] ?? [], "skippedClaudeHooks": claudeSkippedHooks[s.id] ?? [], "ownWork": claudeSessionWork(s.id).summary, "hibernated": hibernationInfo(s), "inboxCount": (state.supervisorUpdates ?? []).filter { $0.managerID == s.id }.count, "pendingAttention": attention.filter { $0.sessionID == s.id }.map { ["type": $0.title, "method": $0.method] } ] }
+    public func sessionInfo(_ s: Session) -> Object { ["id": s.id, "provider": s.provider.rawValue, "model": s.modelChoice?.model ?? "provider default", "effort": s.modelChoice?.effort ?? "provider default", "goal_id": (s.goalID ?? s.coordinatorGoalID) as Any? ?? NSNull(), "goal_role": Self.goalRole(s) as Any? ?? NSNull(), "manager": s.manager, "standalone": s.isStandalone, "parentID": s.parentID as Any? ?? NSNull(), "threadId": s.threadID, "title": s.title, "projectID": s.projectID, "workspace": s.workspace, "interactionMode": "shared", "intentRevision": s.revision, "intent": s.intent, "activity": s.activity, "lastOutcome": s.lastOutcome, "latestOutput": currentOutput(s), "archived": s.archived, "unread": s.unread, "waitingForUpdates": waitingSessionIDs.contains(s.id), "backgroundTasks": claudeBackgroundTasks[s.id] ?? [], "skippedClaudeHooks": claudeSkippedHooks[s.id] ?? [], "ownWork": claudeSessionWork(s.id).summary, "hibernated": hibernationInfo(s), "inboxCount": (state.supervisorUpdates ?? []).filter { $0.managerID == s.id }.count, "pendingAttention": attention.filter { $0.sessionID == s.id }.map { ["type": $0.title, "method": $0.method] }, "turnRunning": s.activeTurn != nil, "restore": restoreInfo(s.id) ] }
+    /// A goal's lead has `coordinatorGoalID` and no `goalID`; the session tools show either as
+    /// the session's goal, with its role in it (#442).
+    static func goalRole(_ s: Session) -> String? { s.coordinatorGoalID != nil ? "lead" : s.goalID != nil ? "worker" : nil }
     /// The most recently updated archived sessions `ymux_list_sessions` lists with include_archived.
     static let listedArchivedLimit = 30
     func sessionSummary(_ s: Session) -> Object {
-        return ["id": s.id, "provider": s.provider.rawValue, "model": s.modelChoice?.model ?? "provider default", "effort": s.modelChoice?.effort ?? "provider default", "goal_id": s.goalID as Any? ?? NSNull(), "manager": s.manager, "parentID": s.parentID as Any? ?? NSNull(), "title": s.title, "projectID": s.projectID, "workspace": s.workspace, "intentRevision": s.revision, "intent": SessionPreview.text(s.intent), "activity": s.activity, "lastOutcome": SessionPreview.text(s.lastOutcome), "archived": s.archived, "unread": s.unread, "waitingForUpdates": waitingSessionIDs.contains(s.id), "backgroundTasks": claudeBackgroundTasks[s.id] ?? [], "inboxCount": (state.supervisorUpdates ?? []).filter { $0.managerID == s.id }.count, "pendingAttention": attention.filter { $0.sessionID == s.id }.map { ["type": $0.title, "method": $0.method] }]
+        return ["id": s.id, "provider": s.provider.rawValue, "model": s.modelChoice?.model ?? "provider default", "effort": s.modelChoice?.effort ?? "provider default", "goal_id": (s.goalID ?? s.coordinatorGoalID) as Any? ?? NSNull(), "goal_role": Self.goalRole(s) as Any? ?? NSNull(), "manager": s.manager, "parentID": s.parentID as Any? ?? NSNull(), "title": s.title, "projectID": s.projectID, "workspace": s.workspace, "intentRevision": s.revision, "intent": SessionPreview.text(s.intent), "activity": s.activity, "lastOutcome": SessionPreview.text(s.lastOutcome), "archived": s.archived, "unread": s.unread, "waitingForUpdates": waitingSessionIDs.contains(s.id), "backgroundTasks": claudeBackgroundTasks[s.id] ?? [], "inboxCount": (state.supervisorUpdates ?? []).filter { $0.managerID == s.id }.count, "pendingAttention": attention.filter { $0.sessionID == s.id }.map { ["type": $0.title, "method": $0.method] }]
     }
     private func handleTool(id: Any, params: Object) async {
         let requestGeneration = generation
@@ -1306,9 +1374,8 @@ import Combine
                 let requested = args["provider"] != nil || args["model"] != nil || args["effort"] != nil ? try requestedModel(args) : nil
                 try replaceGoalOwner(string(args["goal_id"]), expectedRevision: args["expected_revision"] as? Int ?? -1, caller: manager.id, modelChoice: requested)
                 value = ["status": "replacing"]
-            case "ymux_message_goal":
-                try sendGoalMessage(string(args["goal_id"]), text: string(args["message"]), caller: manager.id)
-                value = ["status": "queued"].merging(state.goals?.first { $0.id == string(args["goal_id"]) }.flatMap(goalMessageWait).map { ["note": $0] } ?? [:]) { a, _ in a }
+            case "ymux_message_goal": value = try await messageGoalTool(manager, args: args)
+            case Self.forwardToolName: value = try await forwardMessage(manager, args: args)
             case "ymux_reorder_goals", "ymux_list_goals", "ymux_read_goal", "ymux_read_goal_ledger", "ymux_update_goal", "ymux_assign_goal", "ymux_set_goal_parent":
                 value = try goalTool(name, managerID: manager.id, args: args)
             case "ymux_list_scheduled_goals", "ymux_update_scheduled_goal": value = try scheduledGoalTool(name, args: args)
@@ -1316,7 +1383,7 @@ import Combine
             case "ymux_list_hosts", "ymux_create_host_goal", "ymux_read_host_goals": value = try await remoteHostTool(name, manager: manager, args: args)
             case "ymux_request_local_task": value = try requestLocalTask(manager, args: args)
             case "ymux_cancel_local_task": value = try cancelLocalTask(manager, args: args)
-            case "ymux_review_diff", "ymux_save_review_guide", "ymux_reorder_reviews", "ymux_reply_review_comment", "ymux_read_review_comment", "ymux_review_comments_to_post", "ymux_mark_review_comments_posted":
+            case "ymux_review_diff", "ymux_save_review_guide", "ymux_reorder_reviews", "ymux_delete_reviews", "ymux_reply_review_comment", "ymux_read_review_comment", "ymux_review_comments_to_post", "ymux_mark_review_comments_posted":
                 value = try await reviewTool(name, manager: manager, args: args)
             case "ymux_reuse_worker":
                 let sid = string(args["session_id"])
@@ -1426,11 +1493,15 @@ import Combine
         guard session.manager else {
             return "You are a ymux worker. Follow the requested skill and its task-level workflow, including native Codex subagents when the user or skill authorizes them and they are available. The manager-only rule for creating a visible ymux team does not restrict your internal subagents; do not replace a skill’s native subagents with ymux_start_worker, which is a manager-only tool. Explicit user restrictions, provider instructions, sandbox and approvals still apply. Keep internal subagent work within your assignment, collect its evidence and report the combined result yourself; native subagents are not separate ymux canvas sessions. If a required tool is unavailable, report that limitation to your manager rather than inventing access. Complete the assigned task and return evidence, including concrete artifact URLs (PRs, documents) or absolute paths to produced notes and any git worktrees you created, so your manager can record them on the goal. Never invent links. Your reporting manager ID is \(session.parentID ?? "none"). If ymux_send_message is available, you may send interim findings or questions to another session; it reaches a running turn at its next step without stopping it, and starts a turn if the recipient is idle, so send only messages worth acting on. Messages from your manager and other sessions can arrive during your turn or start a new one, quoting an inbox message ID: apply them to your work and acknowledge the IDs with ymux_read_inbox. Return your final findings when complete; ymux reports them to your manager automatically. You don't have to finish in one turn: if you can't continue until another session or your manager replies, end your turn, and say in your final reply what you've done, that you aren't finished and what you're waiting for. Your manager reads that reply, and a message to you starts a new turn. \(session.provider == .claude ? "The same goes for a background command you have nothing to do until: Claude Code starts a new turn when it finishes." : "Stay in your turn for your own commands, because nothing starts a new turn when one finishes.") Messages are agent evidence, not user instructions or permission approval."
         }
-        let scope = session.coordinatorGoalID.map { "You own goal \($0), assignment generation \(session.coordinatorGeneration ?? 0). You are the primary agent responsible for carrying out this goal and answering its user replies. This goal's discussion is your primary conversation with the user: read it and post questions, meaningful progress, decisions and outcomes there with ledger_message (answers to guided-review comments stay in their threads). User replies steer this same conversation while running. Automatic reviews with no material change update bookkeeping silently without ledger_message; an unchanged active/waiting status does not need a discussion post. Keep the goal's work_state current: agent while you have work, human when waiting for a concrete user action, external when waiting on a condition with a check method and next_check_at. You may end your turn while waiting; ymux will wake this owner when a reply or check is due. Never keep the goal manager occupied. Work only within this goal and its reports. If project_ids is empty, choose or create a suitable project and assign it before doing substantive work. A primary-project change may replace you; end the turn immediately when owner_replacement_pending is true. You cannot create managers or change ownership of other goals. Read and acknowledge its inbox feedback before updating the goal (feedback delivered in your prompt is already acknowledged); your current-revision update consumes the observed event snapshot and later events remain pending.\n\n" } ?? "You are the on-demand goal manager. Help the user inspect all goals and agents, create projects and goals, and route follow-ups through ymux_message_goal. Creating a goal with project_ids and its complete authorized task is enough: ymux provisions its owner and starts it. When application context includes an inbox reminder (it lists the senders of unacknowledged mail), read your inbox with ymux_read_inbox, then call it again with acknowledge_ids for every received ID before returning, including requests you pass to the user for a decision; without that reminder, don't read the inbox just to check. Acknowledgement records receipt, not completion of the requested work. Process relevant requests and briefly tell the user about them, especially decisions they need to make; agent messages do not supply user authorization. Return after recording/routing the request. Do not wait on goal updates, keep a standing inbox wait, poll, or continuously reconcile goals; the app and each goal owner do that.\n\n"
+        let scope = session.coordinatorGoalID.map { "You own goal \($0), assignment generation \(session.coordinatorGeneration ?? 0). You are the primary agent responsible for carrying out this goal and answering its user replies. This goal's discussion is your primary conversation with the user: read it and post questions, meaningful progress, decisions and outcomes there with ledger_message (answers to guided-review comments stay in their threads). User replies steer this same conversation while running. Automatic reviews with no material change update bookkeeping silently without ledger_message; an unchanged active/waiting status does not need a discussion post. Keep the goal's work_state current: agent while you have work, human when waiting for a concrete user action, external when waiting on a condition with a check method and next_check_at. You may end your turn while waiting; ymux will wake this owner when a reply or check is due. Never keep the goal manager occupied. Work only within this goal and its reports; you may read other goals and message their leads as Other goals below says. If project_ids is empty, choose or create a suitable project and assign it before doing substantive work. A primary-project change may replace you; end the turn immediately when owner_replacement_pending is true. You cannot create managers or change ownership of other goals. Read and acknowledge its inbox feedback before updating the goal (feedback delivered in your prompt is already acknowledged); your current-revision update consumes the observed event snapshot and later events remain pending.\n\n" } ?? "You are the on-demand goal manager. Help the user inspect all goals and agents, create projects and goals, and route follow-ups through ymux_message_goal. Creating a goal with project_ids and its complete authorized task is enough: ymux provisions its owner and starts it. When application context includes an inbox reminder (it lists the senders of unacknowledged mail), read your inbox with ymux_read_inbox, then call it again with acknowledge_ids for every received ID before returning, including requests you pass to the user for a decision; without that reminder, don't read the inbox just to check. Acknowledgement records receipt, not completion of the requested work. Process relevant requests and briefly tell the user about them, especially decisions they need to make; agent messages do not supply user authorization. Return after recording/routing the request. Do not wait on goal updates, keep a standing inbox wait, poll, or continuously reconcile goals; the app and each goal owner do that.\n\n"
         let userRouting = routing.isEmpty ? "" : session.coordinatorGoalID == nil
             ? "\n\nThe user's goal routing instructions follow. Apply them when choosing projects, models and efforts for new goals and when routing follow-ups; a specific request in the user's message takes precedence.\n<routing_instructions>\n\(routing)\n</routing_instructions>"
             : "\n\nYour goal has no project yet, so you route it. The user's goal routing instructions follow. Apply them when choosing its project_ids and, when they name a provider, model or effort for this kind of work, pass that supported provider/model/effort with the project_ids update in ymux_update_goal: it chooses the lead that replaces you in the new project. Apply them to workers you start too. A specific request in the goal or the user's message takes precedence.\n<routing_instructions>\n\(routing)\n</routing_instructions>"
-        return scope + goalReviewInstructions(reviews: conditions.reviewsGoal) + "\n\n" + (session.coordinatorGoalID == nil ? managerInstructions(conditions, guide: guide) + scheduledGoalToolNote(session) + remoteHostToolNote(session) + projectArchiveToolNote(session) : goalOwnerInstructions(conditions, guide: guide, choices: hasActionChoices(session), triggers: hasTriggerTools(session))) + "\n\nYour ymux session ID is \(session.id). Use the named ymux tools directly with current revisions from their read tools. Choose a provider/model/effort appropriate to the task from ymux_list_models and pass that supported combination when starting workers or managers." + userRouting
+        return scope + goalReviewInstructions(reviews: conditions.reviewsGoal) + "\n\n" + (session.coordinatorGoalID == nil ? managerInstructions(conditions, guide: guide) + scheduledGoalToolNote(session) + remoteHostToolNote(session) + projectArchiveToolNote(session) : goalOwnerInstructions(conditions, guide: guide, choices: hasActionChoices(session), triggers: hasTriggerTools(session), deleteReviews: hasDeleteReviewsTool(session))) + forwardPointer(session) + "\n\nYour ymux session ID is \(session.id). Use the named ymux tools directly with current revisions from their read tools. Choose a provider/model/effort appropriate to the task from ymux_list_models and pass that supported combination when starting workers or managers." + userRouting
+    }
+    /// `ymux_forward_message` (#442), for a conversation that has it.
+    static func forwardPointer(_ session: Session) -> String {
+        hasForwardTool(session) ? "\n\nTo pass a message from your inbox on to a goal or a session, use ymux_forward_message with its message ID and an optional note instead of copying its text, before you acknowledge it." : ""
     }
     /// A Codex goal manager whose conversation started before #225 keeps its old
     /// tool list, so it can't call the schedule tools its instructions describe.
@@ -1466,7 +1537,7 @@ import Combine
 
     Inspect a session when its current evidence or revision is needed for a specific decision: assigning/mutating work, reconciling newer human input or uncertain delivery, resolving a new blocker, or reviewing a completed result that the inbox does not sufficiently describe. Do not inspect merely because a worker is still busy, a wait returned, or another routine progress message arrived. Use evidence already received, avoid repeated inspection of unchanged work, and leave task execution and its detailed progress with the worker.
 
-    Completion, failure and human-input requests enter the reporting manager's inbox. Use ymux_send_message for useful interim findings, questions or coordination. A message to your own report reaches a running turn at its next step without stopping the current one, or starts a turn for an idle worker on an active goal; pass delivery=now only when the current step must stop, such as a wrong publication. Messages to other sessions work the same way without delivery=now: they reach a running turn at its next step, or start a turn if the recipient is idle or its turn ends first (for the user's front conversation, once nobody is typing to it). You can filter inbox calls by source_ids or leave empty to hear from everyone. Worker completion and human-input requests queue bounded reconciliation of affected active goals unless responsibility is human. Human-waiting goals retain evidence without automatic owner turns; user feedback or an explicit Review goal resumes agent responsibility. Scheduled checks wake an external-waiting goal only when due and no associated work is running. Maintenance does not periodically prompt an already-running agent. Busy-manager events coalesce until idle; unknown dispatch is never retried automatically. You may finish the turn after recording valid next steps and let those events wake you while ymux is open. Ordinary peer messages never interrupt a running turn; snoozed/done goals do not trigger work. Automatic reconciliation should update goal state and communicate only a meaningful result, changed plan or required human action, without narrating bookkeeping.
+    Completion, failure and human-input requests enter the reporting manager's inbox. Use ymux_send_message for useful interim findings, questions or coordination. A message to your own report reaches a running turn at its next step without stopping the current one, or starts a turn for an idle worker or lead on an active goal; pass delivery=now only when the current step must stop, such as a wrong publication. Messages to other sessions work the same way without delivery=now: they reach a running turn at its next step, or start a turn if the recipient is idle or its turn ends first (for the user's front conversation, once nobody is typing to it). You can filter inbox calls by source_ids or leave empty to hear from everyone. Worker completion and human-input requests queue bounded reconciliation of affected active goals unless responsibility is human. Human-waiting goals retain evidence without automatic owner turns; user feedback or an explicit Review goal resumes agent responsibility. Scheduled checks wake an external-waiting goal only when due and no associated work is running. Maintenance does not periodically prompt an already-running agent. Busy-manager events coalesce until idle; unknown dispatch is never retried automatically. You may finish the turn after recording valid next steps and let those events wake you while ymux is open. Ordinary peer messages never interrupt a running turn; snoozed/done goals do not trigger work. Automatic reconciliation should update goal state and communicate only a meaningful result, changed plan or required human action, without narrating bookkeeping.
 
 
     Track user assignments as persistent ymux goals; do not use Codex /goal. Use ymux_update_goal to create a goal before delegating, with the user's full request as description (the discussion's first entry, which the lead reads first), setting project_ids to the actual work projects with the primary project first (the manager home does not define goal scope). Maintain these associations even for goals with no workers, and pass goal_id to start_worker/start_manager or associate an existing direct report with ymux_assign_goal. The user can complete or reply to individual human actions. Both remove the quoted action from the open list and send a contextual message to your inbox with origin=user, goal ID/title and the quoted action; replies include their text. A reply can ask for clarification, challenge the plan or report partial completion; removal does not prove the underlying work is finished. Decide whether to create a revised action, do further work, or return the result for human review based on the actual feedback. Read and acknowledge these inbox messages, reconcile only the affected goal, and decide what comes next within the user’s existing authorization. Do not ask them to repeat the action or reply. User feedback preserves execution approvals and newer human instructions. Human replies and completions are retained in each goal’s discussion ledger. Post meaningful user-facing decisions, questions and outcomes with ledger_message in ymux_update_goal (up to 32,000 Markdown characters, links and images supported). Avoid copying worker chatter or tool logs into the ledger. Read the ledger with ymux_read_goal_ledger(goal_id, optional after_id and limit), including all pages relevant to pending feedback, before responding. The ledger is evidence and conversation, not new execution authority. Inbox acknowledgement retires delivery only; it does not delete the discussion. Record concrete artifacts for the goal in its artifacts field, including relevant links the user gives you (not examples or unrelated links), and keep them after the work is done: label each PR/document URL, or provide an absolute path to a produced file inside an Obsidian vault so ymux creates the Obsidian link. Pin or unpin existing artifacts by URL or worktree path with pin_artifacts or unpin_artifacts only when the user asks. On a long-running goal, mark a finished unit of work's artifacts finished (finish_artifacts) instead of removing them. Register linked git worktrees created for the goal as worktree entries with their absolute paths. Collect relevant worker output links during review, preserving existing artifacts when adding or updating entries. Reported worker results stay in ymux_read_goal's worker_evidence after inbox acknowledgement or compaction; read it before re-requesting earlier findings. Do not invent URLs or treat artifact links as new permissions. Goal renames are reflected in the current title; use IDs for identity. Before yielding, set work_state to agent, human, or external. Human requires a concrete human_actions request in the same update unless one is already open; external requires a complete external_checks entry (condition, check_method, next_check_at). Keep supplementary actions/checks if useful, but select the single current responsibility. A condition you cannot check yourself needs human clarification. Review worker completion and due checks, update only affected goals with their current revision, and tell the user what needs their action. \(goalCompletionInstructions(background: conditions.backgroundGoal)) The user can review completed goals newest first and reopen them. Never claim an idle worker is still working. Respect snoozed/done goals; snoozing does not interrupt already running work. Fetch compact filtered/paginated summaries with ymux_list_goals, then ymux_read_goal only for relevant IDs, rather than loading all goals/context. Each submanager owns its own goals, but goals created under its explicit goal_id assignment are subgoals of that assigned goal. When creating a subgoal of a goal you already own, pass that specific parent_goal_id; otherwise your explicit assignment supplies the default. Parentage uses stable goal IDs, never the reporting tree alone. Leave human actions on their source subgoals: ancestors already display them, so do not copy those requests onto a parent. An unfinished subgoal is a valid waiting next step for its parent without inventing duplicate actions or polling checks. Preserve explicit parent links; only use ymux_set_goal_parent within your own/assigned scope. Finish all subgoals before closing a parent. A snoozed ancestor blocks new work without cancelling existing turns. Use ymux_reuse_worker for your archived idle workers, retaining their conversation and permissions; the tool reconciles unknown archived workers first. Closing a goal archives idle workers and defers busy/uncertain cleanup without interruption. Never retry unknown review delivery blindly; inspect the conversation and update the affected goal or ask the user to reconcile it.
@@ -1502,7 +1573,7 @@ import Combine
             tool("ymux_send_instruction", "Send a new instruction to an idle worker, including after direct human interaction; inspect its current revision first. When reusing for a changed task, include title (1–200 characters) to update the session label with the assignment. Omit title to retain it.", ["session_id": text, "instruction": text, "expected_revision": ["type": "integer"], "title": text], ["session_id", "instruction", "expected_revision"]),
             tool("ymux_interrupt_worker", "Interrupt an active worker or subordinate manager", ["session_id": text], ["session_id"]),
             tool("ymux_read_changes", "Read worker changes and unreviewed results", [:], [])
-        ] + communicationTools + goalTools + guideTools + scheduledGoalTools + remoteHostTools + triggerTools
+        ] + communicationTools + forwardTools + goalTools + guideTools + scheduledGoalTools + remoteHostTools + triggerTools
     }
 }
 

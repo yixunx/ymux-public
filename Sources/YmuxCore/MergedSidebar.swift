@@ -397,17 +397,28 @@ public struct OutlineItem<Goal>: Identifiable {
         /// `last`: the goal's last review, the end of the goal's rows, where a drop goes after it.
         case review(Goal, SidebarReview, last: Bool)
     }
+    /// The identity of the rendered outline row. Reviews occupy the same slots when
+    /// reordered (#451), so the outline keeps its rows, scroll position and layout.
+    public enum RowID: Hashable {
+        case goal(String)
+        case review(goalID: String, position: Int)
+    }
     /// The goal's ID, or `review:` and the guide's.
     public let id: String
+    public let rowID: RowID
     public let kind: Kind
     /// The goal's subgoals' items; nil for a goal without subgoals and for a review, so neither has a caret.
     public let children: [OutlineItem]?
 
     public static func items(_ goals: [Goal], id: (Goal) -> String, children: (Goal) -> [Goal]?, reviews: (Goal) -> [SidebarReview]) -> [OutlineItem] {
         goals.flatMap { goal -> [OutlineItem] in
-            let listed = reviews(goal)
-            let row = OutlineItem(id: id(goal), kind: .goal(goal), children: children(goal).map { items($0, id: id, children: children, reviews: reviews) })
-            return [row] + listed.map { OutlineItem(id: "review:" + $0.id, kind: .review(goal, $0, last: $0.id == listed.last?.id), children: nil) }
+            let goalID = id(goal), listed = reviews(goal)
+            let row = OutlineItem(id: goalID, rowID: .goal(goalID), kind: .goal(goal),
+                                  children: children(goal).map { items($0, id: id, children: children, reviews: reviews) })
+            return [row] + listed.enumerated().map { position, review in
+                OutlineItem(id: "review:" + review.id, rowID: .review(goalID: goalID, position: position),
+                            kind: .review(goal, review, last: position == listed.count - 1), children: nil)
+            }
         }
     }
     /// The rows shown, top to bottom, which is the order ↑ and ↓ go through them (#309):

@@ -8,9 +8,12 @@ import YmuxCore
 struct NextReviewsPage: View {
     @Environment(\.workspaceTheme) private var theme
     @LiveModel var model: any WorkspaceHost
+    @State private var drag = ReviewDrag()
     let goal: Goal
     var body: some View {
         let guides = goal.orderedReviewGuides
+        let drag = guides.count > 1 && model.reviewReorderUnavailable == nil ? self.drag : nil
+        let scope = ReviewDrag.Scope(host: model, goalID: goal.id)
         if guides.isEmpty {
             ContentUnavailableView("No reviews", systemImage: "list.bullet.rectangle", description: Text("Guided reviews the lead writes for this goal appear here."))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -23,8 +26,13 @@ struct NextReviewsPage: View {
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 6)
                     ForEach(guides) { guide in
-                        ReviewListRow(model: model, guide: guide, unseen: goal.reviewUnseenAt(guide) != nil)
+                        ReviewListRow(model: model, guide: guide, unseen: goal.reviewUnseenAt(guide) != nil,
+                                      drag: drag,
+                                      source: .init(scope: scope, goal: goal, guideID: guide.id, listedOnly: false))
                             .padding(.horizontal, 20).padding(.vertical, 6)
+                            .overlay {
+                                if let drag { ReviewDropRegion(drag: drag, scope: scope, guideID: guide.id).padding(.horizontal, 20) }
+                            }
                         Divider().padding(.leading, 48)
                     }
                 }
@@ -41,6 +49,8 @@ private struct ReviewListRow: View {
     let model: any WorkspaceHost
     let guide: ReviewGuide
     let unseen: Bool
+    let drag: ReviewDrag?
+    let source: ReviewDrag.Source
     private var name: String { (guide.pullRequest.map { "PR #\($0.number) · " } ?? "") + guide.name }
     var body: some View {
         let unavailable = model.reviewHideUnavailable
@@ -83,6 +93,11 @@ private struct ReviewListRow: View {
     private var details: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "list.bullet.rectangle").foregroundStyle(.secondary).frame(width: 18)
+                .overlay {
+                    if let drag {
+                        ReviewDragHandle(drag: drag, source: source, title: name, reportError: { model.ui.errorMessage = $0 }, onClick: open)
+                    }
+                }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(name).font(.headline).lineLimit(1).truncationMode(.tail)

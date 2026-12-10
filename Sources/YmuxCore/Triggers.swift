@@ -329,6 +329,7 @@ public enum BuiltinTriggers {
             params: [TriggerParam(name: "url", type: "string", required: true, description: "https://HOST/OWNER/REPO/pull/NUMBER"),
                      TriggerParam(name: "wake_on", type: "string_list", description: "Any of " + PullRequestWatch.kinds.joined(separator: ", ") + ". Default: all but ci"),
                      TriggerParam(name: "ignore_authors", type: "string_list", description: "Logins or shell-style patterns, e.g. svc-*"),
+                     TriggerParam(name: "ignore_checks", type: "string_list", description: PullRequestWatch.ignoreChecksDescription),
                      TriggerParam(name: "ignore_bots", type: "boolean", defaultValue: .boolean(false))],
             everySeconds: PullRequestWatch.defaultInterval, wake: "settled", removalsWake: true, timeoutSeconds: Int(GitHubCLI.timeout)),
         script: "", version: TriggerVersion.builtinVersion, status: .approved, proposedAt: Date(timeIntervalSinceReferenceDate: 0))

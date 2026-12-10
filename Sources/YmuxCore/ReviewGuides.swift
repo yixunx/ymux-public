@@ -151,6 +151,13 @@ public struct ReviewGuideVersion: Codable, Equatable, Sendable {
     public var unitContexts: [String: String]?
     /// An optional picture of the changed components for the summary (round 2).
     public var diagram: ReviewDiagram?
+    /// The lead's corrections to ymux's test-code detection (#448): a unit key, or
+    /// "file:" and a changed file's path, → true for test code, false for code. They
+    /// carry to later versions. Nil in versions saved before, or without marks.
+    public var testMarks: [String: Bool]?
+    /// The PR whose description was saved in a content step. Unlike the guide's
+    /// pullRequest, this does not change how ymux treats the checkout.
+    public var pullRequestDescriptionURL: String?
     public var authorID: String
     public var authorName: String?
     public var revises: Int?
@@ -175,6 +182,8 @@ public struct ReviewStep: Codable, Equatable, Identifiable, Sendable {
     /// A content step (#417): only its Markdown, with no changed lines or context, such as an
     /// explainer video or the PR's description. The reviewer can comment on its source lines.
     public var isContent: Bool { refs.isEmpty && context.isEmpty }
+    public var isPullRequestDescription: Bool? = nil
+    var isLegacyPRDescription: Bool { isContent && isPullRequestDescription != true && title == ReviewPullRequestDescription.title }
     /// The explanation's source lines, which comments on a content step's text point at (#417).
     public var explanationLines: [String] { explanation.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") }
 }
@@ -264,6 +273,9 @@ public struct ReviewComment: Codable, Identifiable, Equatable, Sendable {
     public var postText: String?
     /// When the reviewer last edited the comment's text to post (#285).
     public var editedAt: Date?
+    /// When the reviewer last asked the lead to proofread this comment to post (#452); the lead
+    /// answers in its thread and the comment's text stays the reviewer's.
+    public var proofreadAt: Date?
     public var body: String
     public var createdAt = Date()
     public var replies: [ReviewReply] = []
@@ -314,6 +326,17 @@ extension ReviewComment {
     /// it never reached the lead and isn't posted, so deleting it loses nothing anyone saw.
     /// An agent comment is the lead's and stays; Un-adopt takes it off the posting list.
     public var canDelete: Bool { !isAgent && held == true && postedAt == nil }
+    /// The lead hasn't answered the reviewer's request to proofread it yet (#452). A request
+    /// older than `proofreadWait` no longer counts, so a lead that never answers doesn't block
+    /// asking again.
+    public func proofreadPending(now: Date = Date()) -> Bool {
+        guard awaitsPosting, let asked = proofreadAt, now.timeIntervalSince(asked) < Self.proofreadWait else { return false }
+        return !replies.contains { $0.authorID != "human" && $0.createdAt >= asked }
+    }
+    public static let proofreadWait: TimeInterval = 30 * 60
+    /// The reviewer can answer in the thread of a comment kept to post once the lead has
+    /// replied there, such as with suggestions they asked for (#452); the comment stays kept.
+    public var canReplyWhileKept: Bool { status == .held && replies.contains { $0.authorID != "human" } }
 }
 
 /// The pull request a guide reviews (#195): its link, and the remote of the
@@ -359,6 +382,7 @@ public struct ReviewStepInput: Equatable, Sendable {
     public var units: [String]
     public var context: [(file: String, start: Int, end: Int)]
     public var previousStep: Int?
+    public var prDescription = false
     public var revisionNote: String?
     /// References to show collapsed ("U7", "file:path", or "*" for the whole step), each with an optional reason; nil keeps a continued step's.
     public var collapse: [(ref: String, reason: String?)]?
@@ -367,7 +391,7 @@ public struct ReviewStepInput: Equatable, Sendable {
         self.title = title; self.explanation = explanation; self.units = units; self.context = context; self.previousStep = previousStep; self.revisionNote = revisionNote; self.collapse = collapse
     }
     public static func == (a: Self, b: Self) -> Bool {
-        a.title == b.title && a.explanation == b.explanation && a.units == b.units && a.previousStep == b.previousStep && a.revisionNote == b.revisionNote &&
+        a.title == b.title && a.explanation == b.explanation && a.units == b.units && a.previousStep == b.previousStep && a.prDescription == b.prDescription && a.revisionNote == b.revisionNote &&
             a.context.map { "\($0.file):\($0.start)-\($0.end)" } == b.context.map { "\($0.file):\($0.start)-\($0.end)" } &&
             a.collapse?.map { $0.ref + "|" + ($0.reason ?? "") } == b.collapse?.map { $0.ref + "|" + ($0.reason ?? "") }
     }
@@ -396,8 +420,11 @@ public struct ReviewStepInput: Equatable, Sendable {
                     return (ref, (entry["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
                 }
             }
-            return ReviewStepInput(title: item["title"] as? String, explanation: item["explanation"] as? String, units: units, context: context,
-                                   previousStep: item["previous_step"] as? Int, revisionNote: item["revision_note"] as? String, collapse: collapse)
+            if let marker = item["pr_description"], !(marker is Bool) { throw YmuxError.message("Step \(index + 1): pr_description must be true or false") }
+            var input = ReviewStepInput(title: item["title"] as? String, explanation: item["explanation"] as? String, units: units, context: context,
+                                        previousStep: item["previous_step"] as? Int, revisionNote: item["revision_note"] as? String, collapse: collapse)
+            input.prDescription = item["pr_description"] as? Bool == true
+            return input
         }
     }
 }
@@ -420,7 +447,7 @@ public enum ReviewGuides {
     /// throw; soft warnings come back with the steps. `previous` is the version a
     /// revision continues; `headLines` reads a file at the head, for context.
     public static func resolve(_ inputs: [ReviewStepInput], diff: ReviewDiff, previous: ReviewGuideVersion?, summary: String, leastCertain: String, notVerified: String,
-                               head: String = "", headLines: (String) -> [String]?, otherErrors: [String] = []) throws -> Saved {
+                               head: String = "", headLines: (String) -> [String]?, otherErrors: [String] = [], prDescriptions: [Int: String] = [:]) throws -> Saved {
         var errors: [String] = []
         guard !diff.isEmpty else { throw YmuxError.message("There are no committed changes between base and head; commit the work first, then call ymux_review_diff again.") }
         guard !inputs.isEmpty else { throw YmuxError.message("A guide needs at least one step") }
@@ -456,10 +483,14 @@ public enum ReviewGuides {
                     else { base = previous.steps[number - 1] }
                 } else { errors.append("\(label): previous_step only applies with revises") }
             }
-            let title = (input.title ?? base?.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let explanation = (input.explanation ?? base?.explanation ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let prDescription = prDescriptions[index]
+            let title = prDescription == nil ? (input.title ?? base?.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ReviewPullRequestDescription.title
+            let explanation = prDescription ?? (input.explanation ?? base?.explanation ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if title.isEmpty || title.count > titleLimit { errors.append("\(label): title must be 1–\(titleLimit) characters") }
-            if explanation.isEmpty || explanation.count > explanationLimit { errors.append("\(label): explanation must be 1–\(explanationLimit) characters of Markdown") }
+            if prDescription == nil, explanation.isEmpty || explanation.count > explanationLimit { errors.append("\(label): explanation must be 1–\(explanationLimit) characters of Markdown") }
+            if prDescription != nil, !input.units.isEmpty || !input.context.isEmpty || base?.isContent == false {
+                errors.append("\(label): a pr_description step cannot have units or context or continue a code step")
+            }
             var refs: [ReviewRef] = []
             // A continued step keeps the lines of its units that are unchanged in this
             // diff and matched without doubt (see `carried`).
@@ -487,7 +518,8 @@ public enum ReviewGuides {
                 guard entry.end <= lines.count else { errors.append("\(label): context \(entry.file):\(entry.start)-\(entry.end) is past the file's \(lines.count) lines"); continue }
                 context.append(ReviewContext(file: entry.file, start: entry.start, end: entry.end, lines: Array(lines[(entry.start - 1)..<entry.end])))
             }
-            if input.context.isEmpty, base != nil, input.units.isEmpty { context = base?.context ?? [] }
+            // A continued step keeps its context unless it sends new context, also when it adds units (#438).
+            if input.context.isEmpty, let base { context = base.context }
             // A step without code is a content step (#417): its explanation alone, such as a video or
             // the PR's description. A continued step whose code is all gone is still a mistake.
             let lostCode = base.map { !$0.isContent } ?? false
@@ -496,6 +528,7 @@ public enum ReviewGuides {
             }
             var step = ReviewStep(title: title, explanation: explanation, revisionNote: input.revisionNote?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty, refs: Self.merged(refs), context: context)
             if let base { step.id = base.id }
+            if prDescription != nil { step.isPullRequestDescription = true }
             // What to show collapsed: whole units or files of this step, or all of it.
             if let collapse = input.collapse {
                 let own = Set(step.refs.map(\.unit))
@@ -870,7 +903,33 @@ extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
+enum ReviewOrderConflict: LocalizedError {
+    case membership, order
+
+    var errorDescription: String? {
+        switch self {
+        case .membership: "The set of reviews changed. Check the current list and try again."
+        case .order: "The review order changed. Check the current order and try again."
+        }
+    }
+}
+
 extension Goal {
+    /// Computes a move against the goal the reviewer saw when the drag began.
+    /// A sidebar move permutes only the listed slots, keeping hidden and done guides in place.
+    public func reviewOrder(moving source: String, relativeTo target: String, after: Bool, listedOnly: Bool) -> [String]? {
+        let all = orderedReviewGuides
+        let movable = listedOnly ? all.filter(\.isListed) : all
+        var ids = movable.map(\.id)
+        guard source != target, let start = ids.firstIndex(of: source) else { return nil }
+        ids.remove(at: start)
+        guard let end = ids.firstIndex(of: target) else { return nil }
+        ids.insert(source, at: after ? end + 1 : end)
+        guard ids != movable.map(\.id) else { return nil }
+        var reordered = ids.makeIterator()
+        return all.map { listedOnly && !$0.isListed ? $0.id : reordered.next() ?? $0.id }
+    }
+
     /// All reviews in presentation order, including hidden and done ones. Older goals
     /// use storage order. New guides append there, after those already ranked.
     public var orderedReviewGuides: [ReviewGuide] {

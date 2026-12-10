@@ -135,13 +135,16 @@ struct GoalDropRegion: NSViewRepresentable {
                 path.lineWidth = 1.5; path.fill(); path.stroke()
                 return
             }
-            let top = (edge == .before) != isFlipped
-            let y = top ? bounds.maxY - 1.5 : bounds.minY + 1.5
-            NSColor.controlAccentColor.set()
-            NSBezierPath(ovalIn: NSRect(x: 1, y: y - 1.5, width: 3, height: 3)).fill()
-            NSBezierPath(rect: NSRect(x: 3, y: y - 1, width: max(0, bounds.width - 4), height: 2)).fill()
+            drawSidebarInsertionLine(in: bounds, atTop: (edge == .before) != isFlipped)
         }
     }
+}
+
+@MainActor func drawSidebarInsertionLine(in bounds: NSRect, atTop: Bool) {
+    let y = atTop ? bounds.maxY - 1.5 : bounds.minY + 1.5
+    NSColor.controlAccentColor.set()
+    NSBezierPath(ovalIn: NSRect(x: 1, y: y - 1.5, width: 3, height: 3)).fill()
+    NSBezierPath(rect: NSRect(x: 3, y: y - 1, width: max(0, bounds.width - 4), height: 2)).fill()
 }
 
 struct GoalDragHandle: NSViewRepresentable {
@@ -155,52 +158,69 @@ struct GoalDragHandle: NSViewRepresentable {
         view.toolTip = "Drag to move this goal"
         view.setAccessibilityLabel("Reorder " + title)
     }
-    final class Handle: NSView {
+    final class Handle: SidebarDragHandleView {
         var drag: GoalSidebarDrag?
         var goalID = ""
-        var onClick: () -> Void = {}
-        private var origin: NSPoint?
-        private var moved = false, cancelled = false
-        private weak var previousResponder: NSResponder?
-        override init(frame: NSRect) {
-            super.init(frame: frame); setAccessibilityElement(true); setAccessibilityRole(.image)
-        }
-        required init?(coder: NSCoder) { nil }
-        override var acceptsFirstResponder: Bool { true }
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
-        override func mouseDown(with event: NSEvent) {
-            origin = event.locationInWindow; moved = false; cancelled = false
-            previousResponder = window?.firstResponder; window?.makeFirstResponder(self)
-        }
-        override func mouseDragged(with event: NSEvent) {
-            guard !cancelled, let origin else { return }
-            if hypot(event.locationInWindow.x - origin.x, event.locationInWindow.y - origin.y) >= 4 { moved = true }
-            guard moved else { return }
-            autoscroll(with: event)
-            drag?.update(sourceID: goalID, point: event.locationInWindow, window: window)
-        }
-        override func mouseUp(with event: NSEvent) {
-            if moved && !cancelled {
-                drag?.update(sourceID: goalID, point: event.locationInWindow, window: window)
-                drag?.finish()
-            } else { drag?.cancel() }
-            restoreFocus()
-            if !moved && !cancelled { onClick() }
-            origin = nil
-        }
-        override func cancelOperation(_ sender: Any?) { cancelled = true; drag?.cancel(); restoreFocus() }
-        override func keyDown(with event: NSEvent) {
-            if event.keyCode == 53 { cancelOperation(nil) } else { super.keyDown(with: event) }
-        }
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if newWindow == nil, origin != nil { drag?.cancel(); origin = nil }
-            super.viewWillMove(toWindow: newWindow)
-        }
-        private func restoreFocus() {
-            if window?.firstResponder === self { window?.makeFirstResponder(previousResponder) }
-            previousResponder = nil
-        }
+
+        override func updateDrag(at point: NSPoint) { drag?.update(sourceID: goalID, point: point, window: window) }
+        override func finishDrag() { drag?.finish() }
+        override func cancelDrag() { drag?.cancel() }
+    }
+}
+
+/// Mouse tracking shared by goal and review grips. A click selects the row, while a
+/// drag waits for a release over a valid region and can be cancelled with Escape.
+class SidebarDragHandleView: NSView {
+    var onClick: () -> Void = {}
+    private var origin: NSPoint?
+    private var moved = false, cancelled = false
+    private weak var previousResponder: NSResponder?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame); setAccessibilityElement(true); setAccessibilityRole(.image)
+    }
+    required init?(coder: NSCoder) { nil }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+
+    func beginDrag() {}
+    func updateDrag(at point: NSPoint) {}
+    func finishDrag() {}
+    func cancelDrag() {}
+
+    override func mouseDown(with event: NSEvent) {
+        origin = event.locationInWindow; moved = false; cancelled = false
+        previousResponder = window?.firstResponder; window?.makeFirstResponder(self)
+        beginDrag()
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard !cancelled, let origin else { return }
+        if hypot(event.locationInWindow.x - origin.x, event.locationInWindow.y - origin.y) >= 4 { moved = true }
+        guard moved else { return }
+        autoscroll(with: event)
+        updateDrag(at: event.locationInWindow)
+    }
+    override func mouseUp(with event: NSEvent) {
+        if moved && !cancelled {
+            updateDrag(at: event.locationInWindow)
+            finishDrag()
+        } else { cancelDrag() }
+        restoreFocus()
+        if !moved && !cancelled { onClick() }
+        origin = nil
+    }
+    override func cancelOperation(_ sender: Any?) { cancelled = true; cancelDrag(); restoreFocus() }
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { cancelOperation(nil) } else { super.keyDown(with: event) }
+    }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, origin != nil { cancelDrag(); origin = nil }
+        super.viewWillMove(toWindow: newWindow)
+    }
+    private func restoreFocus() {
+        if window?.firstResponder === self { window?.makeFirstResponder(previousResponder) }
+        previousResponder = nil
     }
 }
 

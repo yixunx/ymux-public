@@ -486,6 +486,23 @@ import Combine
     /// Goals waiting, other than the current one.
     public var waitingCount: Int { Set(remaining.map(groupKey)).subtracting([current.map(groupKey)].compactMap { $0 }).count }
 
+    /// A deleted review's page and row no longer exist, including in this visit's history.
+    public func removeDeletedReviews(_ guideIDs: Set<String>) {
+        let ids = Set((Array(seen.values) + Array(known.values)).compactMap { item in
+            item.reviewGuideID.map(guideIDs.contains) == true ? item.id : nil
+        })
+        guard !ids.isEmpty else { return }
+        if let current, ids.contains(current.id) { select(nil) }
+        seen = seen.filter { !ids.contains($0.key) }
+        known = known.filter { !ids.contains($0.key) }
+        handled = handled.filter { !ids.contains($0.key) }
+        handledOrder.removeAll(where: ids.contains)
+        trail.removeAll { ids.contains($0.item.id) }
+        ahead.removeAll { ids.contains($0.id) }
+        lastViewed = lastViewed.filter { !ids.contains($0.key) && !guideIDs.contains($0.value) }
+        refresh()
+    }
+
     /// Re-reads the queue. Whatever was current stays current, with its outcome if it left.
     public func refresh() {
         defer { interrupted.formIntersection(ahead.map(\.id)); noteAway() }

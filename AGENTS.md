@@ -18,4 +18,4 @@ Native macOS workspace for Codex orchestration. Work directly on this repository
 - Run `python3 -m unittest discover -s scripts/tests -v` for distribution changes, plus Swift tests. No Python packages are required.
 - Use `scripts/install.sh`, `bump-version.sh`, and `release.sh`; read `docs/development.md`. Releases require notarization acceptance and verified downloaded assets. Never overwrite a published release.
 - Installation must not signal or relaunch production or destroy app/session data. An existing process keeps its old binary until normal restart. Never delete a running app's bundle: TCC then denies Documents access to everything it hosts; `replace_app` keeps it under `replaced-bundles` until its process exits.
-- Repository-owned issue runner: `skills/ymux-github-issue-runner/SKILL.md`. Install with `./scripts/install-tools.sh`; invoke only when requested.
+- Repository-owned skills: the issue runner `skills/ymux-github-issue-runner/SKILL.md` and the public mirror `skills/ymux-public-mirror/SKILL.md` (publishes releases to `yixunx/ymux-public` with `scripts/public-mirror/`). Install with `./scripts/install-tools.sh`; invoke only when requested.

@@ -10,7 +10,7 @@ enum PromptText {
     /// or hyphen, which a test relies on to find them in the sources (RV23-1).
     /// `diff_excerpt` is no longer written but stays for messages saved before.
     static let tags = ["review_comment", "review_reply", "review_update_request", "user_text", "commented_lines", "diff_excerpt", "thread", "drift", "user_reply", "unseen_entries",
-                       "routing_instructions", "ymux-application-context", "ymux_node", "ymux_move"]
+                       "routing_instructions", "ymux-application-context", "ymux_node", "ymux_move", "review_proofread", "comment_to_post"]
     private static let pattern = try! NSRegularExpression(pattern: #"<(?=\s*\\?/?\s*(?:"# + tags.joined(separator: "|") + #")\b)"#, options: [.caseInsensitive])
 
     static func neutralized(_ text: String) -> String {

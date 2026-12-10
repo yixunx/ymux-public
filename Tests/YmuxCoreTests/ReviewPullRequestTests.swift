@@ -9,6 +9,7 @@ final class ReviewPullRequestTests: XCTestCase {
         let c = try Coordinator(directory: dir)
         var lead = Session(projectID: "meta", title: "Lead", workspace: dir.path, manager: true); lead.threadID = "lead-thread"
         c.state.sessions = [lead]
+        c.gitHubRunOverride = { _, _ in Data(#"{"state":"open","body":null}"#.utf8) }
         return (c, dir, lead)
     }
 

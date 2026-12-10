@@ -13,6 +13,8 @@ public struct TriggerWait: Codable, Equatable, Sendable {
     /// trigger's approved version changes, the wait switches to it and takes a new baseline.
     public var version: String?
     public var watch: LineWatch
+    /// Pending check names from the latest successful github.pr poll.
+    var pendingChecks: [String]?
 
     public init(name: String, args: TriggerArgs, everySeconds: Int, version: String? = nil, watch: LineWatch) {
         self.name = name; self.args = args; self.everySeconds = everySeconds; self.version = version; self.watch = watch
@@ -30,9 +32,12 @@ public struct TriggerWait: Codable, Equatable, Sendable {
 
 extension TriggerWait {
     init(_ watch: PullRequestWatch) {
-        self.init(name: BuiltinTriggers.pullRequestID,
-                  args: ["url": .string(watch.url), "wake_on": .strings(watch.wakeOn), "ignore_authors": .strings(watch.ignoreAuthors), "ignore_bots": .boolean(watch.ignoreBots)],
-                  everySeconds: watch.everySeconds, version: TriggerVersion.builtinVersion, watch: watch.watch)
+        var args: TriggerArgs = ["url": .string(watch.url), "wake_on": .strings(watch.wakeOn), "ignore_authors": .strings(watch.ignoreAuthors),
+                                 "ignore_bots": .boolean(watch.ignoreBots)]
+        if let checks = watch.ignoreChecks, !checks.isEmpty { args["ignore_checks"] = .strings(checks) }
+        self.init(name: BuiltinTriggers.pullRequestID, args: args, everySeconds: watch.everySeconds,
+                  version: TriggerVersion.builtinVersion, watch: watch.watch)
+        pendingChecks = watch.pendingChecks
     }
     init(_ watch: IssueWatch) {
         self.init(name: BuiltinTriggers.issuesID,
@@ -46,7 +51,8 @@ extension PullRequestWatch {
     init?(_ wait: TriggerWait) {
         guard wait.name == BuiltinTriggers.pullRequestID, let url = wait.args["url"]?.stringValue else { return nil }
         self.init(url: url, wakeOn: wait.args["wake_on"]?.strings ?? PullRequestWatch.defaultKinds, ignoreAuthors: wait.args["ignore_authors"]?.strings ?? [],
-                  ignoreBots: wait.args["ignore_bots"]?.bool ?? false, everySeconds: wait.everySeconds, watch: wait.watch)
+                  ignoreBots: wait.args["ignore_bots"]?.bool ?? false, everySeconds: wait.everySeconds, watch: wait.watch,
+                  ignoreChecks: wait.args["ignore_checks"]?.strings, pendingChecks: wait.pendingChecks)
     }
 }
 
