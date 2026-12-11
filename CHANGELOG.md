@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.312.0
+
+- **Agents get their ymux instructions once ([#464](https://github.com/yixunx/ymux/issues/464)).** ymux no longer sends a lead or the goal manager its full instructions again when a goal gets its first guided review, moves into or out of the background or gets a project, or when you add a schedule or a remote host, change the default model or receive inbox messages. Agents read the details of these cases when they need them. Editing your routing instructions sends them again only to the goal manager; leads always read the current ones. After this update, each existing conversation gets its instructions once more.
+
+## 0.311.0
+
+- **Claude gets ymux's instructions back after every compaction ([#463](https://github.com/yixunx/ymux/issues/463)).** On a Mac with a managed Claude Code plugin, ymux could miss that Claude had compacted a conversation, so the agent went on without ymux's application context. ymux now also looks for compactions in Claude's own transcript and sends the context once with the next prompt. This covers automatic compactions, ones in the middle of a turn, and ones that happened while ymux was closed. ymux also stops assuming that the agent still has the discussion entries and review messages from before the compaction.
+
+## 0.310.0
+
+- **Codex restarts no longer wait for a stopped agent's subagents ([#462](https://github.com/yixunx/ymux/issues/462)).** Codex keeps a native subagent running after the turn that started it is interrupted, and waits for it before restarting. Interrupting an agent, quitting ymux or stopping ymuxd now stops its running subagents too, at any depth. Other agents' work and other Codex clients' turns aren't touched.
+- **See what Codex is waiting for ([#462](https://github.com/yixunx/ymux/issues/462)).** The **Codex stopping** popover lists the turns Codex reports as running, with the subagent's path and last activity, and **Interrupt** stops that turn. Another client's turn is listed without Interrupt, because ymux can't stop it. `ymux_interrupt_worker` also works on a worker whose own turn has ended, and answers what it stopped.
+- **An interrupted worker is reported right away ([#462](https://github.com/yixunx/ymux/issues/462)).** ymux records how a worker's turn ended when it quits, or as soon as the next ymux connects, instead of leaving it unknown until the old Codex exits. If a subagent keeps working after its agent's turn ended normally, ymux leaves it alone, and the quit question counts that agent.
+
+## 0.309.0
+
+- **Links and list numbers survive a paste from the Slack composer ([#461](https://github.com/yixunx/ymux/issues/461)).** Copying a draft you haven't sent in Slack and pasting it into a Mac composer or a guided review comment used to keep only the link text. Links now arrive as `[text](url)`, as they already did for sent messages, and numbered and bulleted lines get their `1.` or `-` back. Mentions keep their label, and other formatting isn't converted. Paste and Match Style (⌥⇧⌘V) still pastes plain text.
+
+## 0.308.0
+
+- **See why ymux sent the application context again ([#459](https://github.com/yixunx/ymux/issues/459)).** A lead's post in a goal's discussion shows a small ↻ next to Edit when ymux sent its application context again in that turn. Hover over it or focus it to see why, when, and roughly how much: the conversation was compacted, the text changed (and which part, such as a ymux update, the default model or the routing instructions), or ymux or the agent restarted without a record of what the conversation held. When ymux can't tell, it says so. A conversation's first send isn't marked, and a re-send in a turn without a post shows on the lead's next post as "Earlier turn". The goal manager's discussion shows it too; the iPhone doesn't. A remote host's goals show it once that host runs this version. When the context is sent hasn't changed.
+- **The lead decides whether a done review comes back ([#460](https://github.com/yixunx/ymux/issues/460)).** A new version of a guided review you marked done now leaves it done unless the lead chooses to reopen it, so a rebase that only changes lock files no longer brings it back. ymux used to decide by comparing the changed lines. A question the lead asks in a comment thread still brings the review back, and a hidden review stays hidden. An existing Codex lead can't reopen a review this way until you replace it with a new one; until then it links the review in a request when you need to look again.
+
+## 0.307.0
+
+- **Leads stop saying things twice ([#458](https://github.com/yixunx/ymux/issues/458)).** After posting in a goal's discussion or a review thread, a lead used to write much of the same text again as its final reply in the terminal. It now ends with one short line, which saves output tokens each time it posts. The post stays in the lead's context just as a reply would, so follow-ups work as before, and after a compaction the lead rereads the discussion when it no longer has the details. A message you type straight into a lead's terminal still gets a full answer, and workers' reports are unchanged. A lead's canvas card and inspector preview often show just "Posted." now; the substance is in the discussion. Running leads pick this up on their next turn after you update and restart ymux.
+
 ## 0.306.0
 
 - **Leads can delete guided reviews you no longer need ([#456](https://github.com/yixunx/ymux/issues/456)).** On a long-running goal, the lead can permanently delete a review once its pull request is merged or closed, or when you drop the work. The review's comments and pictures go with it; the checkout, branch and pull request aren't touched. A review stays while an open request links it, you have it open, or you have unsent text in it. It also stays while you have comments waiting to be posted or answered, unless you ask the lead to delete that review. Old links, on the Mac and the iPhone, say the review was deleted or is no longer available. Claude leads can do this after ymux restarts; an existing Codex lead has to be replaced with a new one first.

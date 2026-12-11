@@ -262,15 +262,25 @@ public enum Hierarchy {
         if pruneUnreadableInbox() { try? persist("inbox.pruned") }
         // Creating a goal needs no connection; its lead starts when one is available.
         runDueScheduledGoals()
-        if hostDraining && host.isRunning { return }
-        if hostDraining {
+        let draining = hostDraining && host.isRunning
+        if draining {
+            if Date().timeIntervalSince(lastDrainCheck) >= 4 {
+                maintenanceStep("read what Codex’s restart drain waits for")
+                await checkDrain()
+            }
+            // Claude agents work on meanwhile, so a lead hears at once of a Codex worker
+            // whose turn the drain check found ended (#462). `connect` stopped short of them.
+            maintenanceStep("restore Claude sessions while Codex drains")
+            await startClaudeWithoutCodex()
+            guard !isConnecting else { return }
+        } else if hostDraining {
             maintenanceStep("connect after Codex drained")
             do { try await connect() } catch { connectionDetail = "Waiting to reconnect: " + error.localizedDescription }
             return
         }
         do { try reconcileGoals() } catch { errorMessage = "Goal reconciliation: " + error.localizedDescription }
         // Pull request and issue watches and script triggers poll from `watchTick`, on their own loop (#444).
-        if !client.connected {
+        if !client.connected, !draining {
             if Date() >= nextReconnect {
                 maintenanceStep("connect (starts Codex and restores saved sessions)")
                 do {
@@ -319,7 +329,8 @@ public enum Hierarchy {
                 do {
                     guard let session = state.sessions.first(where: { $0.id == id }) else { continue }
                     if session.provider.terminalHosted { _ = try await refresh(id); continue }
-                    guard client.connected else { continue }
+                    // A draining Codex can't resume a thread; `checkDrain` reads those.
+                    guard client.connected, !hostDraining else { continue }
                     // One whose restore failed isn't loaded, so Codex can't read it (#445):
                     // try the restore again, which counts, so it's set aside by name.
                     if restoreFailures[id] != nil { try await refresh(id); persistInBackground("supervision.reconciled"); continue }

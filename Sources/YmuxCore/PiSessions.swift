@@ -48,7 +48,9 @@ extension Coordinator {
         state.sessions[i].intent = text; state.sessions[i].revision += 1
         do { try persist("pi.delivery_requested") } catch { state = before; throw error }
         do {
-            let result = try await claudeCommand(id, operation: "prompt", fields: ["text": text, "human": human, "context": claudeContext(session), "deliverAs": deliverAs])
+            var fields = terminalContextFields(session)
+            fields["text"] = text; fields["human"] = human; fields["deliverAs"] = deliverAs
+            let result = try await claudeCommand(id, operation: "prompt", fields: fields)
             setReceipt(receipt.id, "Accepted"); finishInboxWait(id, reason: "New input received")
             try persist("pi.delivery_accepted")
             let turn = string(object(result["turn"])["id"])

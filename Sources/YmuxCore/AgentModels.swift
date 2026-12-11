@@ -182,17 +182,17 @@ extension Coordinator {
         guard let provider = AgentProvider(rawValue: string(args["provider"])) else { throw YmuxError.message("Specify provider, model and effort from ymux_list_models") }
         return try resolveModel(ModelChoice(provider: provider, model: string(args["model"]), effort: string(args["effort"])))
     }
-    public var modelOptionsForAgents: String { jsonText(availableModelChoices.map { ["provider": $0.provider.rawValue, "model": $0.model, "effort": $0.effort] }) }
-    /// What a manager's context says about models: one line, not the whole catalog,
-    /// which ymux_list_models returns when the agent actually picks one.
-    public var modelGuidanceForAgents: String {
-        let fallback = defaultModelChoice.map { " (\($0.provider.rawValue) \($0.model), effort \($0.effort.isEmpty ? "default" : $0.effort))" } ?? ""
-        return "Before starting a session on a provider/model/effort other than the default, choose a supported combination from ymux_list_models; omit them to use the default\(fallback)."
+    /// What `ymux_list_models` returns: the supported combinations, with the one an agent started
+    /// without a choice runs on marked `default` (#464).
+    var modelOptions: [Object] {
+        let fallback = defaultModelChoice
+        return availableModelChoices.map { choice in
+            var option: Object = ["provider": choice.provider.rawValue, "model": choice.model, "effort": choice.effort]
+            if choice == fallback { option["default"] = true }
+            return option
+        }
     }
-    /// Codex turns carry the same line as Claude's context, for the sessions that can start others.
-    func addModelGuidance(_ session: Session, to context: inout Object) {
-        if session.manager, !session.isStandalone { Self.addContext(modelGuidanceForAgents, prefix: "ymux.models", to: &context) }
-    }
+    public var modelOptionsForAgents: String { jsonText(modelOptions) }
 }
 
 extension WorkspaceView {

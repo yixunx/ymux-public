@@ -182,10 +182,12 @@ import Foundation
         lines += reviews.map { blocks[$0.id]?.text ?? $0.detail }
         let reviewIDs = reviews.flatMap { blocks[$0.id]?.shown ?? [] }
         let overflow = overflowNote(goal, owner: owner, messages: messages)
+        let guide = guideReminder([goal], reader: owner.id, reviews: reviews.contains(where: Self.needsReviewGuide))
         guard let first = replies.first, let firstIndex = entries.firstIndex(where: { $0.id == first.id }) else {
             // Answering code comments needs no discussion context.
             if let other { lines.append(other) }
             if let overflow { lines.append(overflow) }
+            if let guide { lines.append(guide) }
             return (lines.joined(separator: "\n\n"), [], reviewIDs)
         }
         for reply in replies {
@@ -228,6 +230,7 @@ import Foundation
         }
         if let other { lines.append(other) }
         if let overflow { lines.append(overflow) }
+        if let guide { lines.append(guide) }
         return (lines.joined(separator: "\n\n"), shown, reviewIDs)
     }
 

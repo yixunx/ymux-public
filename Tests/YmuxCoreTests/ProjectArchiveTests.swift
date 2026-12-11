@@ -227,6 +227,10 @@ import YmuxProtocol
         XCTAssertTrue(text.contains("ymux_set_project_archived only when the user asks"))
         var lead = manager; lead.coordinatorGoalID = "g"
         XCTAssertTrue(Coordinator.instructions(for: lead).contains("leaves out projects the user archived"))
+        // A lead with the guide's topics reads it there (#464).
+        lead.reviewToolRevision = Coordinator.reviewToolRevision
+        XCTAssertTrue(Coordinator.instructions(for: lead).contains("topic goal_routing"))
+        XCTAssertTrue(Coordinator.ownerRouting.contains("leaves out projects the user archived"))
         // A Codex manager from before the tool is told it doesn't have it.
         manager.modelChoice = ModelChoice(provider: .codex, model: "c1", effort: "low"); manager.reviewToolRevision = 4
         XCTAssertTrue(Coordinator.instructions(for: manager).contains("started before ymux could archive projects"))

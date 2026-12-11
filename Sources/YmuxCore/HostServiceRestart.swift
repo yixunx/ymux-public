@@ -33,7 +33,8 @@ extension HostService {
         let view = model.view
         let sessions = model.agentsInterruptedByQuit
         let agents = sessions.map { s in
-            HostAPI.RunningAgent(sessionID: s.id, title: s.title, role: restartRole(s), activity: view.runningAgentActivity(s))
+            HostAPI.RunningAgent(sessionID: s.id, title: s.title, role: restartRole(s),
+                                 activity: s.activeTurn == nil && model.sessionsRunningSubagents.contains(s.id) ? "Subagent running" : view.runningAgentActivity(s))
         }
         // As the Mac's quit says: without Codex, interrupting its agents can't be confirmed.
         let unconfirmed = !model.client.connected && sessions.contains { $0.provider == .codex && $0.activeTurn != nil }

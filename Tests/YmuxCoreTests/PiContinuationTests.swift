@@ -76,7 +76,7 @@ import XCTest
         let again = try restart(r); _ = try await again.refresh(id)
         XCTAssertEqual(again.state.goals?[0].reviewGeneration, 1)
     }
-    func testPiLeadContextResendsOnlyWhenRoutingOrHandoffChanges() async throws {
+    func testPiManagerContextResendsWhenRoutingChangesAndCarriesAHandoff() async throws {
         let r = root(); defer { try? FileManager.default.removeItem(at: r) }
         let c = try Coordinator(directory: r)
         var s = Session(projectID: r.path, title: "Pi manager", workspace: r.path, manager: true); s.modelChoice = pi; s.threadID = "t"

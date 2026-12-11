@@ -2,7 +2,7 @@ import XCTest
 @testable import YmuxCore
 
 /// Hiding a review from the sidebar (#323): it leaves the sidebar but not the goal, survives a
-/// restart, stays hidden through a new version or an agent reply (unlike done), keeps its
+/// restart, stays hidden through a new version or an agent reply, keeps its
 /// unseen mark on the review without counting toward the goal's, and comes back in its place.
 final class ReviewHideTests: XCTestCase {
     private struct Setup {
@@ -10,7 +10,7 @@ final class ReviewHideTests: XCTestCase {
         func cleanUp() { repos.forEach { try? FileManager.default.removeItem(at: $0.root) }; try? FileManager.default.removeItem(at: dir) }
     }
 
-    @MainActor private func save(_ c: Coordinator, lead: Session, goalID: String, repo: ReviewFixture, revises: Int? = nil) async throws -> String {
+    @MainActor private func save(_ c: Coordinator, lead: Session, goalID: String, repo: ReviewFixture, revises: Int? = nil, reopen: Bool = false) async throws -> String {
         let read = try await c.reviewTool("ymux_review_diff", manager: lead, args: ["goal_id": goalID, "worktree": repo.root.path, "base": "main"])
         let map = try XCTUnwrap(read as? Object)
         let review = try ReviewRepository.open(repo.root.path)
@@ -18,6 +18,7 @@ final class ReviewHideTests: XCTestCase {
         var args: Object = ["goal_id": goalID, "worktree": repo.root.path, "base": string(map["base"]), "head": string(map["head"]), "summary": "s",
                             "steps": [["title": "All", "explanation": "x", "units": units]]]
         if let revises { args["revises"] = revises }
+        if reopen { args["reopen"] = true }
         let saved = try await c.reviewTool("ymux_save_review_guide", manager: lead, args: args)
         return string(try XCTUnwrap(saved as? Object)["guide_id"])
     }
@@ -71,8 +72,8 @@ final class ReviewHideTests: XCTestCase {
         XCTAssertNil(restored.reviewGuide(target)?.hiddenAt)
     }
 
-    /// Done comes back with new work (#248); hidden doesn't. The new work's unseen mark stays on
-    /// the review (the Reviews tab shows it) and doesn't make the goal unread for the phone or
+    /// New work sets an unseen mark on the hidden review (the Reviews tab shows it).
+    /// The mark doesn't make the goal unread for the phone or
     /// an older Mac; showing the review again brings the mark to its row and the goal.
     @MainActor func testAHiddenReviewStaysHiddenThroughNewWorkAndKeepsItsMark() async throws {
         let dir = directory()
@@ -105,7 +106,7 @@ final class ReviewHideTests: XCTestCase {
         XCTAssertEqual(c.projection.reviews[s.goal.id]?.first { $0.id == ids[0] }?.unseen, true, "its row is unread")
     }
 
-    /// Hidden and done are separate: a review can be both, new work takes back only done, and
+    /// Hidden and done are separate: a review can be both, reopen clears done, and
     /// marking a hidden review done clears its mark as done always has.
     @MainActor func testHiddenAndDoneAreSeparate() async throws {
         let dir = directory()
@@ -116,9 +117,9 @@ final class ReviewHideTests: XCTestCase {
         try c.setReviewGuideRemoved(id, true)
         try s.repos[2].write("Sources/Extra.swift", "struct Extra {}\n")
         try s.repos[2].commit("Add a change unit")
-        _ = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[2], revises: 1)
-        XCTAssertNil(c.reviewGuide(id)?.removedAt, "new work takes back done")
-        XCTAssertNotNil(c.reviewGuide(id)?.hiddenAt, "but not hidden")
+        _ = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[2], revises: 1, reopen: true)
+        XCTAssertNil(c.reviewGuide(id)?.removedAt)
+        XCTAssertNotNil(c.reviewGuide(id)?.hiddenAt)
         XCTAssertFalse(rows(c, s.goal.id).contains(id))
         try c.setReviewGuideRemoved(id, true)
         XCTAssertNil(c.reviewGuide(id)?.unseenAt, "done has nothing unseen")
@@ -141,7 +142,7 @@ final class ReviewHideTests: XCTestCase {
     }
 
     /// The Reviews tab label (#324) counts the reviews not done: hiding one doesn't finish it,
-    /// and the count follows Mark as Done, bringing one back, and new work on a done one.
+    /// and the count follows Mark as Done, bringing one back, and an explicit reopen.
     @MainActor func testTheReviewsTabCountsReviewsNotDone() async throws {
         let dir = directory()
         let c = try Coordinator(directory: dir)
@@ -160,7 +161,9 @@ final class ReviewHideTests: XCTestCase {
         try s.repos[1].write("Sources/Extra.swift", "struct Extra {}\n")
         try s.repos[1].commit("Add a change unit")
         _ = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[1], revises: 1)
-        XCTAssertEqual(title(), "Reviews (2)", "new change units take back done")
+        XCTAssertEqual(title(), "Reviews (1)", "the new version stays done")
+        _ = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[1], revises: 2, reopen: true)
+        XCTAssertEqual(title(), "Reviews (2)", "the lead reopened one")
         XCTAssertEqual(ReviewGuide.tabTitle(nil), "Reviews")
         XCTAssertEqual(ReviewGuide.tabTitle([]), "Reviews")
     }

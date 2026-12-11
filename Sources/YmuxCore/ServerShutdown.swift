@@ -11,7 +11,8 @@ extension Coordinator {
     public func shutdownForServer(interruptTimeout: TimeInterval = 3, hostGrace: TimeInterval = 3,
                                   stopTerminals: () async -> Void, log: (String) -> Void) async {
         stopMaintenance()
-        if client.connected && state.sessions.contains(where: { $0.activeTurn != nil }) {
+        // Also with no agent at work: a Codex subagent may outlive its agent's turn (#462).
+        if client.connected {
             do { try await interruptForQuit(timeout: interruptTimeout) } catch { log("interrupting Codex turns: \(error.localizedDescription)") }
         }
         do { try recordQuit() } catch { log("recording the quit: \(error.localizedDescription)") }

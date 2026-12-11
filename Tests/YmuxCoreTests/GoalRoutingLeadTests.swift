@@ -28,13 +28,16 @@ final class GoalRoutingLeadTests: XCTestCase {
         let lead = try XCTUnwrap(c.goalOwner(c.state.goals![0]))
         XCTAssertEqual(lead.projectID, meta.id, "an unrouted goal's lead starts in the meta project")
 
-        // The routing lead gets the instructions, worded for choosing this goal's project and next lead.
-        XCTAssertEqual(c.routingInstructions(for: lead), routing)
-        let text = Coordinator.instructions(for: lead, routing: c.routingInstructions(for: lead))
-        XCTAssertTrue(text.contains("<routing_instructions>\n" + routing), text)
-        XCTAssertTrue(text.contains("Your goal has no project yet, so you route it"))
-        XCTAssertTrue(c.claudeContext(lead).contains(routing), "a Claude lead gets them with its prompt context")
-        XCTAssertTrue(Coordinator.goalOwnerInstructions.contains("pass any provider/model/effort they name"))
+        // The routing lead is told to read them, and the guide has them, worded for choosing this
+        // goal's project and next lead (#464).
+        XCTAssertEqual(c.routingInstructions(for: lead), "")
+        let text = c.currentInstructions(lead)
+        XCTAssertTrue(text.contains("Read ymux_guide with topic goal_routing before you choose or create its project"), text)
+        XCTAssertFalse(text.contains(routing))
+        let read = await c.executeTool(id: 1, params: ["threadId": lead.threadID, "callId": "guide", "tool": "ymux_guide", "arguments": ["topic": "goal_routing"]])
+        let guide = string((read["contentItems"] as? [Object])?.first?["text"])
+        XCTAssertTrue(guide.contains("<routing_instructions>") && guide.contains(routing), guide)
+        XCTAssertTrue(guide.contains("pass any provider") && guide.contains("leaves out projects the user archived"), guide)
         // Owners register the user's links (#263) in both providers' prompts, and don't prune them as "obsolete".
         for prompt in [text, c.claudeContext(lead)] {
             XCTAssertTrue(prompt.contains("Register each relevant link the user gives you"), prompt)
@@ -63,7 +66,6 @@ final class GoalRoutingLeadTests: XCTestCase {
         r = await update(["project_ids": [alpha.id], "provider": "codex", "model": "c1", "effort": "high", "ledger_message": "Routed to alpha (UI work)."])
         XCTAssertEqual(r["success"] as? Bool, true, failure(r))
         XCTAssertEqual(c.state.goals![0].ownerReplacementModelChoice, high)
-        XCTAssertEqual(c.routingInstructions(for: lead), "", "routing is done once the goal has a project")
 
         // The replacement starts in alpha with that model and gets no routing instructions.
         for _ in 0..<200 where c.goalOwner(c.state.goals![0]) == nil || c.goalOwner(c.state.goals![0])?.id == lead.id {
@@ -73,7 +75,6 @@ final class GoalRoutingLeadTests: XCTestCase {
         XCTAssertNotEqual(next.id, lead.id)
         XCTAssertEqual(next.projectID, alpha.id); XCTAssertEqual(next.modelChoice, high)
         XCTAssertNil(c.state.goals![0].ownerReplacementModelChoice, "used once")
-        XCTAssertEqual(c.routingInstructions(for: next), "")
-        XCTAssertFalse(Coordinator.instructions(for: next, routing: c.routingInstructions(for: next)).contains("routing_instructions"))
+        XCTAssertFalse(c.currentInstructions(next).contains("routing_instructions"))
     }
 }

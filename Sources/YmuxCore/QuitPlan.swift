@@ -28,8 +28,9 @@ public struct QuitPlan: Equatable, Sendable {
     ///   - open: the provider of each session with an open turn, including ones only waiting
     ///     for messages, which don't ask but are still interrupted.
     ///   - forRemoteGoals: how many of `working` do local tasks for remote goals.
+    ///   - subagentsOnly: how many of `working` have ended their own turn but not a Codex subagent's (#462).
     ///   - remoteHosts: whether any remote host is set up.
-    public init(working: [AgentProvider], open: [AgentProvider], codexConnected: Bool, forRemoteGoals: Int = 0, remoteHosts: Bool = false) {
+    public init(working: [AgentProvider], open: [AgentProvider], codexConnected: Bool, forRemoteGoals: Int = 0, subagentsOnly: Int = 0, remoteHosts: Bool = false) {
         interrupt = open.contains(where: \.terminalHosted) || (codexConnected && open.contains(.codex))
         let total = working.count, codex = working.filter { $0 == .codex }.count, claude = working.filter { $0 == .claude }.count, pi = working.filter { $0 == .pi }.count
         guard total > 0 else { question = nil; return }
@@ -38,6 +39,10 @@ public struct QuitPlan: Equatable, Sendable {
         if tasks > 0 {
             let subject = total == 1 ? "It is" : tasks == total ? (total == 2 ? "Both are" : "All \(total) are") : "\(tasks) of them \(tasks == 1 ? "is" : "are")"
             notes += " \(subject) doing \(tasks == 1 ? "a step that a remote goal" : "steps that remote goals") asked this Mac for; quitting stops \(tasks == 1 ? "that step" : "them") too, and \(tasks == 1 ? "its goal waits" : "their goals wait") for the result."
+        }
+        if subagentsOnly > 0 {
+            notes += total == 1 ? " Its own turn has ended, but a subagent it started is still running."
+                : " \(min(subagentsOnly, total)) of them \(subagentsOnly == 1 ? "has" : "have") ended \(subagentsOnly == 1 ? "its own turn, but a subagent it started is" : "their own turns, but subagents they started are") still running."
         }
         if remoteHosts { notes += " Goals on remote hosts aren't affected: their agents keep running there." }
         let service = "You can still quit: ymux will close its terminals and try to stop its verified Codex service; work may continue if it can't be stopped. Reconnect and inspect the sessions before sending more work."
@@ -65,11 +70,12 @@ public struct QuitPlan: Equatable, Sendable {
 extension Coordinator {
     /// The quit question and whether to interrupt, for this coordinator's sessions now.
     public var quitPlan: QuitPlan {
-        let working = sessionsWorkingForQuit
+        let working = sessionsWorkingForQuit, subagents = sessionsRunningSubagents
         return QuitPlan(working: working.map(\.provider),
-                        open: state.sessions.filter { $0.activeTurn != nil }.map(\.provider),
+                        open: state.sessions.filter { $0.activeTurn != nil || subagents.contains($0.id) }.map(\.provider),
                         codexConnected: client.connected,
                         forRemoteGoals: working.filter(doesLocalTaskForRemoteGoal).count,
+                        subagentsOnly: working.filter { $0.activeTurn == nil }.count,
                         remoteHosts: !(state.settings.remoteHosts ?? []).isEmpty)
     }
     /// Whether this Mac's session works in a local goal, or its subgoal, that a remote goal

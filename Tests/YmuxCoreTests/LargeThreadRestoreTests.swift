@@ -217,7 +217,8 @@ final class LargeThreadRestoreTests: XCTestCase {
         try await c.connect()
         XCTAssertTrue(c.client.connected)
         XCTAssertEqual(c.state.sessions.first { $0.threadID == "lead" }?.latestOutput, "Real answer")
-        XCTAssertEqual(server.methods(), ["thread/resume", "thread/turns/list", "thread/items/list"])
+        // Reconnecting to a host that kept running also asks which subagents it runs (#462).
+        XCTAssertEqual(server.methods().filter { $0 != "thread/loaded/list" }, ["thread/resume", "thread/turns/list", "thread/items/list"])
     }
 
     /// A provider change needs every item; they come a page at a time, none over the limit.

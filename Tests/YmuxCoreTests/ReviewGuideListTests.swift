@@ -12,7 +12,7 @@ final class ReviewGuideListTests: XCTestCase {
     }
 
     /// Saves the next version of a checkout's guide, as a lead does.
-    @MainActor private func save(_ c: Coordinator, lead: Session, goalID: String, repo: ReviewFixture, revises: Int? = nil, comments: [Object] = []) async throws -> String {
+    @MainActor private func save(_ c: Coordinator, lead: Session, goalID: String, repo: ReviewFixture, revises: Int? = nil, reopen: Any? = nil, comments: [Object] = []) async throws -> Object {
         let read = try await c.reviewTool("ymux_review_diff", manager: lead, args: ["goal_id": goalID, "worktree": repo.root.path, "base": "main"])
         let map = try XCTUnwrap(read as? Object)
         let review = try ReviewRepository.open(repo.root.path)
@@ -20,22 +20,25 @@ final class ReviewGuideListTests: XCTestCase {
         var args: Object = ["goal_id": goalID, "worktree": repo.root.path, "base": string(map["base"]), "head": string(map["head"]), "summary": "s",
                             "steps": [["title": "All", "explanation": "x", "units": units]]]
         if let revises { args["revises"] = revises }
+        if let reopen { args["reopen"] = reopen }
         if !comments.isEmpty { args["comments"] = comments }
         let saved = try await c.reviewTool("ymux_save_review_guide", manager: lead, args: args)
-        return string(try XCTUnwrap(saved as? Object)["guide_id"])
+        return try XCTUnwrap(saved as? Object)
     }
 
     /// A goal with a guide on each of three checkouts.
     @MainActor private func setup(_ c: Coordinator, dir: URL) async throws -> Setup {
         var lead = Session(projectID: "meta", title: "Lead", workspace: dir.path, manager: true); lead.threadID = "lead-thread"
+        lead.reviewToolRevision = Coordinator.reviewToolRevision
         c.state.sessions = [lead]
         let goal = try c.updateGoal(managerID: lead.id, args: ["title": "Long-running"])
         var repos: [ReviewFixture] = [], guides: [ReviewGuide] = []
         for _ in 0..<3 {
             let (repo, _, _, _) = try ReviewFixture.feature()
             repos.append(repo)
-            let id = try await save(c, lead: lead, goalID: goal.id, repo: repo)
-            guides.append(try XCTUnwrap(c.reviewGuide(id)))
+            let saved = try await save(c, lead: lead, goalID: goal.id, repo: repo, reopen: true)
+            XCTAssertNil(saved["review_status_note"], "reopen has no effect on a first save")
+            guides.append(try XCTUnwrap(c.reviewGuide(string(saved["guide_id"]))))
         }
         return Setup(lead: lead, goal: goal, guides: guides, repos: repos, dir: dir)
     }
@@ -71,10 +74,11 @@ final class ReviewGuideListTests: XCTestCase {
         XCTAssertEqual(restored.state.goals![0].listedReviewGuides.map(\.id), order)
         try restored.setReviewGuideRemoved(ids[1], true)
         let revised = try await save(restored, lead: s.lead, goalID: s.goal.id, repo: s.repos[2], revises: 1)
-        XCTAssertEqual(revised, ids[2])
+        XCTAssertEqual(string(revised["guide_id"]), ids[2])
         let (repo, _, _, _) = try ReviewFixture.feature()
         defer { try? FileManager.default.removeItem(at: repo.root) }
-        let added = try await save(restored, lead: s.lead, goalID: s.goal.id, repo: repo)
+        let saved = try await save(restored, lead: s.lead, goalID: s.goal.id, repo: repo)
+        let added = string(saved["guide_id"])
         let latest = restored.state.goals![0]
         XCTAssertEqual(latest.listedReviewGuides.map(\.id), [ids[2], ids[0], added])
         let received = HostWorkspaceMapping.goal(HostWorkspaceMapping.goal(latest), entries: [])
@@ -248,7 +252,7 @@ final class ReviewGuideListTests: XCTestCase {
         XCTAssertNoThrow(try c.setReviewGuideRemoved(s.guides[0].id, true))
     }
 
-    @MainActor func testAVersionWithNewUnitsListsADoneReviewAgainWithoutChangingTheChoice() async throws {
+    @MainActor func testChangedUnitsKeepReviewDoneUntilTheLeadReopensIt() async throws {
         let dir = directory()
         let c = try Coordinator(directory: dir)
         let s = try await setup(c, dir: dir); defer { s.cleanUp() }
@@ -257,8 +261,16 @@ final class ReviewGuideListTests: XCTestCase {
 
         try s.repos[0].write("Sources/Extra.swift", "struct Extra {}\n")
         try s.repos[0].commit("Add a change unit")
-        let saved = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[0], revises: 1)
-        XCTAssertEqual(saved, s.guides[0].id, "the same guide, not a new one")
+        let kept = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[0], revises: 1)
+        XCTAssertEqual(string(kept["review_status_note"]), "Kept the review marked done.")
+        XCTAssertNotNil(c.reviewGuide(s.guides[0].id)?.removedAt)
+        XCTAssertFalse(c.state.goals![0].listedReviewGuides.contains { $0.id == s.guides[0].id })
+
+        try s.repos[0].write("Sources/Extra.swift", "struct Extra { let count: Int }\n")
+        try s.repos[0].commit("Change the new declaration")
+        let saved = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[0], revises: 2, reopen: true)
+        XCTAssertEqual(string(saved["guide_id"]), s.guides[0].id)
+        XCTAssertEqual(string(saved["review_status_note"]), "Reopened the review.")
         XCTAssertEqual(c.state.goals![0].listedReviewGuides.map(\.id), s.guides.map(\.id))
         XCTAssertEqual(c.state.goals![0].shownReviewGuide?.id, s.guides[2].id, "the reviewer stays where they are")
         XCTAssertNotNil(c.reviewGuide(s.guides[0].id)?.unseenAt, "the new version marks the review unread (#309)")
@@ -266,7 +278,8 @@ final class ReviewGuideListTests: XCTestCase {
         // A version saved while the review is on screen arrives seen.
         c.markReviewGuideSeen(s.guides[2].id)
         c.ui.viewedReviewGuideID = s.guides[2].id
-        _ = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[2], revises: 1)
+        let alreadyOpen = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[2], revises: 1, reopen: true)
+        XCTAssertNil(alreadyOpen["review_status_note"])
         XCTAssertNil(c.reviewGuide(s.guides[2].id)?.unseenAt)
         c.ui.viewedReviewGuideID = nil
     }
@@ -329,7 +342,8 @@ final class ReviewGuideListTests: XCTestCase {
         try repo.commit("Advance main")
         try repo.git(["checkout", "feature"])
         try repo.git(["rebase", "main"])
-        _ = try await save(c, lead: s.lead, goalID: s.goal.id, repo: repo, revises: 1)
+        let saved = try await save(c, lead: s.lead, goalID: s.goal.id, repo: repo, revises: 1, reopen: false)
+        XCTAssertEqual(string(saved["review_status_note"]), "Kept the review marked done.")
 
         let rebased = try XCTUnwrap(c.reviewGuide(guide.id))
         let old = try XCTUnwrap(guide.latest), new = try XCTUnwrap(rebased.latest)
@@ -341,7 +355,7 @@ final class ReviewGuideListTests: XCTestCase {
         XCTAssertFalse(c.state.goals![0].listedReviewGuides.contains { $0.id == guide.id })
     }
 
-    @MainActor func testSameUnitsWithANewAgentQuestionBringBackADoneReview() async throws {
+    @MainActor func testNewQuestionKeepsReviewDoneUnlessTheLeadReopensIt() async throws {
         let dir = directory()
         let c = try Coordinator(directory: dir)
         let s = try await setup(c, dir: dir); defer { s.cleanUp() }
@@ -351,23 +365,147 @@ final class ReviewGuideListTests: XCTestCase {
 
         _ = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[0], revises: 1,
                            comments: [["step": 1, "kind": "nit", "text": "Consider a shorter name."]])
-        XCTAssertEqual(c.reviewGuide(id)?.removedAt, doneAt, "a nit does not require an answer")
-        _ = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[0], revises: 2,
-                           comments: [["step": 1, "kind": "question", "text": "Which callers rely on this behavior?"]])
+        XCTAssertEqual(c.reviewGuide(id)?.removedAt, doneAt)
+        let saved = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[0], revises: 2,
+                                   comments: [["step": 1, "kind": "question", "text": "Which callers rely on this behavior?"]])
+        XCTAssertEqual(string(saved["review_status_note"]), "Kept the review marked done. The user won't see the new question in the sidebar unless the review is reopened.")
         let updated = try XCTUnwrap(c.reviewGuide(id))
         XCTAssertEqual(updated.latest?.unitKeys, s.guides[0].latest?.unitKeys)
         XCTAssertEqual(updated.comments.last?.kind, "question")
-        XCTAssertNil(updated.removedAt)
+        XCTAssertEqual(updated.removedAt, doneAt)
+        XCTAssertFalse(c.state.goals![0].listedReviewGuides.contains { $0.id == id })
+
+        let reopened = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[0], revises: 3, reopen: true)
+        XCTAssertEqual(string(reopened["review_status_note"]), "Reopened the review.")
+        XCTAssertEqual(c.reviewGuide(id)?.latest?.unitKeys, updated.latest?.unitKeys)
+        XCTAssertNil(c.reviewGuide(id)?.removedAt)
         XCTAssertTrue(c.state.goals![0].listedReviewGuides.contains { $0.id == id })
     }
 
-    @MainActor func testTheLeadsToolsStillReachARemovedGuide() async throws {
+    @MainActor func testDiffReportsDoneOnlyWhileTheReviewIsDone() async throws {
         let dir = directory()
         let c = try Coordinator(directory: dir)
         let s = try await setup(c, dir: dir); defer { s.cleanUp() }
-        try c.setReviewGuideRemoved(s.guides[0].id, true)
-        let read = try await c.reviewTool("ymux_review_diff", manager: s.lead, args: ["goal_id": s.goal.id, "worktree": s.repos[0].root.path, "base": "main"])
-        XCTAssertEqual(string(try XCTUnwrap(read as? Object)["worktree"]), s.repos[0].root.path)
-        XCTAssertNotNil(c.reviewGuide(s.guides[0].id)?.removedAt, "reading isn't new work for the reviewer")
+        let id = s.guides[0].id
+        func read(_ extra: Object = [:]) async throws -> Object {
+            var args: Object = ["goal_id": s.goal.id, "worktree": s.repos[0].root.path, "base": "main"]
+            args.merge(extra) { _, new in new }
+            let result = try await c.reviewTool("ymux_review_diff", manager: s.lead, args: args)
+            return try XCTUnwrap(result as? Object)
+        }
+        let listed = try await read()
+        XCTAssertNil(listed["review_status_note"])
+
+        try c.setReviewGuideRemoved(id, true)
+        let done = try await read()
+        XCTAssertEqual(string(done["worktree"]), s.repos[0].root.path)
+        let notice = "The user marked this review done. It stays done unless you save with reopen: true."
+        XCTAssertEqual(string(done["review_status_note"]), notice)
+        let files = try await read(["files": ["README.md"]])
+        XCTAssertEqual(string(files["review_status_note"]), notice)
+        XCTAssertNotNil(c.reviewGuide(id)?.removedAt, "reading leaves it done")
+
+        try c.setReviewGuideRemoved(id, false)
+        try c.setReviewGuideHidden(id, true)
+        let hidden = try await read()
+        XCTAssertNil(hidden["review_status_note"], "hidden is a separate choice")
+    }
+
+    @MainActor func testReopenRejectsNonBooleansWithoutSaving() async throws {
+        let tool = try XCTUnwrap(Coordinator.goalTools.first { string($0["name"]) == "ymux_save_review_guide" })
+        let schema = object(tool["inputSchema"])
+        XCTAssertEqual(string(object(object(schema["properties"])["reopen"])["type"]), "boolean")
+        XCTAssertFalse((schema["required"] as? [String] ?? []).contains("reopen"))
+
+        let dir = directory()
+        let c = try Coordinator(directory: dir)
+        let s = try await setup(c, dir: dir); defer { s.cleanUp() }
+        let id = s.guides[0].id
+        try c.setReviewGuideRemoved(id, true)
+        c.flushSaves()
+        let before = try XCTUnwrap(c.reviewGuide(id))
+
+        for invalid in [1, 0, "true", NSNull()] as [Any] {
+            do {
+                _ = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[0], revises: 1, reopen: invalid)
+                XCTFail("Accepted invalid reopen value \(invalid)")
+            } catch {
+                XCTAssertEqual(error.localizedDescription, "reopen must be a boolean.")
+            }
+        }
+        XCTAssertEqual(c.reviewGuide(id), before)
+        let stored = try StoreReadback.snapshot(dir.appendingPathComponent("ymux.sqlite"))
+        XCTAssertEqual(stored.goals?.first?.reviewGuides?.first, before)
+    }
+
+    @MainActor func testReopeningADoneReviewKeepsItHidden() async throws {
+        let dir = directory()
+        let c = try Coordinator(directory: dir)
+        let s = try await setup(c, dir: dir); defer { s.cleanUp() }
+        let id = s.guides[0].id
+        try c.setReviewGuideHidden(id, true)
+        let hiddenAt = try XCTUnwrap(c.reviewGuide(id)?.hiddenAt)
+        try c.setReviewGuideRemoved(id, true)
+        XCTAssertNotNil(c.reviewGuide(id)?.removedAt)
+        let saved = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[0], revises: 1, reopen: true)
+        XCTAssertEqual(string(saved["review_status_note"]), "Reopened the review. It is still hidden from the sidebar.")
+        XCTAssertNil(c.reviewGuide(id)?.removedAt)
+        XCTAssertEqual(c.reviewGuide(id)?.hiddenAt, hiddenAt)
+        XCTAssertFalse(c.state.goals![0].listedReviewGuides.contains { $0.id == id })
+    }
+
+    @MainActor func testFailedReopenRestoresDoneState() async throws {
+        let dir = directory()
+        let c = try Coordinator(directory: dir)
+        let s = try await setup(c, dir: dir); defer { s.cleanUp() }
+        let id = s.guides[0].id
+        try c.setReviewGuideRemoved(id, true)
+        c.flushSaves()
+        let before = try XCTUnwrap(c.reviewGuide(id))
+        let database = dir.appendingPathComponent("ymux.sqlite")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(database.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let installed = sqlite3_exec(db, "CREATE TRIGGER fail_review_save BEFORE UPDATE ON meta BEGIN SELECT RAISE(ABORT,'fixture'); END", nil, nil, nil)
+        XCTAssertEqual(installed, SQLITE_OK)
+        guard installed == SQLITE_OK else { return }
+        do {
+            _ = try await save(c, lead: s.lead, goalID: s.goal.id, repo: s.repos[0], revises: 1, reopen: true)
+            XCTFail("The save must fail")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("fixture"), error.localizedDescription)
+        }
+        XCTAssertEqual(c.reviewGuide(id)?.versions, before.versions)
+        XCTAssertEqual(c.reviewGuide(id)?.removedAt, before.removedAt)
+        XCTAssertFalse(c.state.goals![0].listedReviewGuides.contains { $0.id == id })
+        let stored = try StoreReadback.snapshot(database)
+        XCTAssertEqual(stored.goals?.first?.reviewGuides?.first, before)
+    }
+
+    @MainActor func testOlderCodexThreadKeepsDoneAndGetsAWorkingReviewLink() async throws {
+        let dir = directory()
+        let c = try Coordinator(directory: dir)
+        let s = try await setup(c, dir: dir); defer { s.cleanUp() }
+        var lead = s.lead
+        lead.reviewToolRevision = Coordinator.reopenReviewToolRevision - 1
+        let id = s.guides[0].id
+        try c.setReviewGuideRemoved(id, true)
+
+        try s.repos[0].write("Sources/Extra.swift", "struct Extra {}\n")
+        try s.repos[0].commit("Add new code")
+        let args: Object = ["goal_id": s.goal.id, "worktree": s.repos[0].root.path, "base": "main"]
+        let read = try await c.reviewTool("ymux_review_diff", manager: lead, args: args) as! Object
+        XCTAssertTrue(string(read["review_status_note"]).contains("This Codex thread lacks reopen."))
+        let saved = try await save(c, lead: lead, goalID: s.goal.id, repo: s.repos[0], revises: 1)
+        XCTAssertEqual(string(saved["review_status_note"]), "Kept the review marked done. This Codex thread lacks reopen. If the user needs to look again, link review_link in a human action.")
+        XCTAssertNotNil(c.reviewGuide(id)?.removedAt)
+
+        let action = "Review [the guide](\(string(saved["review_link"])))"
+        let linkID = try XCTUnwrap(LedgerMarkdown.reviewGuideIDs(in: action).first)
+        XCTAssertEqual(linkID, id)
+        XCTAssertEqual(c.view.reviewGuide(linkID)?.latest?.number, 2, "the link resolves even when the sidebar omits the review")
+        // NextWorkspaceView.openReview uses this action when opening a link to a done review.
+        try c.setReviewGuideRemoved(linkID, false)
+        XCTAssertTrue(c.state.goals![0].listedReviewGuides.contains { $0.id == id })
     }
 }

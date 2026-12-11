@@ -100,6 +100,7 @@ enum HostWorkspaceMapping {
         var entry = GoalLedgerEntry(id: e.id, author: e.author, authorID: e.authorID, kind: e.kind, body: e.markdown, actions: e.actions, quotedAction: e.quotedAction,
                                     createdAt: e.createdAt, revision: e.revision, editedAt: e.editedAt, deletedAt: e.deletedAt)
         entry.actionChoices = e.actionChoices
+        entry.contextResends = e.contextResends
         return entry
     }
 

@@ -126,8 +126,11 @@ import YmuxProtocol
         XCTAssertEqual(goal.projectIDs, [])
         let router = try XCTUnwrap(c.goalOwner(goal))
         XCTAssertEqual(router.projectID, c.state.settings.metaProject)
-        XCTAssertEqual(c.routingInstructions(for: router), routing)
-        XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains(routing), "The provider receives the routing instructions")
+        // It's told to read them with its guide, from the first prompt (#464).
+        let sent = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertTrue(sent.contains("topic goal_routing before you choose the goal's project"), sent)
+        let guide = await c.executeTool(id: 1, params: ["threadId": router.threadID, "callId": "guide", "tool": "ymux_guide", "arguments": ["topic": "goal_routing"]])
+        XCTAssertTrue(jsonText(guide).contains(routing), "and reads the user's instructions there")
         let beta = try XCTUnwrap(c.projects.first { $0.name == "Beta" })
         let routed = try result(await call(c, router, ["goal_id": id, "expected_revision": goal.revision, "project_ids": [beta.id]]))
         XCTAssertEqual(routed["project_ids"] as? [String], [beta.id])

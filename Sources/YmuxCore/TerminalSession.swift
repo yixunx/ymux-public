@@ -81,21 +81,26 @@ extension Coordinator {
         if method == "turn/start" || method == "turn/steer" {
             try validateGoalSessionProject(session)
             (forwarded, sendsPolicy) = turnParameters(forwarded, session: session)
-            var context = object(forwarded["additionalContext"])
-            addModelGuidance(session, to: &context)
-            if !context.isEmpty { forwarded["additionalContext"] = context }
         }
+        let offered = method == "turn/start" || method == "turn/steer"
+            ? codexContextOffered(session, params: forwarded, sendsPolicy: sendsPolicy) : nil
         if method == "turn/start" {
             // Terminal input is explicit human input. Paused/completed goals
             // still fence manager dispatch and tools, not this conversation.
             guard canStartWork, !inFlight.contains(id), !switchingModels.contains(id), session.activity == "Idle", session.activeTurn == nil else { throw YmuxError.message("Wait for this session to finish or reconnect before starting a new turn") }
             let result = try await terminalTurn(id, params: forwarded)
-            if sendsPolicy { notePolicy(session, threadID: session.threadID, viaTurn: true) }
+            noteCodexContextAccepted(session, offered: offered, sendsPolicy: sendsPolicy, turnID: string(object(result["turn"])["id"]))
             return result
         }
         if method == "thread/resume" { await unloadingThreads[id]?.value }
         let result = try await client.call(method, forwarded, timeout: 120)
-        if sendsPolicy { notePolicy(session, threadID: session.threadID, viaTurn: true) }
+        if method == "thread/rollback", let index = state.sessions.firstIndex(where: { $0.id == session.id }) {
+            invalidateApplicationContext(index, threadID: session.threadID, cause: .rolledBack)
+        }
+        if method == "turn/steer" {
+            noteCodexContextAccepted(session, offered: offered, sendsPolicy: sendsPolicy,
+                                     turnID: result["turnId"] as? String ?? session.activeTurn ?? "")
+        }
         // Steering typed in the goal manager's or quick chat's terminal is the user's message too (#280, #303).
         if method == "turn/steer", recordDiscussionUserMessage(id, text: (params["input"] as? [Object] ?? []).filter { string($0["type"]) == "text" }.map { string($0["text"]) }.joined(separator: "\n"), typed: true) != nil { saveUI() }
         if method == "thread/resume" { deferredThreads.remove(id); reconcileObservedThread(object(result["thread"]), sessionID: id); try persist("terminal.resumed") }
@@ -123,10 +128,10 @@ extension Coordinator {
             try? persist("terminal.turn_unknown"); throw error
         }
     }
-    static func terminalStartParameters(_ session: Session, requested: Object, model: String, effective: Object = [:], routing: String = "", localTasks: Bool = false, conditions: InstructionConditions = .all) throws -> Object {
+    static func terminalStartParameters(_ session: Session, requested: Object, model: String, effective: Object = [:], routing: String = "", localTasks: Bool = false) throws -> Object {
         // Preserve model choices and the current provider permission policy.
         // /clear must not fall back to the terminal default cwd=/ or permissions.
-        var params = startParameters(session, model: model, routing: routing, localTasks: localTasks, conditions: conditions)
+        var params = startParameters(session, model: model, routing: routing, localTasks: localTasks)
         for key in ["model", "modelProvider", "serviceTier", "config", "baseInstructions", "historyMode"] {
             if let value = requested[key], !(value is NSNull) { params[key] = value }
         }
@@ -155,7 +160,7 @@ extension Coordinator {
             }
             params["config"] = config
         }
-        if hasInstructions(session) { params["developerInstructions"] = instructions(for: startedSession(session), routing: routing, conditions: conditions) }
+        if hasInstructions(session) { params["developerInstructions"] = instructions(for: startedSession(session), routing: routing) }
         let tools = dynamicTools(for: session, localTasks: localTasks)
         if !tools.isEmpty { params["dynamicTools"] = tools }
         return params
@@ -179,7 +184,7 @@ extension Coordinator {
         let receipt = ActionReceipt(sessionID: id, operation: "terminal.\(method)", detail: "Previous thread: \(current.threadID)")
         state.receipts.append(receipt); state.receipts = Array(state.receipts.suffix(300)); try persist("terminal.thread_requested")
         do {
-            var forwarded = try Self.terminalStartParameters(current, requested: params, model: state.settings.model, effective: effective, routing: routingInstructions(for: current), localTasks: offersLocalTasks, conditions: instructionConditions(for: current))
+            var forwarded = try Self.terminalStartParameters(current, requested: params, model: state.settings.model, effective: effective, routing: routingInstructions(for: current), localTasks: offersLocalTasks)
             if method == "thread/fork" {
                 forwarded.removeValue(forKey: "dynamicTools"); forwarded.removeValue(forKey: "historyMode")
                 // A fork keeps its source's tools, so it keeps the instructions that match them.

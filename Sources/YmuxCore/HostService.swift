@@ -532,6 +532,7 @@ public struct HostCaller: Sendable, Equatable {
         var entry = HostAPI.Entry(id: e.id, author: e.author, authorID: e.authorID, kind: e.kind, markdown: e.body, actions: e.actions, quotedAction: e.quotedAction,
                                   createdAt: e.createdAt, editedAt: e.editedAt, deletedAt: e.deletedAt, revision: e.revision ?? 0)
         entry.actionChoices = e.actionChoices.flatMap { $0.isEmpty ? nil : $0 }
+        entry.contextResends = e.contextResends
         return entry
     }
     /// The fixed answers of a goal's open requests, as the wire sends them (#400).

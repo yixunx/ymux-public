@@ -20,8 +20,8 @@ public struct ReviewGuide: Codable, Identifiable, Equatable, Sendable {
     public var pullRequest: ReviewPullRequest?
     /// When the reviewer marked the review done (#309; "removed from the list" in #248): its
     /// sidebar item goes away and its unread mark clears. The reviewer can bring it back
-    /// manually or by opening a link. A reply that asks the reviewer to answer, or a version
-    /// with a changed set of diff unit keys or a new agent question, also clears done (#370).
+    /// manually or by opening a link. A reply that asks the reviewer to answer or a save
+    /// with reopen: true also clears done (#460).
     /// While done, later unread marks appear only on the review in the goal's Reviews tab.
     public var removedAt: Date?
     /// When the reviewer hid the review from the sidebar (#323): not ready to review yet, or

@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// Guided reviews (#188): the lead's tools and the reviewer's actions. Git runs
 /// off the main actor; state changes happen on it and save before returning.
@@ -103,7 +104,7 @@ import Foundation
             let branch = repo.branch()
             return await (repo, baseRef, base, head, branch, diff, uncommitted, files, pr)
         }.value
-        let existing = goal.reviewGuides?.first { $0.worktree == loaded.repo.path }
+        let existing = try ownedGoal(goal.id, managerID: manager.id).reviewGuides?.first { $0.worktree == loaded.repo.path }
         let assignment = existing?.latest.map { ReviewGuides.assign($0, to: loaded.diff, head: loaded.head, lines: { loaded.files[loaded.head + ":" + $0] }) }
         let chosen = wanted.map { names in loaded.diff.files.indices.filter { names.contains(loaded.diff.files[$0].path) || names.contains(loaded.diff.files[$0].displayPath) } }
         // Test and code lines (#448), with the latest version's marks.
@@ -115,6 +116,13 @@ import Foundation
                               "added_lines": loaded.diff.addedCount, "removed_lines": loaded.diff.removedCount,
                               "test_lines": ["added": split.test.added, "removed": split.test.removed] as Object,
                               wanted == nil ? "unit_map" : "diff": listing.text, "next_unit": listing.next as Any? ?? NSNull()]
+        if existing?.removedAt != nil {
+            var note = "The user marked this review done. It stays done unless you save with reopen: true."
+            if !Self.hasReopenReviewOption(manager) {
+                note += " This Codex thread lacks reopen. If the user needs to look again, link the review in a human action."
+            }
+            result["review_status_note"] = note
+        }
         switch loaded.pr {
         case .open(let pr, _):
             result["checkout_pr_url"] = Self.quoted(pr.url)
@@ -196,6 +204,13 @@ import Foundation
     func saveReviewGuideTool(manager: Session, args: Object, now: Date = Date()) async throws -> Object {
         let goalID = string(args["goal_id"])
         let startingGoal = try ownedGoal(goalID, managerID: manager.id)
+        let reopen: Bool
+        if let value = args["reopen"] {
+            guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                throw YmuxError.message("reopen must be a boolean.")
+            }
+            reopen = number.boolValue
+        } else { reopen = false }
         let folder = string(args["worktree"]), baseName = string(args["base"]), headName = string(args["head"])
         guard !baseName.isEmpty, !headName.isEmpty else { throw YmuxError.message("Pass base and head exactly as ymux_review_diff returned them") }
         let inputs = try ReviewStepInput.parse(args["steps"])
@@ -354,14 +369,9 @@ import Foundation
         if current == nil { guide.createdAt = now }
         guide.versions.append(version)
         guide.comments += comments
-        // Compare content keys with the latest published version, even on a rewrite.
-        // Rebasing can move both commits and reorder units without changing the work to review.
-        // A new agent question (kind: question) also needs the reviewer even on the same diff.
         let previousRemoval = guide.removedAt
-        if previousRemoval != nil, let latest = current?.latest,
-           Set(latest.savedUnitKeys) != Set(version.savedUnitKeys) || comments.contains(where: { $0.kind == "question" }) {
-            guide.removedAt = nil
-        }
+        let reopened = previousRemoval != nil && reopen
+        if reopened { guide.removedAt = nil }
         let previousPR = guide.pullRequest
         if let pullRequest { guide.pullRequest = pullRequest }
         let previousTitle = guide.title
@@ -397,7 +407,7 @@ import Foundation
                     let ids = Set(comments.map(\.id))
                     state.goals?[p.goal].reviewGuides?[p.guide].comments.removeAll { ids.contains($0.id) }
                     if pullRequest != nil, state.goals?[p.goal].reviewGuides?[p.guide].pullRequest == pullRequest { state.goals?[p.goal].reviewGuides?[p.guide].pullRequest = previousPR }
-                    if previousRemoval != nil, guide.removedAt == nil, state.goals?[p.goal].reviewGuides?[p.guide].removedAt == nil {
+                    if reopened, state.goals?[p.goal].reviewGuides?[p.guide].removedAt == nil {
                         state.goals?[p.goal].reviewGuides?[p.guide].removedAt = previousRemoval
                     }
                     if !title.isEmpty, state.goals?[p.goal].reviewGuides?[p.guide].title == title { state.goals?[p.goal].reviewGuides?[p.guide].title = previousTitle }
@@ -415,10 +425,22 @@ import Foundation
                 "title": guide.title.map { $0 + (title.isEmpty && previousTitle != nil ? " (kept from an earlier version)" : "") } ?? "none: the user's sidebar names the review after its first step. Pass title on the next version.",
                 "review_link": guide.link,
                 "note": (warnings.isEmpty ? "Saved." : "Saved with warnings; fix them and save a revision, or explain in the guide why they don't apply.") +
-                    (current == nil ? "" : " A done review returns to the sidebar if the new version changes the set of diff units or adds an agent question. A version with the same changes, for example after a rebase, otherwise leaves it done.") +
                     (goal.humanActions.contains { $0.contains(guide.link) }
                         ? " The goal's human action already links this guide and the link works for every version, so leave it as it is. The page offers this version to the user; mention it in the discussion only if they asked for it with a <review_update_request> or it holds new work beyond their comments."
                         : " Link the guide from the human action that asks the user to review the code, for example [guided review](\(guide.link)).")]
+        if previousRemoval != nil {
+            var note = reopened ? "Reopened the review." : "Kept the review marked done."
+            if reopened, guide.hiddenAt != nil {
+                note += " It is still hidden from the sidebar."
+            }
+            if !reopened, comments.contains(where: { $0.kind == "question" }) {
+                note += " The user won't see the new question in the sidebar unless the review is reopened."
+            }
+            if !reopened, !Self.hasReopenReviewOption(manager) {
+                note += " This Codex thread lacks reopen. If the user needs to look again, link review_link in a human action."
+            }
+            result["review_status_note"] = note
+        }
         if !keptFields.isEmpty, let revises { result["kept"] = keptFields.joined(separator: ", ") + " from version \(revises)" }
         // What the reviewer's page counts (#448), so the lead can check its marks.
         let resolved = ReviewTestCode.resolve(version.testMarks, diff: loaded.diff)
@@ -1119,10 +1141,17 @@ import Foundation
     /// ymux_list_projects' include_archived (#298); 6 added a remote host's leads'
     /// ymux_request_local_task (#313); 7 added ymux_cancel_local_task (#333); 8 added ymux_guide (#394); 9 added ymux_update_goal's
     /// action_choices (#400); 10 added ymux_list_triggers, ymux_propose_trigger and
-    /// external_checks[].trigger.
+    /// external_checks[].trigger; 13 added reopen to ymux_save_review_guide (#460); 14 added ymux_guide's
+    /// review_comments, background_goals and goal_routing topics (#464).
     /// A Codex thread keeps the tools it started with.
     nonisolated static let deleteReviewsToolRevision = 12
-    nonisolated static let reviewToolRevision = deleteReviewsToolRevision
+    nonisolated static let reopenReviewToolRevision = 13
+    nonisolated static let goalGuideToolRevision = 14
+    nonisolated static let reviewToolRevision = goalGuideToolRevision
+
+    private static func hasReopenReviewOption(_ session: Session) -> Bool {
+        session.provider != .codex || (session.reviewToolRevision ?? 0) >= reopenReviewToolRevision
+    }
     nonisolated static let asksUserToolRevision = 2, scheduledGoalToolRevision = 3, remoteHostToolRevision = 4, projectArchiveToolRevision = 5, localTaskToolRevision = 6, cancelLocalTaskToolRevision = 7, guideToolRevision = 8, actionChoicesToolRevision = 9, triggerToolRevision = 10, forwardToolRevision = 11
 
     /// The goal-review reasons of review feedback; a prompt that carries the

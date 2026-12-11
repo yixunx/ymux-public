@@ -34,6 +34,12 @@ public struct SeenReview: Codable, Equatable {
     public var threadID: String
     public var messages: [String]
 }
+/// The `ymux_guide` topics a conversation has read (#464), so prompts name only those it lacks.
+/// Forgotten like `SeenReview`.
+struct ReadGuides: Codable, Equatable {
+    var threadID: String
+    var topics: [String]
+}
 public struct Session: Codable, Identifiable, Equatable {
     public var id = UUID().uuidString
     public var projectID: String
@@ -61,6 +67,8 @@ public struct Session: Codable, Identifiable, Equatable {
     /// The application context Claude's current conversation already holds, so
     /// a reconnect (an app or Claude Code restart) does not send it again.
     public var claudeHeldContext: HeldContext?
+    var contextHistory: ApplicationContextHistory?
+    var claudeCompaction: ClaudeCompactionState?
     /// The prompt that started Claude's latest turn, as its conversation's history names it (#384).
     var claudeTurnPrompt: ClaudeTurnPrompt?
     var claudePermissionMode: ClaudePermissionMode?
@@ -75,6 +83,7 @@ public struct Session: Codable, Identifiable, Equatable {
     public var isHibernated: Bool { hibernatedAt != nil && provider == .claude && !archived && !isHistoryOnly }
     public var seenDiscussion: SeenDiscussion?
     public var seenReview: SeenReview?
+    var readGuides: ReadGuides?
     public var provider: AgentProvider { modelChoice?.provider ?? .codex }
     public var threadStartedAt: Date?
     public var manager = false

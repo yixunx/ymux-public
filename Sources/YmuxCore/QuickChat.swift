@@ -115,7 +115,7 @@ import Foundation
         let text: Object = ["type": "string"]
         return [["name": quickChatHandoffTool,
                  "description": "Hand this discussion to the ymux goal manager so it can create a goal from it. Use only when the user asks you to hand off, create a goal, or pass the discussion on. The manager cannot read this conversation, so the summary must stand alone.",
-                 "inputSchema": ["type": "object", "properties": ["title": text, "summary": text], "required": ["summary"], "additionalProperties": false]]] + guideTools
+                 "inputSchema": ["type": "object", "properties": ["title": text, "summary": text], "required": ["summary"], "additionalProperties": false]]] + guideTools([inlineAppTopic])
     }
     static var quickChatInstructions: String { quickChatInstructions(guide: true) }
     static func quickChatInstructions(guide: Bool) -> String {

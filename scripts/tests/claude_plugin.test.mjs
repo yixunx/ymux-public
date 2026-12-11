@@ -11,12 +11,15 @@ const skipNotice = readFileSync('Sources/YmuxCore/ClaudeTurnEnds.swift', 'utf8')
 const plugin = source.split('static let plugin = #"""')[1].split('"""#')[0].replace('\\#(jsonText(PromptAuthor.personOrigins))', origins)
   .replace('\\#(jsonText(ClaudeTurnHistory.skippedHookNotice))', JSON.stringify(skipNotice));
 let serial = 0;
-async function fixture({messages = [], failCheckpoint = false, failCompletion = false, failReadySnapshot = false, checkpointGate = null, resultTimeouts = 0, resultError = null, turnEnds = undefined, saveFails = false, noAnswer = []} = {}) {
-  const files = {}, order = [];
+async function fixture({messages = [], failCheckpoint = false, failCompletion = false, failReadySnapshot = false, checkpointGate = null, resultTimeouts = 0, resultError = null, turnEnds = undefined, saveFails = false, noAnswer = [], dropFirstSubmit = false, typedContext = '', heldContext} = {}) {
+  const files = {}, order = [], submitted = [];
   const events = [], hooks = new Map(), timers = [], later = [], requests = [], chunks = [];
-  let command = null, submissions = 0, snapshotCount = 0, fsWrites = 0;
+  let compactedAt, promptContext, command = null, submissions = 0, snapshotCount = 0, fsWrites = 0;
   const register = (await import('data:text/javascript;base64,' + Buffer.from('const connection = {url:"http://test/session", token:"test", binding:"binding", snapshot:"/test/transcript.json", turnEnds:' + JSON.stringify(turnEnds) + '};\n' + plugin + '\n// ' + serial++).toString('base64'))).register;
-  register((name, hook) => { hooks.set(name, hook); return {catch() {}}; });
+  register((name, options, hook) => {
+    hooks.set(hook ? name + ':' + options.door : name, hook ?? options);
+    return {catch() {}};
+  });
   const $ = {
     session: {id: async () => 'thread', messages: async () => messages},
     fs: {write: async (path, text) => {
@@ -27,14 +30,19 @@ async function fixture({messages = [], failCheckpoint = false, failCompletion = 
     }},
     tool: {register: async () => {}},
     clock: {every: (_, fn) => timers.push(fn), after: (_, fn) => later.push(fn)},
-    prompt: {submit: async () => { submissions++; await fire('turn.start', {turnId: 'next'}); return {}; }},
+    prompt: {submit: async ({text}) => {
+      submissions++; submitted.push(text);
+      if (dropFirstSubmit && submissions === 1) return {drop:'fixture refusal'};
+      await fire('turn.start', {turnId: 'next'}); return {};
+    }},
     http: {fetch: async (url, opts) => {
       assert.ok(Buffer.byteLength(opts.body) < 4_000_000, 'bounded UTF-8 request');
       const body = JSON.parse(opts.body), op = url.split('/').at(-1); requests.push({op, body}); order.push(op === 'event' ? body.kind : op);
       if (noAnswer.includes(op)) throw new Error('$.http.fetch(' + url + ') aborted: no complete answer within 30000ms');
       let response = {};
-      if (op === 'ready') response = {configuration:{}, tools:[]};
-      if (op === 'prompt') response = {configuration:{}, context:''};
+      if (op === 'ready') response = {configuration:{}, tools:[], heldContext, heldContextSince: 1};
+      if (op === 'prompt') response = {configuration:{}, context:typedContext, contextParts:'fixture parts', promptContext, compactedAt};
+      if (op === 'context-check') response = {compactedAt};
       if (op === 'checkpoint-start') {
         snapshotCount++; chunks.length = 0;
         if (failCheckpoint || (failReadySnapshot && snapshotCount === 1)) throw new Error('disk unavailable');
@@ -54,8 +62,8 @@ async function fixture({messages = [], failCheckpoint = false, failCompletion = 
       return {ok:true, text:JSON.stringify(response)};
     }}
   };
-  async function fire(name, e = {}) { return hooks.get(name)($, e, async x => x); }
-  return {fire, files, order, events, requests, chunks, timers, later, setCommand: x => command = x, submissions: () => submissions};
+  async function fire(name, e = {}, next = async x => x) { return hooks.get(name)($, e, next); }
+  return {fire, files, order, events, requests, chunks, timers, later, submitted, setCommand: x => command = x, setPromptContext: x => promptContext = x, compact: x => compactedAt = x, submissions: () => submissions};
 }
 
 test('checkpoint failure still reports completion and permits the next instruction', async () => {
@@ -185,4 +193,148 @@ test('a turn end that cannot be saved is still reported, and an older ymux saves
     assert.equal(f.events.filter(x => x.kind === 'completed').length, 1);
     assert.deepEqual(f.files, {});
   }
+});
+
+test('context from an app prompt is reported only after an accepted submit', async () => {
+  const f = await fixture({dropFirstSubmit:true});
+  await f.fire('session.start');
+  f.setCommand({id:'dropped', operation:'prompt', text:'first', context:'same context'});
+  await f.timers[0](); await f.later.shift()();
+  f.setCommand({id:'accepted', operation:'prompt', text:'second', context:'same context', contextParts:'fixture parts'});
+  await f.timers[0]();
+  assert.equal(f.requests.filter(x => x.op === 'context').length, 0);
+  await f.later.shift()();
+  f.setCommand(null);
+  await f.timers[0](); await f.timers[0]();
+  const reports = f.requests.filter(x => x.op === 'context');
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].body.text, 'same context');
+  assert.equal(reports[0].body.contextParts, 'fixture parts');
+  assert.equal(reports[0].body.turnId, 'next');
+  assert.ok(reports[0].body.receipt);
+});
+
+test('typed context waits for its turn and compaction clears the held context', async () => {
+  const f = await fixture({typedContext:'role guidance'});
+  await f.fire('session.start');
+  await f.fire('prompt.submit', {text:'dropped'}, async () => ({drop:'fixture refusal'}));
+  await f.timers[0]();
+  assert.equal(f.requests.filter(x => x.op === 'context').length, 0);
+  const accepted = await f.fire('prompt.submit', {text:'typed'});
+  assert.deepEqual(accepted.context, ['role guidance']);
+  await f.fire('turn.start', {turnId:'typed'});
+  await f.timers[0]();
+  const held = await f.fire('prompt.submit', {text:'same', turnId:'typed'});
+  assert.deepEqual(held.context, []);
+  await f.fire('session.compact');
+  const reports = f.requests.filter(x => x.op === 'context');
+  assert.deepEqual(reports.map(x => [x.body.text, x.body.turnId]), [['role guidance','typed'], [null,undefined]]);
+});
+
+test('context for one prompt goes with each prompt and is never held (#464)', async () => {
+  const f = await fixture({typedContext:'role guidance'}), block = text => '\n\n<ymux-application-context>\n' + text + '\n</ymux-application-context>';
+  await f.fire('session.start');
+  f.setPromptContext('1 message waits');
+  assert.deepEqual((await f.fire('prompt.submit', {text:'one', context:['a hook']})).context, ['a hook', 'role guidance', '1 message waits']);
+  await f.fire('turn.start', {turnId:'one'}); await f.timers[0]();
+  f.setPromptContext('2 messages wait');
+  assert.deepEqual((await f.fire('prompt.submit', {text:'two'})).context, ['2 messages wait']);
+  await f.fire('turn.start', {turnId:'two'}); await f.fire('turn.complete', {turnId:'two', answer:'done'});
+  f.setCommand({id:'app', operation:'prompt', text:'from the app', context:'role guidance', promptContext:'3 messages wait'});
+  await f.timers[0](); await f.later.at(-1)();
+  assert.equal(f.submitted.at(-1), 'from the app' + block('3 messages wait'));
+  f.setCommand({id:'changed', operation:'prompt', text:'again', context:'new guidance', promptContext:'3 messages wait'});
+  await f.fire('turn.complete', {turnId:'next', answer:'done'});
+  await f.timers[0](); await f.later.at(-1)();
+  assert.equal(f.submitted.at(-1), 'again' + block('new guidance') + block('3 messages wait'));
+  f.setCommand(null); await f.fire('turn.start', {turnId:'last'}); await f.timers[0]();
+  assert.deepEqual(f.requests.filter(x => x.op === 'context').map(x => x.body.text), ['role guidance', 'new guidance']);
+});
+
+test('pi reports context only when the transformed user message enters its run', async () => {
+  const source = readFileSync('Sources/YmuxCore/PiExtension.swift', 'utf8');
+  const script = source.split('static let piExtension = #"""')[1].split('"""#')[0];
+  const prefix = 'const connection = {url:"http://test/session", token:"test", binding:"binding", tools:[]};\n';
+  const register = (await import('data:text/javascript;base64,' + Buffer.from(prefix + script).toString('base64'))).default;
+  const hooks = new Map(), events = [];
+  let promptContext;
+  register({on: (event, fn) => hooks.set(event, fn), registerCommand() {},
+    getActiveTools: () => [], setActiveTools() {}, getThinkingLevel: () => ''});
+  const ctx = {sessionManager: {getSessionId: () => 'pi-thread', getSessionFile: () => undefined, getEntries: () => []}};
+  const previous = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    const op = url.split('/').at(-1);
+    events.push([op, JSON.parse(options.body)]);
+    const answer = op === 'prompt' ? {context:'pi context', contextParts:'fixture parts', promptContext} : {};
+    return {ok:true, json:async () => answer};
+  };
+  const reports = () => events.filter(([op]) => op === 'context').map(([,body]) => body);
+  try {
+    await hooks.get('session_start')({reason:'new'}, ctx);
+    const dropped = await hooks.get('input')({source:'interactive', text:'dropped'}, ctx);
+    assert.equal(dropped.action, 'transform');
+    assert.deepEqual(reports(), []);
+    await hooks.get('agent_start')({}, ctx);
+    await hooks.get('message_start')({message:{role:'user', content:'an unrelated prompt'}});
+    assert.deepEqual(reports(), []);
+    const accepted = await hooks.get('input')({source:'interactive', text:'accepted'}, ctx);
+    await hooks.get('message_start')({message:{role:'user', content:accepted.text}});
+    assert.equal(reports().length, 1);
+    assert.equal(reports()[0].turnId, events.find(([op, body]) => op === 'event' && body.kind === 'started')[1].turnId);
+    assert.equal(reports()[0].contextParts, 'fixture parts');
+    assert.equal((await hooks.get('input')({source:'interactive', text:'same'}, ctx)).action, 'continue');
+    promptContext = '1 message waits';
+    assert.equal((await hooks.get('input')({source:'interactive', text:'mail'}, ctx)).text, 'mail\n\n<ymux-application-context>\n1 message waits\n</ymux-application-context>');
+    await hooks.get('message_start')({message:{role:'user', content:'mail'}});
+    assert.equal(reports().length, 1, 'what goes with one prompt is not held (#464)');
+    await hooks.get('session_compact')();
+    assert.deepEqual(reports().map(body => body.text), ['pi context', null]);
+  } finally {
+    await hooks.get('session_shutdown')({});
+    globalThis.fetch = previous;
+  }
+});
+
+test('a skipped compact hook reports the notice and the boundary resends context', async () => {
+  for (const door of ['queue', 'notice']) {
+    const context = 'role guidance';
+    const f = await fixture({typedContext:context, heldContext:context});
+    await f.fire('session.start');
+    const text = door === 'queue'
+      ? '<task-notification>\nymux: its session.compact hook was skipped. "managed" sent it on.\n</task-notification>'
+      : 'ymux: session.compact hook skipped: threw Error';
+    await f.fire('session.append:' + door, {message:{content:text}});
+    const early = await f.fire('prompt.submit', {text:'before the boundary', turnId:'t1'});
+    assert.deepEqual(early.context, [], 'a skip notice is not a completed compaction');
+    f.compact(10);
+    const after = await f.fire('prompt.submit', {text:'after the boundary', turnId:'t1'});
+    assert.deepEqual(after.context, [context]);
+    assert.deepEqual(f.requests.filter(x => x.op === 'hook-skipped').map(x => x.body.event), ['session.compact']);
+    assert.ok(!f.requests.some(x => x.op === 'queued'), 'a skipped hook must not look like a real queued turn');
+    const next = await f.fire('prompt.submit', {text:'next prompt', turnId:'t1'});
+    assert.deepEqual(next.context, []);
+  }
+});
+
+test('an app prompt checks for every boundary and attaches context once per compaction', async () => {
+  const guidance = 'role guidance';
+  const f = await fixture({heldContext:guidance});
+  await f.fire('session.start');
+  async function turn(id) {
+    f.setCommand({id, operation:'prompt', text:id, context:guidance});
+    await f.timers[0]();
+    await f.later.shift()();
+    f.setCommand(null);
+    await f.fire('turn.complete', {turnId:'next', answer:'done'});
+  }
+  const hasContext = text => text.includes('<ymux-application-context>\n' + guidance);
+  f.compact(10);
+  await turn('first after compaction');
+  await turn('next steady prompt');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  f.compact(Date.now());
+  await turn('second compaction without a notice');
+  await turn('next steady one');
+  assert.deepEqual(f.submitted.map(hasContext), [true, false, true, false]);
+  assert.equal(f.requests.filter(x => x.op === 'context-check').length, 4);
 });

@@ -462,8 +462,8 @@ final class ReviewFeedbackDeliveryTests: XCTestCase {
         let p = try prompt(s)
         XCTAssertTrue(p.text.contains("<review_reply comment_id=\"\(comment.id)\" file=\"Sources/Store.swift\" lines=\"5-6\" original_comment=\"Should blank drafts be kept?\">\n<user_text>\nB, please\n</user_text>\n</review_reply>"), p.text)
         XCTAssertFalse(p.text.contains("<thread>") || p.text.contains("Option A"), p.text)
-        // The rules leads get.
-        let policy = Coordinator.goalOwnerInstructions, review = Coordinator.goalReviewInstructions
+        // The rules leads read before they answer (#464).
+        let policy = Coordinator.reviewCommentsGuide, review = policy
         for phrase in ["ask clarifying questions, offer options and get confirmations there with asks_user=true", "Don't move them to the goal discussion and don't add human actions for them", "the goal's human action stays the request to review the guide", "Post in the discussion only what the threads don't carry"] {
             XCTAssertTrue(policy.contains(phrase), phrase)
         }

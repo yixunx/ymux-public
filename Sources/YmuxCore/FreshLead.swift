@@ -146,7 +146,7 @@ enum ClaudeContextReading: Equatable { case tokens(Int), compacted }
         for line in lines.reversed() {
             let usage = line.range(of: usageKey) != nil, boundary = line.range(of: boundaryKey) != nil
             guard usage || boundary, let entry = (try? JSONSerialization.jsonObject(with: Data(line))) as? Object else { continue }
-            if string(entry["type"]) == "system", string(entry["subtype"]) == "compact_boundary" { return .compacted }
+            if ClaudeCompactionBoundary.isMainBoundary(entry) { return .compacted }
             guard string(entry["type"]) == "assistant", entry["isSidechain"] as? Bool != true else { continue }
             let message = object(entry["message"])
             guard string(message["model"]) != "<synthetic>", let counts = message["usage"] as? Object else { continue }

@@ -1,11 +1,20 @@
 import AppKit
 import libxml2
 
-/// Recovers link destinations from HTML while taking all text and layout from the plain flavor.
+/// Restores link destinations and Slack draft list markers using the plain clipboard text.
 public enum PastedLinks {
+    struct Link {
+        var range: Range<Int>
+        var href: String
+    }
+
     public static func markdown(from board: NSPasteboard) -> String? {
-        guard let html = board.string(forType: .html), let plain = board.string(forType: .string) else { return nil }
-        return markdown(html: html, plain: plain)
+        let custom = NSPasteboard.PasteboardType(SlackDraftPaste.clipboardType)
+        guard let type = board.availableType(from: [.html, custom]), let plain = board.string(forType: .string) else { return nil }
+        if type == .html {
+            return board.string(forType: .html).flatMap { markdown(html: $0, plain: plain) }
+        }
+        return board.data(forType: custom).flatMap { SlackDraftPaste.markdown(customData: $0, plain: plain) }
     }
 
     /// nil leaves the editor's standard paste in charge, including when the flavors disagree.
@@ -23,8 +32,12 @@ public enum PastedLinks {
         var copy = HTMLCopy()
         copy.read(root)
         guard !copy.links.isEmpty, let indices = copy.align(to: plain) else { return nil }
+        return replacingLinks(in: plain[...], indices: indices, links: copy.links)
+    }
+
+    static func replacingLinks(in plain: Substring, indices: [String.Index], links: [Link]) -> String? {
         var result = "", end = plain.startIndex
-        for link in copy.links {
+        for link in links {
             let start = indices[link.range.lowerBound]
             let next = plain.index(after: indices[link.range.upperBound - 1])
             let label = String(plain[start..<next])
@@ -52,7 +65,7 @@ public enum PastedLinks {
 
     private struct HTMLCopy {
         var characters: [Character] = []
-        var links: [(range: Range<Int>, href: String)] = []
+        var links: [Link] = []
         var listItems: Set<Int> = []
 
         mutating func read(_ node: xmlNodePtr) {
@@ -74,7 +87,7 @@ public enum PastedLinks {
             if tag == "a", start < characters.count, let value = xmlGetProp(node, "href") {
                 defer { xmlFree(value) }
                 let href = String(cString: value).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !href.isEmpty { links.append((start..<characters.count, href)) }
+                if !href.isEmpty { links.append(.init(range: start..<characters.count, href: href)) }
             }
         }
 

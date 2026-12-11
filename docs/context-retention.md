@@ -94,6 +94,29 @@ Two intermediate builds failed, and how they failed shaped the final design:
 
 The replacement lead in a handoff still cannot know notes typed directly into the previous lead's terminal (0/2). Those notes are not goal state, so recovering them would need a different change.
 
+## Posts and final replies
+
+A lead's post is a tool call: the text is the `ledger_message` argument of `ymux_update_goal`. Leads used to write most of it again as their final reply. Before telling them to stop (#458), this is what was measured about whether the argument stays in the conversation as a reply does (2026-12-09).
+
+| | Claude Code 2.1.341 | Codex 0.175.0 | pi 1.8.0 |
+|---|---|---|---|
+| Next turn, and after a process restart | argument sent in full (9 of 9 request bodies) | argument in full in the thread's history (rollout) | argument sent in full (6 of 6 request bodies) |
+| Compaction | summary plus the most recent messages, kept whole with their tool calls | user messages plus a summary; neither assistant messages nor tool calls are kept | the newest 20k tokens kept whole; the summary is written from the rest, arguments included |
+| Clearing old tool use without a compaction | none seen: the requests carried no tool clearing, also after 2 and 30 idle hours. The API's `clear_tool_uses` clears results only unless `clear_tool_inputs` is set, which Claude Code didn't send. The app contains an idle-clearing feature that Anthropic switches on remotely; it was off here | not seen in these runs | not seen in these runs |
+
+So compaction treats a final reply no better than an argument. Whether repetition makes the *summary* better was tested with the same scripted lead, with and without the policy's sentence, across two compactions on Claude Code and Codex. Scored are the values from the posts that the context still held after the second one:
+
+| Model | Replies as they were | Short replies |
+|---|---|---|
+| claude-haiku-5-5 · low, 8 runs each | 430/582 | 478/588 |
+| claude-opus-5-5 · medium, 3 runs each | 173/173 | 175/175 |
+| gpt-6-astra · medium, 3 runs each | 180/180 | 180/180 |
+| gpt-6-luna · low, 2 runs each | 0/153 | 0/152 |
+
+Haiku's runs vary widely (three runs with the old replies and two with short ones lost most values), so read its row as no loss found, not as a gain. Repeating *every* post word for word did help Haiku's summaries (427/466 against 238/364 over 6 runs each), but leads never did that: their replies restated a part. The discussion stays readable with `ymux_read_goal_ledger`, so the policy tells a lead to read it again when it no longer has a post's details. gpt-6-luna at low effort sometimes answered that it didn't know a value that only the argument held, although the argument was in its history: told to answer without tools, it gave 10 of 38, against 40 of 50 when the reply repeated the post. Asked normally there was no difference (42/50 against 36/47).
+
+`ownerFinalReply` in `GoalOwnerPolicy.swift` is the result. The last reply is never empty, because ymux recognizes a finished Claude turn and tells a compaction-only Codex turn apart by its text. Workers' final replies are their reports and stay complete.
+
 ## Limits
 
 - Codex only. Claude sessions run in an app-owned terminal, so the probe cannot drive them yet.

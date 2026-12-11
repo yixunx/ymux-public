@@ -196,8 +196,26 @@ extension Coordinator {
         state.sessions[index].handoffContext = nil
     }
     static func contextDigest(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
-    func claudeContext(_ session: Session) -> String {
-        currentInstructions(session) + (session.provider == .pi ? "\n\nPi has no native background-task reporting to ymux. Keep commands in the current turn; do not invent background tasks or expect a task completion to wake a later turn." : "") + (session.manager ? "\n\n" + modelGuidanceForAgents : "") + (session.handoffContext.map { "\n\n" + $0 } ?? "") + (managerInboxPrompt(session).map { "\n\n" + $0 } ?? "")
+    func claudeContext(_ session: Session) -> String { terminalContext(session).text }
+
+    func terminalContext(_ session: Session) -> (text: String, parts: ApplicationContextParts?) {
+        // The handoff is set before the conversation's first prompt (a model change, or a goal's move to
+        // this host, which starts with no record of what the conversation holds), so it doesn't change here.
+        let text = currentInstructions(session)
+            + (session.provider == .pi ? "\n\nPi has no native background-task reporting to ymux. Keep commands in the current turn; do not invent background tasks or expect a task completion to wake a later turn." : "")
+            + (session.handoffContext.map { "\n\n" + $0 } ?? "")
+        return (text, observesApplicationContext(session) ? applicationContextParts(session) : nil)
+    }
+
+    func terminalContextFields(_ session: Session) -> Object {
+        let context = terminalContext(session)
+        var fields: Object = ["context": context.text]
+        if let parts = context.parts, let data = try? JSONEncoder().encode(parts) {
+            fields["contextParts"] = String(decoding: data, as: UTF8.self)
+        }
+        // Goes with this prompt only; what the conversation holds stays the same (#464).
+        if let inbox = managerInboxPrompt(session) { fields["promptContext"] = inbox }
+        return fields
     }
     func piToolCatalog(_ session: Session, reported: String?) -> Object {
         let tools = Self.dynamicTools(for: session, localTasks: offersLocalTasks)
@@ -209,9 +227,20 @@ extension Coordinator {
         ["model": session.modelChoice?.model ?? "", "effort": session.modelChoice?.effort ?? ""]
     }
     func terminalCLIRequest(_ id: String, operation: String, body: Object) async throws -> Object {
-        guard let index = state.sessions.firstIndex(where: { $0.id == id }), !state.sessions[index].archived, state.sessions[index].provider.terminalHosted else { throw YmuxError.message("This terminal CLI connection is no longer active") }
+        guard let before = state.sessions.first(where: { $0.id == id && !$0.archived && $0.provider.terminalHosted }) else {
+            throw YmuxError.message("This terminal CLI connection is no longer active")
+        }
+        let binding = string(body["binding"]), thread = string(body["threadId"])
+        guard binding == claudePlugins[id]?.lastPathComponent else { throw YmuxError.message("This \(before.provider.title) terminal belongs to an earlier connection") }
+        let compactedAt: Double?
+        if before.provider == .claude, thread == before.threadID, ["ready", "prompt", "context-check"].contains(operation) {
+            compactedAt = await refreshClaudeCompaction(before)
+        } else { compactedAt = nil }
+        guard binding == claudePlugins[id]?.lastPathComponent,
+              let index = state.sessions.firstIndex(where: { $0.id == id && !$0.archived && $0.provider == before.provider && $0.threadID == before.threadID }) else {
+            throw YmuxError.message("This terminal CLI connection is no longer active")
+        }
         var session = state.sessions[index]
-        guard string(body["binding"]) == claudePlugins[id]?.lastPathComponent else { throw YmuxError.message("This \(session.provider.title) terminal belongs to an earlier connection") }
         claudeHeartbeats[id] = Date()
         if body["starting"] as? Bool == true { noteClaudeTurnStarting(id) }
         switch operation {
@@ -254,13 +283,54 @@ extension Coordinator {
             if session.provider == .claude, !reloaded, let work = claudeWorkForNewProcess(session) { response["work"] = work }
             if session.provider == .claude, reloaded { response["reloaded"] = true }
             // The conversation outlives this plugin process: tell it which context it already holds.
-            let context = claudeContext(session)
-            if session.claudeHeldContext == HeldContext(threadID: session.threadID, digest: Self.contextDigest(context)) { response["heldContext"] = context }
+            let context = terminalContext(session)
+            if session.claudeHeldContext == HeldContext(threadID: session.threadID, digest: Self.contextDigest(context.text)) {
+                response["heldContext"] = context.text
+                if session.provider == .claude { response["heldContextSince"] = claudeContextHeldSince(session) }
+                if session.contextHistory?.held.threadID != session.threadID {
+                    noteApplicationContext(index, threadID: session.threadID,
+                        sent: .init(digest: Self.contextDigest(context.text), parts: context.parts, bytes: context.text.utf8.count),
+                        turnID: nil, didSend: false)
+                }
+            } else if session.claudeHeldContext?.threadID != session.threadID, session.contextHistory?.loss == nil {
+                invalidateApplicationContext(index, threadID: session.threadID, cause: .restarted)
+            }
             return response
+        case "context-check":
+            guard session.provider == .claude, thread == session.threadID else { return [:] }
+            return compactedAt.map { ["compactedAt": $0] } ?? [:]
         case "context":
-            let held = (body["text"] as? String).map { HeldContext(threadID: string(body["threadId"]), digest: Self.contextDigest($0)) }
-            // Claude reports losing its context this way after compaction.
-            if held == nil { forgetDeliveredContext(threadID: string(body["threadId"])); if string(body["threadId"]) == session.threadID { forgetContext(index) } }
+            if session.provider == .claude, body["text"] is NSNull,
+               let started = body["compactStartedAt"] as? Double, let finished = body["compactedAt"] as? Double {
+                noteClaudeCompactionHook(index, threadID: thread, started: started, finished: finished)
+                return [:]
+            }
+            var held = (body["text"] as? String).map { HeldContext(threadID: thread, digest: Self.contextDigest($0)) }
+            if let received = held, let text = body["text"] as? String {
+                let receipt = (body["receipt"] as? String).map { "\(string(body["binding"])):\($0)" }
+                if receipt != nil || session.claudeHeldContext != received {
+                    let offered = (body["contextParts"] as? String).flatMap {
+                        try? JSONDecoder().decode(ApplicationContextParts.self, from: Data($0.utf8))
+                    }
+                    let parts = offered ?? {
+                        let current = terminalContext(session)
+                        return current.text == text ? current.parts : nil
+                    }()
+                    let sentAt = (body["sentAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date()
+                    noteApplicationContext(index, threadID: thread, sent: .init(digest: received.digest, parts: parts, bytes: text.utf8.count),
+                                           turnID: body["turnId"] as? String, receipt: receipt, now: sentAt)
+                }
+                let offeredAt = body["offeredAt"] as? Double ?? (body["sentAt"] as? Double ?? Date().timeIntervalSince1970 * 1000)
+                if session.provider == .claude, thread == session.threadID,
+                   !noteClaudeContextOffer(index, threadID: thread, milliseconds: offeredAt) {
+                    invalidateApplicationContext(index, threadID: thread, cause: .compacted)
+                    held = nil
+                }
+            } else {
+                invalidateApplicationContext(index, threadID: thread, cause: .compacted)
+                forgetDeliveredContext(threadID: thread)
+                if thread == session.threadID { forgetContext(index) }
+            }
             if state.sessions[index].claudeHeldContext != held { state.sessions[index].claudeHeldContext = held; saveUI() }
             return [:]
         case "checkpoint-start", "checkpoint-chunk", "checkpoint-finish":
@@ -324,8 +394,10 @@ extension Coordinator {
             // Any prompt that reaches the model means its wait is over; keeping one could only leave it hanging.
             finishInboxWait(id, reason: person ? "New input received" : "Claude Code delivered a message to you")
             if person { try persist("claude.prompt") }
-            let context = claudeContext(state.sessions[index])
-            return ["configuration": claudeConfiguration(session), "context": context]
+            var response = terminalContextFields(state.sessions[index])
+            response["compactedAt"] = compactedAt
+            response["configuration"] = claudeConfiguration(session)
+            return response
         case "event":
             var session = session
             let turn = string(body["turnId"]), thread = string(body["threadId"])
@@ -396,7 +468,7 @@ extension Coordinator {
             else if body["pending"] != nil { claudeQueued[id] = reason }
             return [:]
         case "hook-skipped":
-            // A diagnostic only: background work no longer depends on Stop (#272).
+            // A skip notice can precede the completed event. It is diagnostic only.
             guard string(body["threadId"]) == session.threadID else { return [:] }
             let by = string(body["by"]), entry = string(body["event"]) + (by.isEmpty ? "" : " (\(by))")
             if !(claudeSkippedHooks[id] ?? []).contains(entry) { claudeSkippedHooks[id, default: []].append(entry) }
@@ -425,7 +497,14 @@ extension Coordinator {
             if !claudeToolTasks.contains(key), state.toolResults[key] == nil {
                 claudeToolTasks.insert(key)
                 let params: Object = ["threadId": session.threadID, "callId": key, "tool": string(body["name"]), "arguments": Self.toolArguments(object(body["arguments"]))]
-                Task { let result = await self.executeTool(id: key, params: params); self.state.toolResults[key] = jsonText(result); self.claudeToolTasks.remove(key) }
+                Task {
+                    // Reads can omit already delivered review comments even in a turn
+                    // whose last model call compacted the conversation.
+                    await self.refreshClaudeCompaction(session)
+                    let result = await self.executeTool(id: key, params: params)
+                    self.state.toolResults[key] = jsonText(result)
+                    self.claudeToolTasks.remove(key)
+                }
             }
             return [:]
         case "tool-abort":
@@ -570,7 +649,8 @@ extension Coordinator {
     }
     func providerTurn(_ session: Session, text: String, human: Bool) async throws -> Object {
         if session.provider.terminalHosted {
-            var fields: Object = ["text": text, "human": human, "context": claudeContext(session)]
+            var fields = terminalContextFields(session)
+            fields["text"] = text; fields["human"] = human
             // The plugin refuses it over text in the prompt box (#393): only the goal manager's mail asks.
             if emptyPromptBoxPrompts.contains(session.id) { fields["emptyPromptBox"] = true }
             return try await claudeCommand(session.id, operation: "prompt", fields: fields, timeout: terminalPromptAckTimeout)
@@ -581,25 +661,22 @@ extension Coordinator {
             try await refresh(session.id)
             session = state.sessions.first(where: { $0.id == session.id }) ?? session
         }
-        var (params, sendsPolicy) = turnParameters(["threadId": session.threadID, "input": [["type": "text", "text": text]]], session: session)
-        var context = object(params["additionalContext"])
-        addModelGuidance(session, to: &context)
-        if let handoff = session.handoffContext { context["ymux.handoff"] = ["kind": "application", "value": handoff] }
-        params["additionalContext"] = context
+        let (params, sendsPolicy) = turnParameters(["threadId": session.threadID, "input": [["type": "text", "text": text]]], session: session)
+        let offered = codexContextOffered(session, params: params, sendsPolicy: sendsPolicy)
         let result = try await client.call("turn/start", params)
-        if sendsPolicy { notePolicy(session, threadID: session.threadID, viaTurn: true) }
+        noteCodexContextAccepted(session, offered: offered, sendsPolicy: sendsPolicy, turnID: string(object(result["turn"])["id"]))
         return result
     }
     func interruptAndWait(_ id: String) async throws {
         if state.sessions.first(where: { $0.id == id })?.activeTurn == nil { return }
-        do { try await interrupt(id) }
+        do { try await interruptWork(id) }
         catch {
             guard state.sessions.first(where: { $0.id == id })?.provider == .codex,
                   error.localizedDescription.contains("no active turn") else { throw error }
             _ = try await refresh(id)
             if let settled = state.sessions.first(where: { $0.id == id }), settled.activeTurn == nil, settled.activity == "Idle" { return }
             try await Task.sleep(nanoseconds: 100_000_000)
-            try await interrupt(id)
+            try await interruptWork(id)
         }
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {

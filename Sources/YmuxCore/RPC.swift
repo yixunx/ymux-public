@@ -52,7 +52,7 @@ public func jsonText(_ value: Any) -> String {
     public private(set) var initializeResult: Object = [:]
     public private(set) var clientIdentity: CodexClientIdentity?
     public private(set) var identityMismatch = false
-    private let ymuxVersion: String
+    let ymuxVersion: String
     var logIdentityMismatch: (String) -> Void = { NSLog("%@", $0) }
 
     public init(ymuxVersion: String = "development") { self.ymuxVersion = ymuxVersion }

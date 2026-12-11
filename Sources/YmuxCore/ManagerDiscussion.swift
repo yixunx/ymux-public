@@ -220,8 +220,13 @@ extension WorkspaceView {
         let id = string(turn["id"]).isEmpty ? UUID().uuidString : "turn-" + string(turn["id"])
         // Its apps' files are copied into the discussion's folder (#356), one namespace per answer.
         let body = InlineAppFiles.prepare(Self.clippedReply(text), directory: discussionKind(sessionID).flatMap(discussionAttachmentDirectory), namespace: UUID().uuidString)
-        appendDiscussionEntry(sessionID, GoalLedgerEntry(id: id, author: session.title, authorID: sessionID, kind: trigger == nil ? "message" : "update",
-                                                      body: body, quotedAction: trigger, createdAt: now))
+        guard !discussion.entries.contains(where: { $0.id == id }) else { return }
+        var entry = GoalLedgerEntry(id: id, author: session.title, authorID: sessionID, kind: trigger == nil ? "message" : "update",
+                                    body: body, quotedAction: trigger, createdAt: now)
+        if path == \.managerDiscussion {
+            labelContextResends(&entry, for: session, turnID: turn["id"] as? String, earlier: discussion.entries[...])
+        }
+        appendDiscussionEntry(sessionID, entry)
     }
 
     /// Empties the goal manager's or quick chat's discussion when its conversation starts over,

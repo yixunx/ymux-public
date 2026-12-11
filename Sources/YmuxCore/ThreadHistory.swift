@@ -32,20 +32,23 @@ import Foundation
         var thread = object(result["thread"])
         // A host that ignored excludeTurns has already sent them.
         guard (thread["turns"] as? [Object] ?? []).isEmpty else { return result }
-        var turns: [Object]
-        do {
-            let page = try await client.call("thread/turns/list", ["threadId": session.threadID, "limit": Self.recentTurnCount, "sortDirection": "desc", "itemsView": "summary"], timeout: 120)
-            turns = Array((page["data"] as? [Object] ?? []).reversed())
-        } catch {
+        do { thread["turns"] = try await recentTurns(session) }
+        catch {
             guard providerRefused(error) else { throw error }
             return try await fullResume(session)
         }
+        result["thread"] = thread
+        return result
+    }
+    /// The thread's latest turns, oldest first, as `resumeWithRecentTurns` has them. Codex also
+    /// lists them during a restart drain, without a resume (#462).
+    func recentTurns(_ session: Session) async throws -> [Object] {
+        let page = try await client.call("thread/turns/list", ["threadId": session.threadID, "limit": Self.recentTurnCount, "sortDirection": "desc", "itemsView": "summary"], timeout: 120)
+        var turns = Array((page["data"] as? [Object] ?? []).reversed())
         for i in turns.indices where Self.mayBeCompaction(turns[i]) {
             if let items = try await wholeTurnItems(session, turnID: string(turns[i]["id"])) { turns[i]["items"] = items }
         }
-        thread["turns"] = turns
-        result["thread"] = thread
-        return result
+        return turns
     }
 
     /// A summary that leaves out what `isCompactionOnly` decides on.
@@ -123,13 +126,13 @@ import Foundation
 
     private func resumeWithoutTurns(_ session: Session) async throws -> Object {
         trustManagedFolder(session)
-        var params = Self.resumeParameters(session, routing: routingInstructions(for: session), conditions: instructionConditions(for: session))
+        var params = Self.resumeParameters(session, routing: routingInstructions(for: session))
         params["excludeTurns"] = true
         return try await client.call("thread/resume", params, timeout: 120)
     }
     private func fullResume(_ session: Session) async throws -> Object {
         trustManagedFolder(session)
-        return try await client.call("thread/resume", Self.resumeParameters(session, routing: routingInstructions(for: session), conditions: instructionConditions(for: session)), timeout: 120)
+        return try await client.call("thread/resume", Self.resumeParameters(session, routing: routingInstructions(for: session)), timeout: 120)
     }
     /// The host answered and said no (an older Codex, or a thread with no saved turns
     /// yet). A lost connection or a timeout says nothing about the method.

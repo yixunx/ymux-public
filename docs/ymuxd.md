@@ -91,7 +91,7 @@ The [Coder Remote extension's `/open` link](https://github.com/coder/vscode-code
 
 ## Stopping and starting
 
-On SIGTERM, SIGINT or SIGHUP, ymuxd does what the Mac app does when it quits, without the questions (`Coordinator.shutdownForServer`): it stops listening and the maintenance loop, interrupts running Codex turns (3 seconds for all of them), records the quit, saves, stops every terminal (SIGHUP and SIGTERM to its process group, SIGKILL after 2 seconds) and waits up to 5 seconds for them, then stops its Codex host itself (below), saves again and exits. The next start restores and resumes its agents through the existing recovery. As with the Mac app, a restart ends running agent turns, so upgrade when they're idle.
+On SIGTERM, SIGINT or SIGHUP, ymuxd does what the Mac app does when it quits, without the questions (`Coordinator.shutdownForServer`): it stops listening and the maintenance loop, interrupts running Codex turns and their subagents (3 seconds for all of them), records the quit, saves, stops every terminal (SIGHUP and SIGTERM to its process group, SIGKILL after 2 seconds) and waits up to 5 seconds for them, then stops its Codex host itself (below), saves again and exits. The next start restores and resumes its agents through the existing recovery. As with the Mac app, a restart ends running agent turns, so upgrade when they're idle.
 
 ### Supervisor
 

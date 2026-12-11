@@ -97,11 +97,14 @@ extension TerminalCLITransport {
         }
         return await request('checkpoint-finish', {threadId: thread, uploadId, count: index});
       }
-      async function context(text) {
-        const thread = threadId();
-        if (!text || (heldContext?.threadId === thread && heldContext.text === text)) return '';
-        offeredContext = {threadId: thread, text};
-        return '\n\n<ymux-application-context>\n' + text + '\n</ymux-application-context>';
+      // `promptContext` goes with this prompt only, in a block of its own; it isn't part of what the
+      // conversation holds (the goal manager's waiting inbox).
+      async function context(text, contextParts, promptContext) {
+        const thread = threadId(), block = value => '\n\n<ymux-application-context>\n' + value + '\n</ymux-application-context>';
+        const extra = promptContext ? block(promptContext) : '';
+        if (!text || (heldContext?.threadId === thread && heldContext.text === text)) return extra;
+        offeredContext = {threadId: thread, text, contextParts};
+        return block(text) + extra;
       }
       async function flushCompletions() {
         while (completions.length) { await request('event', completions[0]); completions.shift(); }
@@ -131,7 +134,7 @@ extension TerminalCLITransport {
         ctx = c;
         if (event.source !== 'interactive') return {action: 'continue'};
         const value = await request('prompt', {threadId: threadId(), text: event.text, origin: 'interactive'});
-        const added = await context(value.context);
+        const added = await context(value.context, value.contextParts, value.promptContext);
         return added ? {action: 'transform', text: event.text + added, images: event.images} : {action: 'continue'};
       });
       pi.on('agent_start', async (_event, c) => {
@@ -148,7 +151,7 @@ extension TerminalCLITransport {
         const block = '<ymux-application-context>\n' + offered.text + '\n</ymux-application-context>';
         if (offered.threadId === threadId() && textOf(event.message).includes(block)) {
           heldContext = offered; offeredContext = null;
-          await request('context', heldContext);
+          await request('context', {...heldContext, turnId: currentTurn, receipt: crypto.randomUUID(), sentAt: Date.now()});
         }
       });
       pi.on('message_update', async (event) => {
@@ -193,7 +196,7 @@ extension TerminalCLITransport {
             else if (command.operation === 'prompt') {
               const idle = ctx.isIdle();
               if (!idle && !command.deliverAs) throw new Error('Pi is busy; prompt was not submitted');
-              const addition = await context(command.context);
+              const addition = await context(command.context, command.contextParts, command.promptContext);
               const submittedTurn = idle ? crypto.randomUUID() : currentTurn || pendingTurn;
               if (idle) pendingTurn = submittedTurn;
               const text = (command.human ? 'The user submitted through ymux:\n' : '') + command.text + addition;

@@ -79,7 +79,7 @@ final class AgentModelTests: XCTestCase {
         XCTAssertEqual(c.defaultModelChoice, ModelChoice(provider: .codex, model: "c1", effort: "high"))
         XCTAssertNoThrow(try c.resolveModel(nil))
     }
-    @MainActor func testManagerContextNamesTheDefaultModelInsteadOfListingTheCatalog() throws {
+    @MainActor func testTheDefaultModelIsInTheModelListNotInTheContext() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let c = try Coordinator(directory: directory)
@@ -91,20 +91,25 @@ final class AgentModelTests: XCTestCase {
         c.state.sessions = [lead, worker]
         let claude = c.claudeContext(lead)
         XCTAssertTrue(claude.contains("ymux_list_models"))
-        XCTAssertTrue(claude.contains("claude a1, effort max"), "names the default so choosing it needs no tool call")
+        XCTAssertTrue(claude.contains("marks the default, or omit all three to use the default"))
+        XCTAssertFalse(claude.contains("a1"), "a change of the default must not change the context (#464)")
         XCTAssertFalse(claude.contains("\"provider\""), "the catalog itself stays behind ymux_list_models")
         XCTAssertFalse(claude.contains("c1"))
-        var codex: Object = [:]
-        c.addModelGuidance(lead, to: &codex)
-        XCTAssertEqual(string(object(codex["ymux.models.000"])["value"]), c.modelGuidanceForAgents)
-        XCTAssertEqual(codex.count, 1)
-        // A worker has no ymux_list_models and starts no sessions, so it gets neither.
-        var none: Object = [:]
-        c.addModelGuidance(worker, to: &none)
-        XCTAssertTrue(none.isEmpty)
-        XCTAssertFalse(c.claudeContext(worker).contains("ymux_list_models;"))
-        // The tool still returns every enabled choice.
-        XCTAssertEqual(c.availableModelChoices.count, 4)
+        // A worker has no ymux_list_models and starts no sessions.
+        XCTAssertFalse(c.claudeContext(worker).contains("ymux_list_models"))
+        // The tool returns every enabled choice and marks the default.
+        func marked() async throws -> (count: Int, models: [String]) {
+            let response = await c.executeTool(id: 1, params: ["threadId": "lead", "callId": UUID().uuidString, "tool": "ymux_list_models", "arguments": [:] as Object])
+            let text = string((response["contentItems"] as? [Object])?.first?["text"])
+            let list = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Object], text)
+            return (list.count, list.filter { $0["default"] as? Bool == true }.map { string($0["model"]) + " " + string($0["effort"]) })
+        }
+        var list = try await marked()
+        XCTAssertEqual(list.count, 4); XCTAssertEqual(list.models, ["a1 max"])
+        c.state.settings.defaultModel = ModelChoice(provider: .codex, model: "c1", effort: "high")
+        list = try await marked()
+        XCTAssertEqual(list.models, ["c1 high"])
+        XCTAssertEqual(c.claudeContext(lead), claude)
     }
     @MainActor func testPinnedModelAndHandoffReachStandaloneAndManagedTurns() {
         var s = Session(projectID: "/p", title: "Test", workspace: "/p")

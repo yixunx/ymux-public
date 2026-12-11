@@ -36,10 +36,13 @@ final class AgentUpdaterTests: XCTestCase {
         XCTAssertTrue(lines.joined().contains("status 42")); XCTAssertTrue(lines.joined().contains("Last hook output:\nfirst\nlast"))
     }
     func testShortTimeoutKillsGrandchildAndReportsLastOutput() throws {
+        // The first script a new test process runs can take over a second to start on macOS.
+        let (warmRoot, warmEnv) = try fixture("exit 0\n")
+        XCTAssertEqual(AgentUpdater.run(stateDirectory: warmRoot, environment: warmEnv, output: { _ in }), 0)
         let (root, env) = try fixture("echo before-timeout; sleep 60 &\necho $! > \"$HOME/child\"\nwait\n")
         var lines: [String] = []; let before = Date()
-        XCTAssertEqual(AgentUpdater.run(stateDirectory: root, environment: env, timeout: 0.15, output: { lines.append($0) }), 124)
-        XCTAssertLessThan(Date().timeIntervalSince(before), 3)
+        XCTAssertEqual(AgentUpdater.run(stateDirectory: root, environment: env, timeout: 1, output: { lines.append($0) }), 124)
+        XCTAssertLessThan(Date().timeIntervalSince(before), 5)
         XCTAssertTrue(lines.joined().contains("timed out")); XCTAssertTrue(lines.joined().contains("before-timeout"))
         let child = try XCTUnwrap(Int32(try String(contentsOf: root.appendingPathComponent("child"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
         // A killed orphan may remain a zombie briefly; it must not execute again.

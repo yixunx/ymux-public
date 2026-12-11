@@ -160,6 +160,8 @@ public extension WorkspaceDiscussionActions {
 @MainActor public protocol WorkspaceAgentActions: AnyObject {
     func archiveSettledSession(_ id: String) throws
     func interrupt(_ id: String) async throws
+    /// Interrupts the turn of this Codex thread, which a restart drain waits for (`turnsBlockingDrain`, #462).
+    func interruptBlockingTurn(_ threadID: String) async throws
     @discardableResult func refresh(_ id: String) async throws -> Object
     func send(_ id: String, text: String, caller: String, expectedRevision: Int?, title: String?) async throws
     func steer(_ id: String, text: String) async throws

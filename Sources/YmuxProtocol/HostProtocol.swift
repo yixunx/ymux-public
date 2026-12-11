@@ -446,6 +446,21 @@ public enum HostAPI {
         }
     }
 
+    /// Presentation metadata for a goal discussion post.
+    public struct ContextResend: Codable, Sendable, Equatable {
+        public var sentAt: Date
+        public var reasons: [String]
+        public var bytes: Int
+        public var earlierTurn: Bool
+
+        public init(sentAt: Date, reasons: [String], bytes: Int, earlierTurn: Bool) {
+            self.sentAt = sentAt
+            self.reasons = reasons
+            self.bytes = bytes
+            self.earlierTurn = earlierTurn
+        }
+    }
+
     public struct Entry: Codable, Sendable, Equatable, Identifiable {
         public var id: String; public var author: String; public var authorID: String; public var kind: String
         /// Markdown source; clients render it.
@@ -454,6 +469,7 @@ public enum HostAPI {
         public var createdAt: Date; public var editedAt: Date?; public var deletedAt: Date?; public var revision: Int
         /// Feature `goal.actionChoices` (#400): the fixed answers `actions` had when they were asked, by text.
         public var actionChoices: [String: ActionChoices]? = nil
+        public var contextResends: [ContextResend]? = nil
 
         public init(id: String, author: String, authorID: String, kind: String, markdown: String, actions: [String], quotedAction: String? = nil, createdAt: Date, editedAt: Date? = nil, deletedAt: Date? = nil, revision: Int) { self.id = id; self.author = author; self.authorID = authorID; self.kind = kind; self.markdown = markdown; self.actions = actions; self.quotedAction = quotedAction; self.createdAt = createdAt; self.editedAt = editedAt; self.deletedAt = deletedAt; self.revision = revision }
     }

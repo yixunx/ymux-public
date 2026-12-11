@@ -885,6 +885,7 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
     }
     public func archiveSettledSession(_ id: String) throws { throw Self.unavailable("Archiving an agent") }
     public func interrupt(_ id: String) async throws { throw Self.unavailable("Interrupting an agent") }
+    public func interruptBlockingTurn(_ threadID: String) async throws { throw Self.unavailable("Interrupting an agent") }
     @discardableResult public func refresh(_ id: String) async throws -> Object { throw Self.unavailable("Refreshing an agent") }
     public func send(_ id: String, text: String, caller: String, expectedRevision: Int?, title: String?) async throws { throw Self.unavailable("Messaging an agent directly") }
     public func wake(_ id: String, for reason: WakeReason) async throws { throw Self.unavailable("Resuming an agent") }

@@ -73,7 +73,7 @@ import YmuxProtocol
         var html = "<article id=\"\(LedgerMarkdown.escape("entry-" + entry.id))\" class=\"msg\(human ? " you" : "")\(update ? " update" : "")\"><div class=\"avatar\">\(human ? "Y" : LedgerMarkdown.escape(name.prefix(1).uppercased()))</div><div class=\"main\">"
         html += "<header><strong>\(LedgerMarkdown.escape(name))</strong>"
         if !detail.isEmpty { html += "<span class=\"model\">\(LedgerMarkdown.escape(detail))</span>" }
-        html += "<time>\(time)</time></header>"
+        html += "<time>\(time)</time>\(contextResendTools(entry))</header>"
         if update { html += "<div class=\"quote\">Update · in response to: " + LedgerMarkdown.inline(firstLine(entry.quotedAction ?? "ymux")) + "</div>" }
         else if let note = entry.quotedAction { html += "<div class=\"quote\">" + LedgerMarkdown.inline(firstLine(note)) + "</div>" }
         return html + "<div class=\"body\">" + InlineAppMarkup.body(entry, surface: surface) + "</div></div></article>"
@@ -185,9 +185,33 @@ import YmuxProtocol
         return html + "</div></article>"
     }
 
+    private static func contextResendTools(_ entry: GoalLedgerEntry) -> String {
+        let icon = contextResendIcon(entry)
+        return icon.isEmpty ? "" : "<span class=\"tools\">\(icon)</span>"
+    }
+
+    private static func contextResendIcon(_ entry: GoalLedgerEntry) -> String {
+        guard entry.authorID != "human", entry.authorID != "ymux", entry.deletedAt == nil,
+              let reports = entry.contextResends, !reports.isEmpty else { return "" }
+        let title = "Application context was sent again"
+        let id = LedgerMarkdown.escape("context-resend-" + entry.id)
+        var html = "<span class=\"context-resend\"><button type=\"button\" aria-label=\"\(title)\" aria-describedby=\"\(id)\">↻</button>"
+        html += "<span class=\"context-card\" id=\"\(id)\" role=\"tooltip\"><strong>\(title)</strong>"
+        for report in reports {
+            let when = report.sentAt.formatted(date: .abbreviated, time: .shortened)
+            let size = report.bytes >= 1000 ? "About " + (Double(report.bytes) / 1000).formatted(.number.precision(.fractionLength(0))) + " KB"
+                : "About " + report.bytes.formatted() + " bytes"
+            let details = (report.earlierTurn ? "Earlier turn · " : "") + when + " · " + size
+            html += "<span class=\"context-report\"><span>\(LedgerMarkdown.escape(report.reasons.joined(separator: " ")))</span>"
+            html += "<small>\(LedgerMarkdown.escape(details))</small></span>"
+        }
+        return html + "</span></span>"
+    }
+
     private static func tools(goal: String, entry: GoalLedgerEntry) -> String {
-        guard entry.canModify || entry.canDelete else { return "" }
-        var html = "<span class=\"tools\">"
+        let icon = contextResendIcon(entry)
+        guard entry.canModify || entry.canDelete || !icon.isEmpty else { return "" }
+        var html = "<span class=\"tools\">\(icon)"
         if entry.canModify { html += "<a href=\"\(link("edit", goal: goal, value: entry.id))\">Edit</a>" }
         if entry.canDelete { html += "<a href=\"\(link("delete", goal: goal, value: entry.id))\">Delete</a>" }
         return html + "</span>"
@@ -256,6 +280,41 @@ import YmuxProtocol
         return ":root{--text:#\(t.color(.text));--muted:#\(t.color(.secondaryText));--faint:#\(t.color(.mutedText));--line:#\(t.color(.border));--accent:#\(t.accent);--link:#\(t.color(.link));--raised:#\(t.surface);--code:#\(code);--you:#\(t.surface);--ask:#\(t.color(.attention));--ask-bg:#\(WorkspaceTheme.mix(t.color(.attention), t.background, 0.12))}.you .avatar{color:#\(t.background)}"
     }
 
+    /// Make room for the card above the icon when the post is near the reply box.
+    static let contextCardPlacement = #"""
+    (() => {
+      const place = (badge) => {
+        const card = badge.querySelector('.context-card')
+        const row = badge.closest('.tools')
+        if (!card || !row || getComputedStyle(card).display === 'none') return
+        card.style.removeProperty('--context-card-height')
+        const rect = row.getBoundingClientRect()
+        const below = innerHeight - rect.bottom, above = rect.top
+        const flip = card.offsetHeight + 4 > below && above > below
+        card.classList.toggle('above', flip)
+        const room = flip ? above : below
+        card.style.setProperty('--context-card-height', Math.max(0, room - 4) + 'px')
+      }
+      const update = () => document.querySelectorAll('.context-resend:is(:hover,:focus-within,[data-resend-hover],[data-resend-focus])').forEach(place)
+      for (const [enter, leave, attribute] of [
+        ['pointerover', 'pointerout', 'data-resend-hover'], ['focusin', 'focusout', 'data-resend-focus']
+      ]) {
+        document.addEventListener(enter, e => {
+          const badge = e.target.closest?.('.context-resend')
+          if (!badge) return
+          badge.setAttribute(attribute, '')
+          place(badge)
+        })
+        document.addEventListener(leave, e => {
+          const badge = e.target.closest?.('.context-resend')
+          if (badge && !badge.contains(e.relatedTarget)) badge.removeAttribute(attribute)
+        })
+      }
+      addEventListener('resize', update)
+      addEventListener('scroll', update, {passive: true})
+    })()
+    """#
+
     /// Cells use `break-word`: the body's `anywhere` also shrinks a cell's minimum width to one
     /// character, so a short column beside a long one broke after every letter (#251).
     private static let css = """
@@ -282,7 +341,16 @@ import YmuxProtocol
     .main{min-width:0;flex:1}
     header{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}header strong{font-weight:600}
     .model{font-size:0.846rem;color:var(--faint)}time{font-size:0.846rem;color:var(--faint)}
-    .tools{margin-left:auto;display:flex;gap:10px;font-size:0.846rem;opacity:0}.msg:hover .tools,.event:hover .tools{opacity:1}.tools a{color:var(--muted)}
+    .tools{position:relative;margin-left:auto;display:flex;align-items:baseline;gap:10px;font-size:0.846rem;font-weight:400}
+    .tools a{opacity:0;color:var(--muted)}.msg:hover .tools a,.event:hover .tools a,.tools:focus-within a{opacity:1}
+    .context-resend button{appearance:none;background:none;border:0;color:var(--muted);font:inherit;font-size:1rem;line-height:1;padding:0 2px;cursor:help}
+    .context-resend button:focus-visible{outline:2px solid var(--link);border-radius:3px}
+    .context-card{display:none;position:absolute;z-index:4;right:0;top:100%;width:min(19rem,calc(100vw - 60px));max-height:min(55vh,var(--context-card-height,55vh));overflow:auto;
+      background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 11px;box-shadow:0 4px 12px #0003;line-height:1.45}
+    .context-card.above{top:auto;bottom:100%}
+    .context-resend:is(:hover,:focus-within,[data-resend-hover],[data-resend-focus]) .context-card{display:block}
+    .context-report{display:block;margin-top:5px}.context-report+.context-report{border-top:1px solid var(--line);padding-top:5px}
+    .context-report small{display:block;color:var(--muted);font-size:0.77rem;margin-top:2px}
     .quote{font-size:0.923rem;color:var(--muted);margin-top:2px}.msg.update .body{color:var(--muted)}.msg.update header strong{font-weight:500;color:var(--muted)}
     .body>:first-child{margin-top:.2em}.body>:last-child{margin-bottom:0}
     .edited{font-size:0.846rem;color:var(--faint);margin-top:4px}

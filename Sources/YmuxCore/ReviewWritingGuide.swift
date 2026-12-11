@@ -103,6 +103,8 @@ public enum ReviewWritingGuide {
     - The reviewer can also ask for a new version: the request reaches you as `<review_update_request>`, with what changed since in `<drift>`. It has no thread, so say in one line in the discussion that the new version is ready.
     - Save one at other times only when you ask the reviewer to review new work beyond their comments.
 
+    When ymux_review_diff reports that the review is marked done, saving a version keeps it done unless you pass reopen: true.
+
     A step whose code didn't change keeps its viewed mark in the new version, even with a new explanation, so rewrite a step's text only when it helps.
 
     - Small change, same plan: revise. Call `ymux_review_diff` again (units already in a step are marked with it, and it doesn't repeat this guide; pass `writing_guide: true` if you no longer have it), then `ymux_save_review_guide` with `revises` set to the latest version number. Continue each existing step with `previous_step: <its number>`: it keeps the step's unchanged lines, title, explanation, context, collapsed units and diagram unless you send new ones, and its viewed mark if its code didn't change. Add the new units to the steps they belong to, and add a short `revision_note` to each step you changed, saying what changed (for example "Trims whitespace before checking, as you asked"); the page shows it after "Revised:".

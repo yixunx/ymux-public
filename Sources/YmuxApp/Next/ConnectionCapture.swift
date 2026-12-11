@@ -24,6 +24,7 @@ import YmuxCore
             if let handle = try? FileHandle(forWritingTo: url) { handle.seekToEndOfFile(); handle.write(Data(entry.utf8)); try? handle.close() }
             else { try? entry.write(to: url, atomically: true, encoding: .utf8) }
         }
+        func name(_ row: WorkspaceView.BlockingTurn) -> String { row.title + (row.turn.subagent.map { " " + $0 } ?? "") }
         while !fm.fileExists(atPath: out.appendingPathComponent("STOP").path) {
             let view = model.view
             var forced = false
@@ -32,7 +33,7 @@ import YmuxCore
                 let stopped = view.state.sessions.first { !$0.archived && view.restoreFailures[$0.id]?.stopped == true }
                 do {
                     switch command {
-                    case "interrupt": if let s = view.turnsBlockingDrain.first { log("press Interrupt: \(s.title)"); try await model.interrupt(s.id) }
+                    case "interrupt": if let row = view.turnsBlockingDrain.first(where: { $0.session != nil }) { log("press Interrupt: \(name(row))"); try await model.interruptBlockingTurn(row.id) }
                     case "retry": if let s = stopped { log("press Try Again: \(s.title)"); _ = try await model.refresh(s.id) }
                     case "archive": if let s = stopped { log("archive: \(s.title)"); try model.archiveSettledSession(s.id) }
                     case "reconnect": log("press Reconnect"); try await model.connect()
@@ -42,7 +43,7 @@ import YmuxCore
                 forced = true
             }
             let current = model.view
-            let blocking = current.turnsBlockingDrain.map(\.title)
+            let blocking = current.turnsBlockingDrain.map(name)
             let stopped = current.state.sessions.filter { !$0.archived && current.restoreFailures[$0.id]?.stopped == true }.map { "\($0.title) (\(current.restoreFailures[$0.id]?.reason ?? ""))" }
             let agents = current.state.sessions.filter { !$0.threadID.isEmpty }.map { "\($0.title)=\($0.activity)\($0.activeTurn == nil ? "" : "+turn")\($0.archived ? "/archived" : "")" }
             let state = "status=\(current.connectionStatus) draining=\(current.hostDraining) detail=\(current.connectionDetail) blocking=\(blocking) notRestored=\(stopped) agents=\(agents)"

@@ -1180,24 +1180,47 @@ struct NextConnectionIndicator: View {
 }
 
 extension NextConnectionIndicator {
-    /// The running turns a restart drain waits for, each with its agent and Interrupt (#445).
+    /// The running turns a restart drain waits for, each with its agent and Interrupt (#445),
+    /// the subagent it is and when it last did something (#462).
     @ViewBuilder private var drainingTurns: some View {
         if let since = workspaceView.drainingSince {
             Text("Stopping for \(since, style: .relative)").font(.caption).foregroundStyle(.secondary)
         }
         let blocking = workspaceView.turnsBlockingDrain
         if blocking.isEmpty {
-            Text("No ymux agent has a running turn. Codex may be waiting for another client's turn.").font(.callout).foregroundStyle(.secondary)
+            Text(workspaceView.drainTurnsKnown ? "No turn is running. Codex should restart in a moment." : "No ymux agent has a running turn. Codex may be waiting for another client's turn.").font(.callout).foregroundStyle(.secondary)
         } else {
             Divider()
             Text(blocking.count == 1 ? "Codex restarts when this turn ends:" : "Codex restarts when these \(blocking.count) turns end:").font(.callout)
-            ForEach(blocking) { session in
-                HStack {
-                    Button(session.title.isEmpty ? "Untitled agent" : session.title) { showing = false; openSession(session.id) }
-                        .buttonStyle(.link).lineLimit(1).help("Show this agent")
+            // Codex can run many subagents at once.
+            if blocking.count > 6 { ScrollView { blockingTurns(blocking) }.frame(height: 320) } else { blockingTurns(blocking) }
+            if blocking.contains(where: { $0.session == nil }) {
+                Text("ymux can't stop another client's turn. Stop it there, or wait.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private func blockingTurns(_ blocking: [WorkspaceView.BlockingTurn]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(blocking) { row in
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let session = row.session {
+                            Button(row.title) { showing = false; openSession(session.id) }
+                                .buttonStyle(.link).lineLimit(1).help("Show this agent")
+                        } else {
+                            Text(row.title).font(.callout).lineLimit(1)
+                        }
+                        Group {
+                            if let subagent = row.turn.subagent { Text("Subagent \(subagent)").help(subagent) }
+                            else if row.session == nil, !row.turn.workspace.isEmpty { Text((row.turn.workspace as NSString).abbreviatingWithTildeInPath).help(row.turn.workspace) }
+                            if let active = row.turn.lastActivity { Text("Last activity \(active, style: .relative) ago") }
+                        }.font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
                     Spacer()
-                    Button("Interrupt") { model.ui.perform { try await model.interrupt(session.id) } }
-                        .help("Stop this turn so Codex can restart")
+                    if row.session != nil {
+                        Button("Interrupt") { model.ui.perform { try await model.interruptBlockingTurn(row.id) } }
+                            .help("Stop this turn so Codex can restart")
+                    }
                 }
             }
         }

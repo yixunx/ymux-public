@@ -304,6 +304,9 @@ public enum GoalWorkState: String, CaseIterable {
             // Let concurrent review saves finish so one prompt can carry their blocks.
             try await Task.sleep(for: .milliseconds(50))
         }
+        if initialOwner.provider == .claude, initialOwner.seenDiscussion != nil || initialOwner.seenReview != nil || initialOwner.readGuides != nil {
+            await refreshClaudeCompaction(initialOwner)
+        }
         guard let (goal, owner, turn) = runningGoalFeedbackTarget(id) else { return }
         let discussion = (state.supervisorUpdates ?? []).filter { $0.goalID == id && $0.managerID == owner.id && $0.isHumanFeedback && $0.delivery == "pending" }
         let candidate = directReplyMessages(goal, owner: owner, includeReviews: reviewFeedbackRefusedTurn[owner.id] != turn)

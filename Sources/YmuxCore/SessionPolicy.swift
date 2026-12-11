@@ -9,7 +9,7 @@ extension Coordinator {
     /// individual context entries, so deliver complete current policy in bounded
     /// parts instead of silently losing the middle of a long manager policy.
     /// A thread that already holds the current policy skips it (see `turnParameters`).
-    static func withSessionPolicy(_ params: Object, session: Session, includePolicy: Bool = true, routing: String = "", conditions: InstructionConditions = .all) -> Object {
+    static func withSessionPolicy(_ params: Object, session: Session, includePolicy: Bool = true, routing: String = "") -> Object {
         var result = params
         if let choice = session.modelChoice { result["model"] = choice.model; if !choice.effort.isEmpty { result["effort"] = choice.effort } }
         if let handoff = session.handoffContext {
@@ -19,7 +19,7 @@ extension Coordinator {
         }
         guard !session.isStandalone, includePolicy else { return result }
         var context = object(result["additionalContext"])
-        let characters = Array(instructions(for: session, routing: routing, conditions: conditions))
+        let characters = Array(instructions(for: session, routing: routing))
         let size = 2500
         let count = (characters.count + size - 1) / size
         for part in 0..<count {

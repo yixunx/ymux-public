@@ -23,9 +23,8 @@ extension TerminalCLITransport {
     // The application context this conversation already holds. It is sent again
     // only when it changes or the conversation loses it (/clear, compaction), so
     // routine prompts carry just their message. ymux keeps a record of it, which
-    // restores it on reconnect; reportedContext is what that record reflects.
+    // restores it on reconnect.
     let heldContext = null;
-    let reportedContext = null;
     // Texts of messages Claude Code has queued but not yet delivered.
     const queuedTexts = new Map();
     function pendingQueued() { return [...queuedTexts.values()].reduce((sum, n) => sum + n, 0); }
@@ -240,20 +239,37 @@ extension TerminalCLITransport {
       return typeof content === 'string' ? content : (content || []).map(block => block.text || '').join('');
     }
     async function reportSkippedHook($, text) {
-      const match = text.match(/\bymux: (?:its )?(classic\.[A-Za-z]+) hook (?:was )?skipped(?:\. "([^"]+)"|: ([^\n<]*))?/);
+      const match = text.match(/\bymux: (?:its )?(classic\.[A-Za-z]+|session\.compact) hook (?:was )?skipped(?:\. "([^"]+)"|: ([^\n<]*))?/);
       if (!match) return;
       try { await request($, 'hook-skipped', {threadId: await $.session.id(), event: match[1], by: (match[2] || match[3] || '').trim()}); } catch (_) {}
     }
-    async function pendingContext($, text) {
-      const threadId = await $.session.id();
-      if (!text || (heldContext && heldContext.threadId === threadId && heldContext.text === text)) return null;
-      return {threadId, text};
+    let contextReceipt = 0, reportingContext = false;
+    const contextReports = [];
+    function pendingContext(threadId, text, contextParts, compactedAt) {
+      if (heldContext?.threadId === threadId && compactedAt > heldContext.offeredAt) heldContext = null;
+      if (!text || (heldContext?.threadId === threadId && heldContext.text === text)) return null;
+      return {threadId, text, contextParts, offeredAt: Date.now()};
     }
-    async function reportContext($) {
-      const held = heldContext;
-      if (held === reportedContext) return;
-      await request($, 'context', held || {threadId: await $.session.id(), text: null});
-      reportedContext = held;
+    // Context that goes with one prompt and isn't part of what the conversation holds (the goal
+    // manager's waiting inbox), in a block of its own.
+    function contextBlock(text) { return text ? '\n\n<ymux-application-context>\n' + text + '\n</ymux-application-context>' : ''; }
+    function acceptContext(context, turnId) {
+      heldContext = context;
+      contextReports.push({...context, turnId, receipt: Date.now() + '.' + ++contextReceipt, sentAt: Date.now()});
+    }
+    async function reportContext($, closing = false) {
+      if (reportingContext) return;
+      reportingContext = true;
+      try {
+        while (contextReports.length) {
+          const report = contextReports[0];
+          // Usually turn.start supplies the ID. A skipped hook must not keep a confirmed send
+          // (or a later compaction) from reaching ymux.
+          if (!report.turnId && report.text !== null && !closing && Date.now() - report.sentAt < 2000) break;
+          await request($, 'context', report);
+          contextReports.shift();
+        }
+      } finally { reportingContext = false; }
     }
     // Tool calls that haven't returned, in start order: call → tool. A dialog
     // Claude Code opens for a call (an approval, computer-use's app access, an
@@ -474,10 +490,14 @@ extension TerminalCLITransport {
                   try { box = (await $.prompt.read()).text; } catch (_) {}
                   if (box !== '') throw new Error("There's text in the prompt box, or it can't be read; the prompt was not submitted");
                 }
-                const context = await pendingContext($, command.context);
-                const result = await $.prompt.submit({text: (command.human ? 'The user submitted through ymux:\n' : '') + command.text + (context ? '\n\n<ymux-application-context>\n' + context.text + '\n</ymux-application-context>' : '')});
+                const lastTurn = lastStartedTurn;
+                const threadId = await $.session.id();
+                let check = {};
+                try { check = await request($, 'context-check', {threadId}); } catch (_) {}
+                const context = pendingContext(threadId, command.context, command.contextParts, check.compactedAt);
+                const result = await $.prompt.submit({text: (command.human ? 'The user submitted through ymux:\n' : '') + command.text + contextBlock(context?.text) + contextBlock(command.promptContext)});
                 if (result.drop) throw new Error(result.drop);
-                if (context) heldContext = context;
+                if (context) acceptContext(context, lastStartedTurn === lastTurn ? null : lastStartedTurn);
                 answer = {id: command.id, result: {turn: {id: lastStartedTurn}}};
               } else {
                 // The goal manager's Clear (#280): what /clear typed in the terminal does.
@@ -514,7 +534,7 @@ extension TerminalCLITransport {
             for (const reason of value.work.unknown) unknownWork.add(reason);
           } else unknownWork.add(unfollowed);
         }
-        heldContext = reportedContext = value.heldContext ? {threadId, text: value.heldContext} : null;
+        heldContext = value.heldContext ? {threadId, text: value.heldContext, offeredAt: value.heldContextSince ?? Date.now()} : null;
         // All at once (#427): each register reconnects the plugin's MCP server with the tools so far
         // and waits for its tool to be listed, so registering one at a time made Claude Code redraw
         // the conversation's earlier ymux calls for seconds after a resume.
@@ -537,14 +557,15 @@ extension TerminalCLITransport {
         else if (!queuedTexts.has(e.text)) delivered(e);
         try {
           await settleSessionDialog($);
+          const threadId = await $.session.id();
           let value = {};
           try {
-            value = await request($, 'prompt', {threadId: await $.session.id(), text: e.text, origin: e.origin, isMeta: e.isMeta, turnId: e.turnId, pending: pendingQueued()});
+            value = await request($, 'prompt', {threadId, text: e.text, origin: e.origin, isMeta: e.isMeta, turnId: e.turnId, pending: pendingQueued()});
             configuration = value.configuration;
           } catch (error) { if (person) throw error; }
-          const context = await pendingContext($, value.context);
-          const result = await next({...e, context: context ? [...(e.context || []), context.text] : (e.context || [])});
-          if (context && !result.drop) heldContext = context;
+          const context = pendingContext(threadId, value.context, value.contextParts, value.compactedAt);
+          const result = await next({...e, context: [...(e.context || []), context?.text, value.promptContext].filter(Boolean)});
+          if (context && !result.drop) acceptContext(context, e.turnId ?? (lastStartedTurn === lastTurn ? null : lastStartedTurn));
           entered = !result.drop;
           return result;
         } finally {
@@ -559,7 +580,9 @@ extension TerminalCLITransport {
         permissionMode = null;
         // A command typed with `!` isn't a tool call, so one sent to the background isn't seen.
         if ((e.text || '').startsWith('<bash-')) unknownWork.add('shell');
-        await request($, 'event', {kind: 'started', threadId: await $.session.id(), turnId: e.turnId, text: e.text, startedBy: takeTurnStarter(e.text || ''), pending: pendingQueued(), row: await promptRow($)});
+        const threadId = await $.session.id();
+        await request($, 'event', {kind: 'started', threadId, turnId: e.turnId, text: e.text, startedBy: takeTurnStarter(e.text || ''), pending: pendingQueued(), row: await promptRow($)});
+        for (const report of contextReports) if (!report.turnId && report.text !== null && report.threadId === threadId) report.turnId = e.turnId;
         return next(e);
       });
       on('turn.step', async function* ($, e, next) {
@@ -732,9 +755,13 @@ extension TerminalCLITransport {
         return next(e);
       });
       on('session.compact', async ($, e, next) => {
+        if (e.agentId !== undefined || e.isSidechain) return next(e);
+        const compactStartedAt = Date.now();
         compacting++;
         try {
           const result = await next(e);
+          const threadId = await $.session.id();
+          contextReports.push({threadId, text: null, compactStartedAt, compactedAt: Date.now()});
           heldContext = null;
           try { await reportContext($); } catch (_) {}
           return result;
@@ -753,6 +780,7 @@ extension TerminalCLITransport {
         }
       }).catch(($, e, next) => next(e));
       on('session.end', async ($, e, next) => {
+        try { await reportContext($, true); } catch (_) {}
         try { await flushCompletions($); } catch (_) {}
         try { await request($, 'event', {kind: 'ended', reason: e.reason}); } catch (_) {}
         return next(e);

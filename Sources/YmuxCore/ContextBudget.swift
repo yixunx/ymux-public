@@ -20,12 +20,20 @@ import Foundation
         return String(hash, radix: 16)
     }
 
+    func noteCodexCompaction(_ index: Int, threadID: String, turnID: String) {
+        compactionTurns[state.sessions[index].id] = turnID
+        invalidateApplicationContext(index, threadID: threadID, cause: .compacted, viaTurnOnly: true)
+        forgetDeliveredContext(threadID: threadID)
+        forgetContext(index)
+    }
+
     func forgetDeliveredContext(threadID: String) {
         deliveredReads[threadID] = nil
         var forgot = false
         for i in state.sessions.indices where state.sessions[i].seenDiscussion?.threadID == threadID { state.sessions[i].seenDiscussion = nil; forgot = true }
         // A review reply then recaps its thread once (#188).
         for i in state.sessions.indices where state.sessions[i].seenReview?.threadID == threadID { state.sessions[i].seenReview = nil; forgot = true }
+        for i in state.sessions.indices where state.sessions[i].readGuides?.threadID == threadID { state.sessions[i].readGuides = nil; forgot = true }
         if forgot { saveUI() }
         if threadPolicies[threadID]?.viaTurn == true { threadPolicies[threadID] = nil }
     }
@@ -79,28 +87,7 @@ import Foundation
 
     /// The session's instructions as ymux would send them now.
     func currentInstructions(_ session: Session) -> String {
-        Self.instructions(for: session, routing: routingInstructions(for: session), conditions: instructionConditions(for: session))
-    }
-    /// What ymux knows now that decides the conditional parts of a session's instructions (#394).
-    /// Only facts that change rarely, so the policy isn't sent again and again: a lead's goal
-    /// having no project, running in the background or having a guided review; for a manager,
-    /// its own open goals, and whether the user has schedules or remote hosts.
-    func instructionConditions(for session: Session) -> InstructionConditions {
-        guard session.manager, !session.isStandalone else { return .all }
-        var conditions = InstructionConditions()
-        if let id = session.coordinatorGoalID {
-            guard let goal = state.goals?.first(where: { $0.id == id }) else { return .all }
-            conditions.routesGoal = goalProjectIDs(goal).isEmpty
-            conditions.backgroundGoal = goalRunsInBackground(goal)
-            conditions.reviewsGoal = !(goal.reviewGuides ?? []).isEmpty
-        } else {
-            let own = (state.goals ?? []).filter { $0.managerID == session.id && $0.status != "done" }
-            conditions.backgroundGoal = own.contains(where: goalRunsInBackground)
-            conditions.reviewsGoal = own.contains { !($0.reviewGuides ?? []).isEmpty }
-            conditions.scheduledGoals = !scheduledGoals.isEmpty
-            conditions.remoteHosts = !(remoteHosts?() ?? []).isEmpty
-        }
-        return conditions
+        Self.instructions(for: session, routing: routingInstructions(for: session))
     }
     /// True when the thread started with the current policy as developer
     /// instructions, or received it per turn since its last compaction.
@@ -112,15 +99,43 @@ import Foundation
         guard session.provider == .codex, !threadID.isEmpty, Self.hasInstructions(session), !viaTurn || !session.isStandalone else { return }
         threadPolicies[threadID] = (Self.fingerprint(currentInstructions(session)), viaTurn)
     }
+    /// Capture the policy actually offered, before awaiting Codex. Other Codex
+    /// application context (inbox and handoff) is per-prompt.
+    func codexContextOffered(_ session: Session, params: Object, sendsPolicy: Bool) -> SentApplicationContext? {
+        guard observesApplicationContext(session) else { return nil }
+        let entries = object(params["additionalContext"])
+        let text = sendsPolicy
+            ? entries.keys.sorted().filter { $0.hasPrefix("ymux.session-policy.") }.map { string(object(entries[$0])["value"]) }.joined()
+            : currentInstructions(session)
+        guard !text.isEmpty else { return nil }
+        return SentApplicationContext(digest: Self.fingerprint(text), parts: applicationContextParts(session), bytes: text.utf8.count)
+    }
+
+    func noteCodexContextAccepted(_ session: Session, offered: SentApplicationContext?, sendsPolicy: Bool, turnID: String) {
+        let policy = threadPolicies[session.threadID]
+        if sendsPolicy { notePolicy(session, threadID: session.threadID, viaTurn: true) }
+        guard let offered, let index = state.sessions.firstIndex(where: { $0.id == session.id }) else { return }
+        let unseenSinceLaunch = observedCodexContextThreads.insert(session.threadID).inserted
+        if !sendsPolicy, state.sessions[index].contextHistory?.held.threadID == session.threadID { return }
+        noteApplicationContext(index, threadID: session.threadID, sent: offered, turnID: turnID,
+                               viaTurn: sendsPolicy || policy?.viaTurn == true, didSend: sendsPolicy,
+                               lostOnRestart: unseenSinceLaunch && policy == nil)
+    }
+
     /// Turn parameters carrying the role policy only when the thread lacks it.
     func turnParameters(_ params: Object, session: Session) -> (params: Object, sendsPolicy: Bool) {
         let sends = !threadHoldsPolicy(session)
-        var params = Self.withSessionPolicy(params, session: session, includePolicy: sends, routing: routingInstructions(for: session), conditions: instructionConditions(for: session))
-        if let note = managerInboxPrompt(session) {
-            var context = object(params["additionalContext"])
-            Self.addContext(note, prefix: "ymux.manager-inbox", to: &context)
-            params["additionalContext"] = context
-        }
+        var params = Self.withSessionPolicy(params, session: session, includePolicy: sends, routing: routingInstructions(for: session))
+        var context = object(params["additionalContext"])
+        if let note = managerInboxPrompt(session) { Self.addContext(note, prefix: "ymux.manager-inbox", to: &context) }
+        if let routing = olderLeadRouting(session) { Self.addContext(routing, prefix: "ymux.routing", to: &context) }
+        if !context.isEmpty { params["additionalContext"] = context }
         return (params, sends && !session.isStandalone)
+    }
+    /// The user's routing instructions for a lead whose Codex thread started before the goal_routing
+    /// guide (#464): with each prompt while it routes the goal, so its policy stays the same.
+    func olderLeadRouting(_ session: Session) -> String? {
+        guard !Self.hasGoalGuideTopics(session), isRoutingLead(session), !userRouting.isEmpty else { return nil }
+        return "Your goal has no project yet, so you route it. " + Self.leadRouting(userRouting)
     }
 }

@@ -12,6 +12,9 @@ public struct GoalLedgerEntry: Codable, Identifiable, Equatable, Sendable {
     /// The fixed answers `actions` had when they were asked (#400), by text; the discussion shows
     /// them, and which one a reply chose, after the request is answered.
     public var actionChoices: [String: ActionChoices]?
+    public var contextResends: [HostAPI.ContextResend]?
+    // Host-only correlation for a provider receipt that arrives after the post.
+    var contextTurnID: String?
     public var createdAt = Date()
     public var revision: Int?
     public var editedAt: Date?

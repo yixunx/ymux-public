@@ -621,6 +621,7 @@ final class LedgerStack: NSView {
         // ymux's own script, in a world of its own, reports where inline apps' slots are (#356).
         configuration.userContentController.addUserScript(WKUserScript(source: InlineAppMarkup.slotScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: InlineAppOverlay.world))
         configuration.userContentController.add(listener, contentWorld: InlineAppOverlay.world, name: "ymuxAppSlots")
+        configuration.userContentController.addUserScript(WKUserScript(source: NextThreadHTML.contextCardPlacement, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.userContentController.addUserScript(WKUserScript(source: LedgerChoiceScript.source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.userContentController.add(listener, contentWorld: .defaultClient, name: "ymuxLedgerChoice")
         return configuration

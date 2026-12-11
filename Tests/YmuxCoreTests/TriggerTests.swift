@@ -295,7 +295,7 @@ import XCTest
         // The lead's instructions point at the tools, unless its Codex thread started without them.
         XCTAssertTrue(Coordinator.goalOwnerInstructions.contains("ymux_list_triggers"))
         XCTAssertFalse(Coordinator.goalOwnerInstructions.contains("{{"))
-        let old = Coordinator.goalOwnerInstructions(.all, guide: true, choices: true, triggers: false)
+        let old = Coordinator.goalOwnerInstructions(topics: true, guide: true, choices: true, triggers: false)
         XCTAssertFalse(old.contains("ymux_list_triggers")); XCTAssertTrue(old.contains("give its external check a pr_watch"))
         var codex = lead; codex.modelChoice = ModelChoice(provider: .codex, model: "m", effort: "low"); codex.reviewToolRevision = 9
         XCTAssertFalse(Coordinator.hasTriggerTools(codex)); codex.reviewToolRevision = 10; XCTAssertTrue(Coordinator.hasTriggerTools(codex))

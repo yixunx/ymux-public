@@ -71,11 +71,12 @@ import YmuxProtocol
         c.state.sessions[0].modelChoice = ModelChoice(provider: .claude, model: "test", effort: "low")
         c.claudePlugins[manager.id] = root.appendingPathComponent("binding")
         let result = try await c.terminalCLIRequest(manager.id, operation: "prompt", body: ["binding": "binding", "threadId": manager.threadID, "text": "Hello from terminal"])
-        XCTAssertTrue(string(result["context"]).contains("1 messages from other sessions"))
+        XCTAssertTrue(string(result["promptContext"]).contains("1 messages from other sessions"))
+        XCTAssertFalse(string(result["context"]).contains("messages from other sessions are waiting"), "it goes with the prompt, not with what the conversation holds")
         c.state.sessions[0].modelChoice = ModelChoice(provider: .pi, model: "test", effort: "low")
-        XCTAssertTrue(c.claudeContext(c.state.sessions[0]).contains("1 messages from other sessions"))
+        XCTAssertTrue(string(c.terminalContextFields(c.state.sessions[0])["promptContext"]).contains("1 messages from other sessions"))
         try c.acknowledgeInbox(manager.id, ids: [string(sent["message_id"])])
-        XCTAssertFalse(c.claudeContext(c.state.sessions[0]).contains("messages from other sessions are waiting"))
+        XCTAssertNil(c.terminalContextFields(c.state.sessions[0])["promptContext"])
     }
 
     func testClosedArchivedReplacedAndDeletedSendersRetireWithoutDeletingHistory() throws {

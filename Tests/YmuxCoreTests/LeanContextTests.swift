@@ -2,11 +2,9 @@ import XCTest
 @testable import YmuxCore
 import YmuxProtocol
 
-/// #394: rarely needed parts of the agents' instructions and tool descriptions aren't sent on
-/// every turn. Details an agent asks for come from `ymux_guide`; parts that apply only in some
-/// state (a goal with no project, a background goal, a goal with a guided review, a goal
-/// manager with schedules or remote hosts) are in the instructions only while ymux knows that
-/// state holds. A Codex thread from before the guide keeps the full text its tools match.
+/// #394: rarely needed parts of the agents' instructions and tool descriptions come from
+/// `ymux_guide` when an agent asks for them. A Codex thread from before the guide keeps the full
+/// text its tools match. StaticContextTests has what applies only in some states of a goal (#464).
 @MainActor final class LeanContextTests: XCTestCase {
     nonisolated(unsafe) private var roots: [URL] = []
     override func tearDown() { for root in roots { try? FileManager.default.removeItem(at: root) }; roots = [] }
@@ -90,8 +88,10 @@ import YmuxProtocol
         let side = session(model: claude) { $0.standalone = true; $0.sideChatGoalID = "G1" }
         XCTAssertFalse(names(worker).contains("ymux_guide"), "workers don't post apps")
         XCTAssertFalse(names(side).contains("ymux_guide"), "side chats don't post apps")
-        let guide = Coordinator.guideTools[0]
-        XCTAssertEqual((object(guide["inputSchema"])["properties"] as? Object).flatMap { ($0["topic"] as? Object)?["enum"] as? [String] }, ["inline_apps", "pr_review"])
+        let guide = Coordinator.guideTools()[0]
+        XCTAssertEqual((object(guide["inputSchema"])["properties"] as? Object).flatMap { ($0["topic"] as? Object)?["enum"] as? [String] }, ["inline_apps", "pr_review", "review_comments", "background_goals", "goal_routing"])
+        let chat = Coordinator.dynamicTools(for: quickChat(claude)).first { string($0["name"]) == "ymux_guide" }!
+        XCTAssertEqual((object(chat["inputSchema"])["properties"] as? Object).flatMap { ($0["topic"] as? Object)?["enum"] as? [String] }, ["inline_apps"], "a quick chat has no goal")
     }
 
     func testTheGuideReturnsTheFullSpecForEachRole() async throws {
@@ -154,7 +154,7 @@ import YmuxProtocol
         }
         XCTAssertFalse(Coordinator.instructions(for: session(manager: true, goal: "G1", model: claude, revision: old)).contains("git worktree add"), "Claude registers this build's tools at every start")
         // #400 added action_choices after the guide, and the trigger tools came after that.
-        XCTAssertEqual(Coordinator.reviewToolRevision, Coordinator.deleteReviewsToolRevision)
+        XCTAssertLessThan(Coordinator.deleteReviewsToolRevision, Coordinator.reopenReviewToolRevision)
         XCTAssertLessThan(Coordinator.forwardToolRevision, Coordinator.deleteReviewsToolRevision)
         XCTAssertLessThan(Coordinator.triggerToolRevision, Coordinator.forwardToolRevision)
         XCTAssertLessThan(Coordinator.guideToolRevision, Coordinator.actionChoicesToolRevision)
@@ -192,83 +192,5 @@ import YmuxProtocol
         XCTAssertTrue(preamble.contains("ymux_request_local_task if you have that tool") && preamble.contains("ymux_cancel_local_task if you have that tool"))
         let cancel = Coordinator.localTaskTools.first { string($0["name"]) == "ymux_cancel_local_task" }!
         XCTAssertTrue(string(cancel["description"]).contains("ymux_read_goal.local_tasks"))
-    }
-
-    func testRoutingRulesOnlyWhileTheGoalHasNoProject() throws {
-        let w = try world(projects: [])
-        let routing = "If project_ids is empty, your initial home is only for routing"
-        XCTAssertTrue(w.c.claudeContext(w.lead).contains(routing))
-        XCTAssertTrue(w.c.claudeContext(w.lead).contains("new_project_requested"))
-        w.c.state.goals![0].projectIDs = ["/p"]
-        let routed = w.c.claudeContext(w.lead)
-        XCTAssertFalse(routed.contains(routing)); XCTAssertFalse(routed.contains("new_project_requested"))
-        XCTAssertTrue(routed.contains("If an update returns owner_replacement_pending=true, end your turn immediately"), "a primary change still hands over")
-        XCTAssertTrue(Coordinator.goalOwnerInstructions.contains(routing), "the full text keeps it")
-    }
-
-    func testBackgroundRulesOnlyForABackgroundGoal() throws {
-        let w = try world()
-        let rules = "Background goals: when ymux_read_goal shows background=true"
-        XCTAssertFalse(w.c.claudeContext(w.lead).contains(rules))
-        XCTAssertTrue(w.c.claudeContext(w.lead).contains("Only the human can close a top-level goal"))
-        w.c.state.goals![0].background = true
-        XCTAssertTrue(w.c.claudeContext(w.lead).contains(rules))
-        XCTAssertTrue(w.c.claudeContext(w.lead).contains("Except for background goals (below), only the human can close a top-level goal"))
-        // The goal manager owns no goal of its own here, so it gets the short form.
-        let manager = session(manager: true, model: claude)
-        w.c.state.sessions.append(manager)
-        XCTAssertFalse(w.c.claudeContext(manager).contains(rules))
-        XCTAssertTrue(Coordinator.goalCompletionInstructions.contains(rules), "the full text keeps it")
-    }
-
-    func testReviewCommentRulesOnceTheGoalHasAGuidedReview() throws {
-        let w = try world()
-        let comments = ["A <review_reply> carries only what your conversation hasn't seen", "Answer each comment in its thread with ymux_reply_review_comment"]
-        let before = w.c.claudeContext(w.lead)
-        for part in comments { XCTAssertFalse(before.contains(part), part) }
-        XCTAssertTrue(before.contains("Call ymux_review_diff"), "writing the first guide stays")
-        w.c.state.goals![0].reviewGuides = [ReviewGuide(goalID: w.goal, worktree: "/w")]
-        let after = w.c.claudeContext(w.lead)
-        for part in comments { XCTAssertTrue(after.contains(part), part) }
-    }
-
-    func testGoalManagerScheduleAndHostPartsFollowWhatExists() throws {
-        let w = try world()
-        let manager = session(manager: true, model: claude)
-        w.c.state.sessions.append(manager)
-        let text = w.c.claudeContext(manager)
-        XCTAssertTrue(text.contains("set it up with ymux_update_scheduled_goal instead of creating the goal now"), "how to ask for one stays")
-        XCTAssertFalse(text.contains("Use ymux_list_scheduled_goals to find one"))
-        XCTAssertFalse(text.contains("When the user wants a goal to run on a remote host"))
-        w.c.state.scheduledGoals = [ScheduledGoal(schedule: GoalRepeat(kind: .daily, start: Date()))]
-        XCTAssertTrue(w.c.claudeContext(manager).contains("Use ymux_list_scheduled_goals to find one"))
-        let host = RemoteHost(config: RemoteHostConfig(id: "h", name: "H", command: "true"), cacheDirectory: nil, baseSettings: { Settings() }, connector: { _ in throw YmuxError.message("offline") })
-        w.c.remoteHosts = { [host] }
-        XCTAssertTrue(w.c.claudeContext(manager).contains("When the user wants a goal to run on a remote host"))
-    }
-
-    /// A condition that flips changes the policy once: Codex gets it with the next turn, and
-    /// Claude's held context no longer matches, so its next prompt carries it; nothing changes
-    /// again until the condition flips back.
-    func testAFlipSendsThePolicyOnce() throws {
-        let w = try world(model: codex)
-        var lead = w.lead; lead.modelChoice = codex; w.c.state.sessions[0] = lead
-        w.c.notePolicy(lead, threadID: lead.threadID, viaTurn: true)
-        XCTAssertTrue(w.c.threadHoldsPolicy(lead)); XCTAssertTrue(w.c.threadHoldsPolicy(lead))
-        let claudeLead = session(manager: true, goal: "G1", model: claude)
-        w.c.state.sessions.append(claudeLead)
-        let digest = Coordinator.contextDigest(w.c.claudeContext(claudeLead))
-        XCTAssertEqual(digest, Coordinator.contextDigest(w.c.claudeContext(claudeLead)), "stable while nothing changes")
-        var last = digest
-        for flag in [true, false, true] {
-            w.c.state.goals![0].background = flag ? true : nil
-            XCTAssertFalse(w.c.threadHoldsPolicy(lead), "background=\(flag) changes the policy")
-            let now = Coordinator.contextDigest(w.c.claudeContext(claudeLead))
-            XCTAssertNotEqual(now, last); last = now
-            w.c.notePolicy(lead, threadID: lead.threadID, viaTurn: true)
-            XCTAssertTrue(w.c.threadHoldsPolicy(lead)); XCTAssertTrue(w.c.threadHoldsPolicy(lead), "sent once")
-        }
-        w.c.state.goals![0].background = nil
-        XCTAssertFalse(w.c.threadHoldsPolicy(lead)); XCTAssertEqual(Coordinator.contextDigest(w.c.claudeContext(claudeLead)), digest)
     }
 }
