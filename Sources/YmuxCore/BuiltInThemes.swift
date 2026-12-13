@@ -7,10 +7,22 @@
 /// `extras/ghostty` (github.com/rebelot/kanagawa.nvim), and Rosé Pine's `palette.lua`
 /// (github.com/rose-pine/neovim) and Ghostty palettes (github.com/rose-pine/ghostty), and Solarized's
 /// from ethanschoonover.com/solarized (added for #265).
-/// In the themes added for #262 and #265, a color that fails the contrast rules in the themes README
+/// Ayu Mirage uses `ayu-mirage.json` (github.com/ayu-theme/vscode-ayu); Gruvbox Material Light uses
+/// the medium light backgrounds and mix colors in `autoload/gruvbox_material.vim` and the ANSI mapping
+/// in `colors/gruvbox-material.vim` (github.com/sainnhe/gruvbox-material). Melange uses the two
+/// `melange_*.json` palettes and `term/ghostty` colors (github.com/savq/melange-nvim).
+/// VS Code Red uses `extensions/theme-red/themes/Red-color-theme.json` and the default dark terminal's
+/// blue and cyan ANSI colors (github.com/microsoft/vscode).
+/// In the themes added for #262, #265 and #465, a color that fails the contrast rules in the themes README
 /// (text 7:1; warnings, errors and code comments 4.5:1; code and muted text 3:1; and on a light
 /// theme, its ANSI colors 3:1) is darkened or lightened just enough, keeping its hue and saturation.
 public extension WorkspaceTheme {
+    /// Ayu Mirage's amber actions, orange Needs you, and blue-grey editor chrome.
+    static let ayuMirage = Self(rawValue: "ayu-mirage", title: "Ayu Mirage", background: "242936", canvas: "242936", terminal: "242936", surface: "282e3b", raised: "2e3442", accent: "ffcc66", code: "1f2430", foreground: "e0dacc",
+        terminalPalette: ["171b24", "f28273", "87d96c", "fcca60", "6acdff", "ddbbff", "93e2c8", "c7c7c7",
+                          "727272", "f28779", "d5ff80", "ffcd66", "73d0ff", "dfbfff", "95e6cb", "ffffff"],
+        roles: ["addedLine": "2f3d3e", "attention": "ffa659", "border": "171b24", "codeComment": "9ba5b2", "danger": "ff8383", "focus": "ffcc66", "link": "73d0ff", "mutedText": "7c899a", "needsYouBadge": "ffa659", "oldestNeedsYouBadge": "d9be98", "removedLine": "382e3c", "secondaryText": "d3e3fc", "selection": "2b3f58", "sidebar": "1f2430", "success": "87d96c", "unread": "f8e7ab", "text": "e0dacc", "working": "5ccfe6"],
+        syntax: ["builtin": "95e6cb", "bullet": "5ccfe6", "constant": "dfbfff", "keyword": "ffa659", "string": "d5ff80", "tag": "f28779", "title": "ffcd66"])
     /// Catppuccin's light flavor: mantle for cards and the sidebar, crust for headers. Its text and
     /// accents are darkened just enough to read on the light base; mauve is the accent and marks unread.
     static let catppuccinLatte = Self(rawValue: "catppuccin-latte", title: "Catppuccin Latte", background: "eff1f5", canvas: "e6e9ef", terminal: "eff1f5", surface: "e6e9ef", raised: "dce0e8", accent: "8839ef", code: "e6e9ef", foreground: "404359",
@@ -105,6 +117,12 @@ public extension WorkspaceTheme {
                           "575653", "c03e35", "607a00", "936a00", "205ea6", "a02f6f", "1d7e76", "878580"],
         roles: ["addedLine": "b9d2b8", "attention": "6b4500", "border": "abaaa0", "codeComment": "555451", "danger": "991715", "focus": "205ea6", "link": "0f5097", "mutedText": "64635e", "needsYouBadge": "d0a215", "oldestNeedsYouBadge": "aca793", "removedLine": "e7c0be", "secondaryText": "4e4d4a", "selection": "c9e1de", "sidebar": "c5c4ba", "success": "2f5700", "text": "282726", "unread": "593b97", "working": "005750"],
         syntax: ["builtin": "972668", "bullet": "744c00", "constant": "5e409d", "keyword": "455c00", "string": "005f58", "tag": "14549b", "title": "983100"])
+    /// Gruvbox Material's medium light parchment and mix palette, with burnt-orange actions.
+    static let gruvboxMaterialLight = Self(rawValue: "gruvbox-material-light", title: "Gruvbox Material Light", background: "fbf1c7", canvas: "f4e8be", terminal: "fbf1c7", surface: "f4e8be", raised: "f2e5bc", accent: "b94c07", code: "fbf1c7", foreground: "514036",
+        terminalPalette: ["514036", "af2528", "72761e", "b4730e", "266b79", "924f79", "477a5b", "a78644",
+                          "514036", "af2528", "72761e", "b4730e", "266b79", "924f79", "477a5b", "a78644"],
+        roles: ["addedLine": "e6eabc", "attention": "7d500a", "border": "ddccab", "codeComment": "706357", "danger": "ab2427", "focus": "b94c07", "link": "23616e", "mutedText": "807265", "needsYouBadge": "e9b143", "oldestNeedsYouBadge": "ddccab", "removedLine": "f9e0bb", "secondaryText": "62574f", "selection": "f4cc5f", "sidebar": "f2e5bc", "success": "72761e", "unread": "924f79", "text": "4a3a31", "working": "266b79"],
+        syntax: ["builtin": "6f721d", "bullet": "46785a", "constant": "924f79", "keyword": "af2528", "string": "6f721d", "tag": "b94c07", "title": "266b79"])
     /// Ink: nearly all grey on a warm near-black, with vivid color only on what needs you.
     static let kanagawaDragon = Self(rawValue: "kanagawa-dragon", title: "Kanagawa Dragon", background: "181616", canvas: "12120f", terminal: "181616", surface: "1f1d1c", raised: "282727", accent: "c4b28a", code: "12120f", foreground: "c5c9c5",
         terminalPalette: ["0d0c0c", "c4746e", "8a9a7b", "c4b28a", "8ba4b0", "a292a3", "8ea4a2", "c8c093",
@@ -129,6 +147,18 @@ public extension WorkspaceTheme {
                           "88877d", "d7474b", "6d8f5e", "836f4a", "598aba", "624c83", "5e857a", "43436c"],
         roles: ["addedLine": "d7dfb6", "attention": "a15600", "border": "d5cea3", "codeComment": "5c5a4f", "danger": "bf374a", "focus": "6693bf", "link": "3e7081", "mutedText": "716e61", "needsYouBadge": "e98a00", "oldestNeedsYouBadge": "c9cbd1", "removedLine": "e8d0ac", "secondaryText": "545464", "selection": "d9d8c9", "sidebar": "dcd5ac", "success": "6f894e", "text": "3c3c47", "unread": "624c83", "working": "6f894e"],
         syntax: ["builtin": "615c34", "bullet": "366170", "constant": "8f425c", "keyword": "624c83", "string": "4e6037", "tag": "46605c", "title": "435b87"])
+    /// Melange's warm charcoal and copper, with golden Needs you and misty blue links.
+    static let melangeDark = Self(rawValue: "melange-dark", title: "Melange Dark", background: "292522", canvas: "292522", terminal: "292522", surface: "34302c", raised: "403a36", accent: "e49b5d", code: "292522", foreground: "ece1d7",
+        terminalPalette: ["34302c", "bd8183", "78997a", "e49b5d", "7f91b2", "b380b0", "7b9695", "c1a78e",
+                          "867462", "d47766", "85b695", "ebc06d", "a3a9ce", "cf9bc2", "89b3b6", "ece1d7"],
+        roles: ["addedLine": "233524", "attention": "ebc06d", "border": "403a36", "codeComment": "a79786", "danger": "dc9284", "focus": "e49b5d", "link": "a3a9ce", "mutedText": "95826e", "needsYouBadge": "ebc06d", "oldestNeedsYouBadge": "c1a78e", "removedLine": "462b2b", "secondaryText": "c1a78e", "selection": "403a36", "sidebar": "292522", "success": "85b695", "unread": "cf9bc2", "text": "ece1d7", "working": "89b3b6"],
+        syntax: ["builtin": "89b3b6", "bullet": "89b3b6", "constant": "cf9bc2", "keyword": "e49b5d", "string": "85b695", "tag": "d47766", "title": "a3a9ce"])
+    /// Melange's warm panel colors with terracotta actions and a dusty rose selection.
+    static let melangeLight = Self(rawValue: "melange-light", title: "Melange Light", background: "f3ece7", canvas: "f1eae5", terminal: "f1f1f1", surface: "e9e1db", raised: "d9d3ce", accent: "b65900", code: "f1f1f1", foreground: "54433a",
+        terminalPalette: ["a5856d", "c47384", "68966c", "bc5c00", "718cba", "ba71b7", "6d9292", "7d6658",
+                          "a58472", "bf0021", "3a684a", "a06d00", "465aa4", "904180", "3d6568", "54433a"],
+        roles: ["addedLine": "d0e9d1", "attention": "765100", "border": "d9d3ce", "codeComment": "7b5f4f", "danger": "b3001f", "focus": "b65900", "link": "415498", "mutedText": "8c6c59", "needsYouBadge": "cca478", "oldestNeedsYouBadge": "d9d3ce", "removedLine": "f1dedf", "secondaryText": "675449", "selection": "e7c6c8", "sidebar": "e9e1db", "success": "3a684a", "unread": "904180", "text": "473931", "working": "3d6568"],
+        syntax: ["builtin": "3d6568", "bullet": "3d6568", "constant": "904180", "keyword": "af5500", "string": "3a684a", "tag": "bf0021", "title": "465aa4"])
     /// Nord with Frost blue for controls and work in progress, Aurora for what needs you and Snow white for unread.
     static let nord = Self(rawValue: "nord", title: "Nord", background: "2e3440", canvas: "292e39", terminal: "2e3440", surface: "353b49", raised: "3b4252", accent: "88c0d0", code: "272c36", foreground: "d8dee9",
         terminalPalette: ["3b4252", "d0717a", "a3be8c", "ebcb8b", "81a1c1", "b48ead", "88c0d0", "e5e9f0",
@@ -184,6 +214,12 @@ public extension WorkspaceTheme {
                           "002b36", "cb4b16", "586e75", "657b83", "7f9092", "6c71c4", "838f8f", "fdf6e3"],
         roles: ["addedLine": "e7e5ba", "attention": "b54314", "border": "d3d4c9", "codeComment": "55676e", "danger": "c42c2a", "focus": "268bd2", "link": "1e6ca4", "mutedText": "60757c", "needsYouBadge": "cb4b16", "oldestNeedsYouBadge": "d9d3bd", "removedLine": "f9decd", "secondaryText": "4b5e63", "selection": "c6d5d4", "sidebar": "eee8d5", "success": "606e00", "text": "334044", "unread": "6c71c4", "working": "1e746d"],
         syntax: ["builtin": "bf2c29", "bullet": "b52e70", "constant": "7f6000", "keyword": "5d6b00", "string": "1d716a", "tag": "af4013", "title": "1d6aa0"])
+    /// VS Code Red's oxblood panels and scarlet actions, with pale blush for error text.
+    static let vsCodeRed = Self(rawValue: "vscode-red", title: "VS Code Red", background: "390000", canvas: "390000", terminal: "390000", surface: "490000", raised: "580000", accent: "d55656", code: "300000", foreground: "f8f8f8",
+        terminalPalette: ["220000", "f12727", "41a83e", "fec758", "2472c8", "ec9799", "11a8cd", "e7c0c0",
+                          "cc9999", "ff6262", "9df39f", "ffe862", "3b8eea", "eb939a", "29b8db", "f8f8f8"],
+        roles: ["addedLine": "273323", "attention": "fec758", "border": "662222", "codeComment": "c78686", "danger": "ffeaea", "focus": "ff6262", "link": "ffd0aa", "mutedText": "cc9999", "needsYouBadge": "fb9a4b", "oldestNeedsYouBadge": "cd8d8d", "removedLine": "580000", "secondaryText": "e7c0c0", "selection": "750000", "sidebar": "330000", "success": "9df39f", "unread": "ec9799", "text": "f8f8f8", "working": "29b8db"],
+        syntax: ["builtin": "fb9a4b", "bullet": "edef7d", "constant": "ec9799", "keyword": "ff6262", "string": "9df39f", "tag": "e7c0c0", "title": "fec758"])
     /// An original: a cool grey workspace with slate ink and blue accents.
     static let overcast = Self(rawValue: "overcast", title: "Overcast", background: "d0d2d3", canvas: "c6c9ca", terminal: "d0d2d3", surface: "daddde", raised: "c2c5c6", accent: "3a5a78", code: "d7dadb", foreground: "30343a",
         terminalPalette: ["30343a", "b52a2a", "2f7a3a", "9a6a00", "1f5f99", "8a3f8f", "1a6f86", "666b72",
@@ -203,11 +239,11 @@ public extension WorkspaceTheme {
         roles: ["addedLine": "0f2715", "attention": "f0a848", "border": "36322c", "codeComment": "968d80", "danger": "e8776a", "focus": "b59a6a", "link": "86b5c4", "mutedText": "857c6f", "needsYouBadge": "f0a848", "oldestNeedsYouBadge": "9a8158", "removedLine": "38181b", "secondaryText": "a49b8d", "selection": "353028", "sidebar": "13100a", "success": "8fb573", "text": "c9bfae", "unread": "d9b8e0", "working": "6fa8c9"],
         syntax: ["builtin": "74b0a4", "bullet": "d8b070", "constant": "d99a6c", "keyword": "b394c4", "string": "8fb573", "tag": "d9705f", "title": "86b5c4"])
     /// In the order Settings lists them: dark ones, then light ones, each by family.
-    static let adapted: [Self] = [.catppuccinFrappe, .catppuccinMacchiato, .catppuccinMocha, .catppuccinMochaBlack, .everforestDark, .everforestBlack,
-                                 .flexokiDark, .kanagawaDragon, .kanagawaDragonBlack, .kanagawaWave, .nord, .nordBlack,
-                                 .rosePine, .rosePineBlack, .rosePineMoon, .solarizedDark, .switchboard, .lantern,
+    static let adapted: [Self] = [.ayuMirage, .catppuccinFrappe, .catppuccinMacchiato, .catppuccinMocha, .catppuccinMochaBlack, .everforestDark, .everforestBlack,
+                                 .flexokiDark, .kanagawaDragon, .kanagawaDragonBlack, .kanagawaWave, .melangeDark, .nord, .nordBlack,
+                                 .rosePine, .rosePineBlack, .rosePineMoon, .solarizedDark, .vsCodeRed, .switchboard, .lantern,
                                  .catppuccinLatte, .catppuccinLatteDim, .everforestLight, .everforestLightDim, .everforestLightDimmer, .everforestLightDusk,
-                                 .flexokiLight, .flexokiLightDim, .kanagawaLotus, .rosePineDawn, .solarizedLight, .overcast]
+                                 .flexokiLight, .flexokiLightDim, .gruvboxMaterialLight, .kanagawaLotus, .melangeLight, .rosePineDawn, .solarizedLight, .overcast]
     /// IDs of built-in themes that were merged into another (0.171.0 shipped two versions of
     /// Catppuccin Mocha and Nord), so a saved choice keeps working.
     static let retiredIDs: [String: String] = ["catppuccin-mocha-gpt": "catppuccin-mocha", "catppuccin-mocha-opus": "catppuccin-mocha",

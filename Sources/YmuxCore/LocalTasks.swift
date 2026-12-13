@@ -165,7 +165,9 @@ extension WorkspaceView {
     private func appendLocalTaskEvent(_ i: Int, _ body: String, author: Session? = nil, kind: String = "status", now: Date) {
         guard var goal = state.goals?[i] else { return }
         initializeLedger(&goal, now: now)
-        goal.ledgerEntries?.append(GoalLedgerEntry(author: author?.title ?? "ymux", authorID: author?.id ?? "ymux", kind: kind, body: body, createdAt: now))
+        var entry = GoalLedgerEntry(author: author?.title ?? "ymux", authorID: author?.id ?? "ymux", kind: kind, body: body, createdAt: now)
+        entry.model = GoalLedgerEntry.model(of: author)
+        goal.ledgerEntries?.append(entry)
         state.goals?[i] = goal
     }
 

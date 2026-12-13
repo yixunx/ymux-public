@@ -35,7 +35,8 @@ import YmuxProtocol
             let author = sessions[entry.authorID]
             let human = entry.authorID == "human"
             let name = human ? "You" : author.map { model.view.agentName($0) } ?? entry.author
-            let detail = human || !showsModel ? "" : author?.modelChoice?.model ?? ""
+            // The model it was written with, not the session's current one: a model change mustn't relabel earlier answers.
+            let detail = human || !showsModel ? "" : entry.model ?? ""
             return DiscussionPatch.Block(id: "entry-" + entry.id, html: sessionEntry(entry, name: name, detail: detail, surface: threadID == quickChatThreadID ? .quickChat : .manager))
         }
         return Thread(head: head(theme: settings.workspaceTheme, fontSize: settings.discussionTextSize, maxWidth: settings.discussionWidth), blocks: blocks)
@@ -110,7 +111,9 @@ import YmuxProtocol
         let human = entry.authorID == "human"
         let author = context.sessions[entry.authorID]
         let name = human ? "You" : author.map { context.model.view.agentName($0) } ?? entry.author
-        let detail = entry.kind == "note" ? "Note from a side chat · not sent to the lead" : human ? "" : author?.modelChoice.map { $0.model } ?? ""
+        // The model the post was written with, not the lead's current one: changing the lead's model
+        // mustn't relabel earlier posts. A post from before models were recorded shows none.
+        let detail = entry.kind == "note" ? "Note from a side chat · not sent to the lead" : human ? "" : entry.model ?? ""
         let open = entry.actions.map {
             context.goal.status != "done" && entry.deletedAt == nil &&
                 context.goal.humanActions.contains($0) && context.actionHistory.lastAsked[$0] == entry.id

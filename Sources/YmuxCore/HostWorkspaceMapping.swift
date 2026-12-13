@@ -101,6 +101,7 @@ enum HostWorkspaceMapping {
                                     createdAt: e.createdAt, revision: e.revision, editedAt: e.editedAt, deletedAt: e.deletedAt)
         entry.actionChoices = e.actionChoices
         entry.contextResends = e.contextResends
+        entry.model = e.model
         return entry
     }
 

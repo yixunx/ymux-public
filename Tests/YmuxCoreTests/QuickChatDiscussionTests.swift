@@ -171,6 +171,120 @@ final class QuickChatDiscussionTests: XCTestCase {
         XCTAssertFalse(c.view.quickChatDiscussionUnseen)
     }
 
+    @MainActor func testClaudeToAstraImmediatelyAfterClearAndAfterARejectedCheckpoint() async throws {
+        for retry in [false, true] {
+            let (c, dir, chat) = try fixture(claude: true)
+            let wire = dir.appendingPathComponent("wire")
+            let peer = try WebSocketFixture(threadLifecycle: true, payloadLog: wire)
+            defer { c.client.disconnect(); withExtendedLifetime(peer) {}; try? FileManager.default.removeItem(at: dir) }
+            try await c.client.connect(endpoint: peer.endpoint, token: "test")
+            let astra = ModelChoice(provider: .codex, model: "gpt-6.3-astra", effort: "high")
+            c.state.settings.modelCatalog = [ModelCapability(provider: .codex, model: astra.model, name: "Astra", efforts: ["high"], defaultEffort: "high", isDefault: true)]
+            let fresh = UUID().uuidString.lowercased()
+            @discardableResult func request(_ operation: String, _ fields: Object = [:]) async throws -> Object {
+                var body = fields; body["binding"] = "binding"
+                if body["threadId"] == nil { body["threadId"] = fresh }
+                return try await c.claudeRequest(chat.id, operation: operation, body: body)
+            }
+            func command(_ operation: String, thread: String) async throws -> String {
+                for _ in 0..<1000 {
+                    if let cmd = try await request("poll", ["threadId": thread])["command"] as? Object {
+                        XCTAssertEqual(string(cmd["operation"]), operation)
+                        XCTAssertEqual(string(cmd["threadId"]), thread)
+                        return string(cmd["id"])
+                    }
+                    try await Task.sleep(nanoseconds: 5_000_000)
+                }
+                throw YmuxError.message("Missing \(operation)")
+            }
+
+            c.recordDiscussionUserMessage(chat.id, text: "old question")
+            c.state.sessions[0].intent = "old question"
+            c.state.sessions[0].latestOutput = "old answer"
+            c.state.sessions[0].handoffContext = "old handoff"
+            c.state.sessions[0].reportedTurnID = "old turn"
+            let clear = Task { try await c.clearQuickChat() }
+            let clearID = try await command("clear", thread: chat.threadID)
+            try await request("event", ["kind": "ended", "reason": "clear", "threadId": chat.threadID, "nextThreadId": fresh])
+            try await request("ack", ["id": clearID, "result": Object()])
+            try await clear.value
+            XCTAssertEqual(c.view.quickChatDiscussionClears, 1)
+            XCTAssertEqual(c.quickChat?.previousThreadIDs, [chat.threadID])
+            XCTAssertNil(c.quickChat?.reportedTurnID)
+            XCTAssertEqual(c.quickChat?.threadID, fresh)
+            XCTAssertTrue(c.quickChatDiscussion.isEmpty)
+            c.flushSaves()
+            let saved = try StoreReadback.snapshot(c.directory.appendingPathComponent("ymux.sqlite"))
+            XCTAssertEqual(saved.sessions.first?.threadID, fresh)
+
+            var messages: [Object] = []
+            if retry {
+                // A late snapshot from before Clear must fail, even on the current
+                // plugin connection. The same Claude chat can take the next message.
+                let failed = Task { try await c.setQuickChatModel(astra) }
+                let staleID = try await command("snapshot", thread: fresh)
+                let failure = "Checkpoint belongs to another Claude conversation"
+                do {
+                    try await request("checkpoint-start", ["threadId": chat.threadID])
+                    XCTFail("Accepted a pre-clear checkpoint")
+                } catch { XCTAssertEqual(error.localizedDescription, failure) }
+                try await request("ack", ["id": staleID, "error": failure])
+                do { try await failed.value; XCTFail("Switched after refusal") }
+                catch { XCTAssertEqual(error.localizedDescription, failure) }
+                XCTAssertEqual(c.state.receipts.last?.state, "Not delivered")
+                XCTAssertEqual(c.quickChat?.threadID, fresh)
+                XCTAssertEqual(c.quickChat?.modelChoice, chat.modelChoice)
+                XCTAssertNil(c.quickChat?.conversationHistory)
+                XCTAssertTrue(c.quickChatDiscussion.isEmpty)
+
+                try await request("prompt", ["text": "new question"])
+                try await request("event", ["kind": "started", "turnId": "new turn"])
+                try await request("event", ["kind": "completed", "turnId": "new turn", "answer": "new answer"])
+                messages = [["role": "user", "text": "new question"], ["role": "assistant", "text": "new answer"]]
+            }
+            let change = Task { try await c.setQuickChatModel(astra) }
+            let snapshotID = try await command("snapshot", thread: fresh)
+            let upload = try await request("checkpoint-start")
+            let chunk = jsonText(["threadId": fresh, "messages": messages])
+            try await request("checkpoint-chunk", ["uploadId": string(upload["uploadId"]), "index": 0, "text": chunk])
+            let result = try await request("checkpoint-finish", ["uploadId": string(upload["uploadId"]), "count": 1])
+            try await request("ack", ["id": snapshotID, "result": result])
+            try await change.value
+
+            let switched = try XCTUnwrap(c.quickChat)
+            XCTAssertEqual(switched.id, chat.id)
+            XCTAssertEqual(switched.modelChoice, astra)
+            XCTAssertEqual(c.state.settings.quickChatModel, astra)
+            XCTAssertEqual(switched.conversationHistory?.map(\.threadID), [fresh])
+            XCTAssertEqual(c.quickChatDiscussion.map(\.kind), retry ? ["reply", "message", "status"] : ["status"])
+            let handoff = try c.readHandoff(switched, args: [:])
+            let text = string(handoff["text"])
+            XCTAssertFalse(text.contains("old "))
+            XCTAssertEqual(text.contains("new question"), retry)
+            XCTAssertEqual(text.contains("new answer"), retry)
+            _ = try await c.messageQuickChat("continue")
+            let sent = try String(contentsOf: wire)
+            XCTAssertTrue(sent.contains("ymux_read_handoff"))
+            XCTAssertTrue(sent.contains("ymux.handoff"))
+            XCTAssertFalse(sent.contains("old question"))
+        }
+    }
+
+    @MainActor func testClearCannotAdoptAnEarlierOrAnotherSessionsClaudeThread() async throws {
+        let (c, dir, chat) = try fixture(claude: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        c.state.sessions[0].previousThreadIDs = ["earlier"]
+        c.state.sessions[1].previousThreadIDs = ["elsewhere"]
+        c.recordDiscussionUserMessage(chat.id, text: "keep")
+        for (old, next) in [("stale", "unused"), (chat.threadID, ""), (chat.threadID, "earlier"), (chat.threadID, "manager-thread"), (chat.threadID, "elsewhere")] {
+            let body: Object = ["binding": "binding", "kind": "ended", "reason": "clear", "threadId": old, "nextThreadId": next]
+            do { _ = try await c.claudeRequest(chat.id, operation: "event", body: body); XCTFail("Accepted a mismatched clear") } catch {}
+            do { _ = try await c.claudeRequest(chat.id, operation: "checkpoint-start", body: ["binding": "binding", "threadId": next]); XCTFail("Accepted a foreign checkpoint") } catch {}
+        }
+        XCTAssertEqual(c.quickChatDiscussion.map(\.body), ["keep"])
+        XCTAssertEqual(c.quickChat?.threadID, chat.threadID)
+    }
+
     @MainActor func testClaudeCheckpointWithTaggedToolBlocksDoesNotCreateQuickChatMessages() async throws {
         let (c, dir, chat) = try fixture(claude: true)
         defer { try? FileManager.default.removeItem(at: dir) }

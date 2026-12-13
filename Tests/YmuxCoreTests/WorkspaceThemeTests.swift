@@ -183,7 +183,8 @@ final class WorkspaceThemeTests: XCTestCase {
     func testLightBackgroundSelectsLightAppearance() throws {
         let lightThemes: [WorkspaceTheme] = [.githubLight, .catppuccinLatte, .catppuccinLatteDim,
             .everforestLight, .everforestLightDim, .everforestLightDimmer, .everforestLightDusk,
-            .flexokiLight, .flexokiLightDim, .kanagawaLotus, .rosePineDawn, .solarizedLight, .overcast]
+            .flexokiLight, .flexokiLightDim, .gruvboxMaterialLight, .kanagawaLotus, .melangeLight,
+            .rosePineDawn, .solarizedLight, .overcast]
         for theme in WorkspaceTheme.allCases {
             let light = lightThemes.contains(theme)
             XCTAssertEqual(theme.isLightAppearance, light, theme.id)

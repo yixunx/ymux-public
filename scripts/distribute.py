@@ -49,7 +49,10 @@ YMUXD_CHECK_IMAGE = "ubuntu:22.04"
 # changes to these still counts as tested (`verified_record`).
 VERSION_FILES = {"VERSION", "BUILD_NUMBER", "CHANGELOG.md"}
 # The MIT licenses of the color schemes built-in themes are adapted from (#379), in ThirdParty.
-THEME_LICENSES = ("Catppuccin-LICENSE", "Everforest-LICENSE", "Flexoki-LICENSE", "Kanagawa-LICENSE", "Nord-LICENSE", "Rose-Pine-LICENSE")
+THEME_LICENSES = (
+    "Ayu-LICENSE", "Catppuccin-LICENSE", "Everforest-LICENSE", "Flexoki-LICENSE", "Gruvbox-Material-LICENSE",
+    "Kanagawa-LICENSE", "Melange-LICENSE", "Nord-LICENSE", "Rose-Pine-LICENSE", "VS-Code-Red-LICENSE",
+)
 # What the app needs of the vendored KaTeX (#317; `add_katex`): fonts are checked by the Swift tests.
 KATEX_FILES = ("katex.min.js", "katex.min.css", "LICENSE", "fonts/KaTeX_Main-Regular.woff2")
 

@@ -63,8 +63,46 @@ async function fixture({messages = [], failCheckpoint = false, failCompletion = 
     }}
   };
   async function fire(name, e = {}, next = async x => x) { return hooks.get(name)($, e, next); }
-  return {fire, files, order, events, requests, chunks, timers, later, submitted, setCommand: x => command = x, setPromptContext: x => promptContext = x, compact: x => compactedAt = x, submissions: () => submissions};
+  return {api: $, fire, files, order, events, requests, chunks, timers, later, submitted, setCommand: x => command = x, setPromptContext: x => promptContext = x, compact: x => compactedAt = x, submissions: () => submissions};
 }
+
+test('Clear reports the new conversation only after Claude rotates it, for the button and typed command', async () => {
+  for (const typed of [false, true]) {
+    const f = await fixture();
+    await f.fire('session.start');
+    let threadId = 'old';
+    f.api.session.id = async () => threadId;
+    const clear = async () => {
+      await f.fire('session.end', {reason:'clear'});
+      assert.equal(f.events.length, 0);
+      threadId = 'fresh';
+      return {};
+    };
+    if (typed) await f.fire('command.run', {command:'clear'}, clear);
+    else {
+      f.api.command = {run:clear};
+      f.setCommand({id:'c', operation:'clear', threadId:'old'});
+      await f.timers[0](); await f.later[0]();
+      assert.ok(f.order.indexOf('ended') < f.order.indexOf('ack'));
+      assert.ok(f.requests.some(r => r.op === 'ack' && r.body.result));
+    }
+    assert.equal(f.events.length, 1);
+    const [event] = f.events;
+    assert.equal(event.kind, 'ended');
+    assert.equal(event.reason, 'clear');
+    assert.equal(event.threadId, 'old');
+    assert.equal(event.nextThreadId, 'fresh');
+  }
+});
+
+test('a dropped clear reports no change and does not swallow a later session end', async () => {
+  const f = await fixture();
+  await f.fire('command.run', {command:'clear'}, async () => ({drop:'busy'}));
+  assert.equal(f.events.length, 0);
+  await f.fire('session.end', {reason:'clear'});
+  assert.equal(f.events[0].reason, 'clear');
+  assert.equal(f.events[0].nextThreadId, undefined);
+});
 
 test('checkpoint failure still reports completion and permits the next instruction', async () => {
   const f = await fixture({failCheckpoint:true});

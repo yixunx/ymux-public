@@ -426,7 +426,26 @@ extension Coordinator {
                 recordTerminalTurnEnd(index, body)
                 if session.provider == .claude { discardClaudeTurnEnds(id, turns: [turn, string(body["previous"])]) }
             case "ended":
-                if string(body["reason"]) == "clear", hasDiscussion(id) { clearSessionDiscussion(id); try persist("discussion.cleared") }
+                if string(body["reason"]) == "clear" {
+                    // Only a completed /clear from this binding can name the new
+                    // conversation. Polls and checkpoints never change ownership.
+                    if session.provider == .claude, body["nextThreadId"] != nil {
+                        let next = string(body["nextThreadId"])
+                        guard thread == session.threadID, session.activeTurn == nil, !next.isEmpty,
+                              !state.sessions.contains(where: { $0.threadID == next || $0.previousThreadIDs?.contains(next) == true }) else {
+                            throw YmuxError.message("Claude clear does not match this conversation")
+                        }
+                        followClaudeThread(index, to: next)
+                        // A Quick Chat handoff includes the last question and answer
+                        // even if the new conversation hasn't had a turn yet.
+                        if session.isQuickChat {
+                            state.sessions[index].intent = ""; state.sessions[index].latestOutput = ""
+                            state.sessions[index].lastOutcome = ""
+                        }
+                        if !hasDiscussion(id) { try persist("claude.thread") }
+                    }
+                    if hasDiscussion(id) { clearSessionDiscussion(id); try persist("discussion.cleared") }
+                }
                 if !["clear", "resume", "new", "fork", "reload"].contains(string(body["reason"])) { claudeTerminalExited(id) }
             default: break
             }

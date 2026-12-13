@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.315.0
+
+- **Discussion posts keep the model they were written with.** Changing a lead's or the goal manager's model used to relabel all of its earlier posts with the new model. Each post now records the model its agent had when it posted, and the discussion and the goal manager thread show that. Posts from before this version show no model.
+
+## 0.314.0
+
+- **Switch Quick chat's provider right after Clear.** After you cleared a Claude Code Quick chat, switching it to another provider failed with a checkpoint error until you had sent one more message. ymux now follows Claude's new conversation as soon as Clear finishes, from the button or a typed `/clear`. You can switch immediately, and the handoff no longer carries over the cleared question and answer.
+
+## 0.313.0
+
+- **Five warm workspace themes ([#465](https://github.com/yixunx/ymux/issues/465)).** Settings → Appearance adds Ayu Mirage, Melange Dark and VS Code Red (dark), and Gruvbox Material Light and Melange Light (light), with amber, copper, red and burnt-orange primary actions and orange or gold Needs you badges. Each has its own terminal palette and review code colors. They are adapted from MIT-licensed palettes, whose license texts ship with the app.
+
 ## 0.312.0
 
 - **Agents get their ymux instructions once ([#464](https://github.com/yixunx/ymux/issues/464)).** ymux no longer sends a lead or the goal manager its full instructions again when a goal gets its first guided review, moves into or out of the background or gets a project, or when you add a schedule or a remote host, change the default model or receive inbox messages. Agents read the details of these cases when they need them. Editing your routing instructions sends them again only to the goal manager; leads always read the current ones. After this update, each existing conversation gets its instructions once more.

@@ -470,6 +470,8 @@ public enum HostAPI {
         /// Feature `goal.actionChoices` (#400): the fixed answers `actions` had when they were asked, by text.
         public var actionChoices: [String: ActionChoices]? = nil
         public var contextResends: [ContextResend]? = nil
+        /// The model the agent that wrote it had when it posted (v1 and v2). Absent for people, ymux and posts from before it was recorded.
+        public var model: String? = nil
 
         public init(id: String, author: String, authorID: String, kind: String, markdown: String, actions: [String], quotedAction: String? = nil, createdAt: Date, editedAt: Date? = nil, deletedAt: Date? = nil, revision: Int) { self.id = id; self.author = author; self.authorID = authorID; self.kind = kind; self.markdown = markdown; self.actions = actions; self.quotedAction = quotedAction; self.createdAt = createdAt; self.editedAt = editedAt; self.deletedAt = deletedAt; self.revision = revision }
     }

@@ -337,6 +337,24 @@ extension TerminalCLITransport {
         }
       }
     }
+    // session.end still sees the old ID. Only once the Clear command returns does
+    // Claude expose the new one. Report the pair together, before acknowledging
+    // the button or returning from a typed /clear. A refused command has no end.
+    let clearing = null;
+    async function runClear($, run) {
+      if (clearing) return run();
+      const clear = {threadId: await $.session.id()};
+      clearing = clear;
+      try { return await run(); }
+      finally {
+        clearing = null;
+        if (clear.ended) {
+          const event = {kind: 'ended', reason: 'clear', threadId: clear.threadId};
+          try { event.nextThreadId = await $.session.id(); } catch (_) {}
+          try { await request($, 'event', event); } catch (_) {}
+        }
+      }
+    }
     async function snapshot($) {
       if (checkpointing) throw new Error('A Claude checkpoint is already in progress; retry after it settles');
       checkpointing = true;
@@ -502,7 +520,7 @@ extension TerminalCLITransport {
               } else {
                 // The goal manager's Clear (#280): what /clear typed in the terminal does.
                 // A mod runs slash commands with $.command.run; $.prompt.submit refuses them.
-                const result = await $.command.run({command: 'clear'});
+                const result = await runClear($, () => $.command.run({command: 'clear'}));
                 if (result && result.drop) throw new Error(result.drop);
                 answer = {id: command.id, result: {}};
               }
@@ -772,7 +790,7 @@ extension TerminalCLITransport {
       on('command.run', async ($, e, next) => {
         const command = String(e.command || ''), compact = command === 'compact';
         if (compact) compacting++;
-        try { return await next(e); }
+        try { return command === 'clear' ? await runClear($, () => next(e)) : await next(e); }
         finally {
           if (compact) compacting--;
           if (!followedCommands.has(command)) unknownWork.add('command: ' + command);
@@ -782,7 +800,8 @@ extension TerminalCLITransport {
       on('session.end', async ($, e, next) => {
         try { await reportContext($, true); } catch (_) {}
         try { await flushCompletions($); } catch (_) {}
-        try { await request($, 'event', {kind: 'ended', reason: e.reason}); } catch (_) {}
+        if (e.reason === 'clear' && clearing) clearing.ended = true;
+        else try { await request($, 'event', {kind: 'ended', reason: e.reason}); } catch (_) {}
         return next(e);
       });
     }

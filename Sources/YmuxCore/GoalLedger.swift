@@ -13,6 +13,11 @@ public struct GoalLedgerEntry: Codable, Identifiable, Equatable, Sendable {
     /// them, and which one a reply chose, after the request is answered.
     public var actionChoices: [String: ActionChoices]?
     public var contextResends: [HostAPI.ContextResend]?
+    /// The model its agent author had when it posted, as the session's `modelChoice` named it. The
+    /// discussion labels the post with it, so changing the session's model later doesn't relabel
+    /// earlier posts. Nil for people, ymux, agents on the provider's default model and posts from
+    /// before it was recorded: those show no model rather than the session's current one.
+    public var model: String?
     // Host-only correlation for a provider receipt that arrives after the post.
     var contextTurnID: String?
     public var createdAt = Date()
@@ -23,6 +28,8 @@ public struct GoalLedgerEntry: Codable, Identifiable, Equatable, Sendable {
         self.id = id; self.author = author; self.authorID = authorID; self.kind = kind; self.body = body; self.actions = actions
         self.quotedAction = quotedAction; self.createdAt = createdAt; self.revision = revision; self.editedAt = editedAt; self.deletedAt = deletedAt
     }
+    /// What `model` records for a post by `session`.
+    static func model(of session: Session?) -> String? { session?.modelChoice.flatMap { $0.model.isEmpty ? nil : $0.model } }
     public var canDelete: Bool { deletedAt == nil && ["reply", "message", "actions", "completion", "status", "note"].contains(kind) }
     public var canModify: Bool { deletedAt == nil && ["reply", "message", "note"].contains(kind) }
 }
@@ -74,7 +81,8 @@ extension Goal {
 
 
     func recordGoalLedgerUpdate(_ goal: inout Goal, previous: Goal?, message: String?, now: Date) {
-        let author = state.sessions.first { $0.id == goal.managerID }?.title ?? "Manager"
+        let session = state.sessions.first { $0.id == goal.managerID }
+        let author = session?.title ?? "Manager"
         let dropped = (previous?.humanActions ?? []).filter { !goal.humanActions.contains($0) }
         // Rewording a request to review the same guide (a new version, say) asks nothing new (#246).
         let added = goal.humanActions.filter { action in
@@ -87,18 +95,19 @@ extension Goal {
         if let message, !message.isEmpty {
             // Its apps' files are copied into the discussion's folder now (#356), on the host that owns the goal.
             let message = InlineAppFiles.prepare(message, directory: goal.ledgerDirectory.map { URL(fileURLWithPath: $0) }, namespace: goal.id)
-            let entry = Self.asking(GoalLedgerEntry(author: author, authorID: goal.managerID, kind: "message", body: message, actions: added, createdAt: now), goal)
+            let entry = Self.asking(GoalLedgerEntry(author: author, authorID: goal.managerID, kind: "message", body: message, actions: added, createdAt: now), goal, by: session)
             goal.ledgerEntries?.append(entry)
         } else if !added.isEmpty || finished || changedDescription {
             // Not a prepared message: blocks in the agent's text here can't name an app's copy (#356).
             let body = InlineApp.strippingHostFields(finished ? "Goal completed.\n\n" + goal.completionEvidence : changedDescription ? "Updated goal description\n\n" + goal.detail : "Actions awaiting your response")
-            let entry = Self.asking(GoalLedgerEntry(author: author, authorID: goal.managerID, kind: finished ? "status" : "message", body: body, actions: added, createdAt: now), goal)
+            let entry = Self.asking(GoalLedgerEntry(author: author, authorID: goal.managerID, kind: finished ? "status" : "message", body: body, actions: added, createdAt: now), goal, by: session)
             goal.ledgerEntries?.append(entry)
         }
     }
-    /// An entry that asks its `actions`, with the fixed answers they have (#400).
-    private static func asking(_ entry: GoalLedgerEntry, _ goal: Goal) -> GoalLedgerEntry {
+    /// An entry that asks its `actions`, with the fixed answers they have (#400), labeled with the model `session` posts with.
+    private static func asking(_ entry: GoalLedgerEntry, _ goal: Goal, by session: Session?) -> GoalLedgerEntry {
         var entry = entry
+        entry.model = GoalLedgerEntry.model(of: session)
         let choices = (goal.humanActionChoices ?? [:]).filter { entry.actions.contains($0.key) }
         entry.actionChoices = choices.isEmpty ? nil : choices
         return entry
@@ -403,6 +412,8 @@ public extension SnapshotFormat {
             var entry = GoalLedgerEntry(author: goal.managerID.isEmpty ? "You" : (manager?.title ?? "Manager"), authorID: goal.managerID.isEmpty ? "human" : goal.managerID, kind: "actions", body: "Actions awaiting your response", actions: goal.humanActions, createdAt: now)
             // A request's fixed answers (#400), as a new goal asks with them.
             entry.actionChoices = goal.humanActionChoices.flatMap { $0.isEmpty ? nil : $0 }
+            let goalManagerID = goal.managerID
+            entry.model = GoalLedgerEntry.model(of: snapshot.sessions.first { $0.id == goalManagerID })
             goal.ledgerEntries?.append(entry)
         }
     }

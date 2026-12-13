@@ -223,6 +223,7 @@ extension WorkspaceView {
         guard !discussion.entries.contains(where: { $0.id == id }) else { return }
         var entry = GoalLedgerEntry(id: id, author: session.title, authorID: sessionID, kind: trigger == nil ? "message" : "update",
                                     body: body, quotedAction: trigger, createdAt: now)
+        entry.model = GoalLedgerEntry.model(of: session)
         if path == \.managerDiscussion {
             labelContextResends(&entry, for: session, turnID: turn["id"] as? String, earlier: discussion.entries[...])
         }
