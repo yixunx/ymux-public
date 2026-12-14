@@ -21,7 +21,7 @@ struct SessionModelBadge: View {
     }
 }
 struct ModelChoicePicker: View {
-    @ObservedHost var model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
     @Binding var selection: String
     var includeDefault = true
     var body: some View {
@@ -39,14 +39,14 @@ struct ModelChoicePicker: View {
     }
 }
 struct ChangeModelView: View {
-    @ObservedHost var model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
     let sessionID: String
     @Environment(\.dismiss) var dismiss
     @State private var selection = ""
     @State private var changing = false
     @State private var failure: String?
     @Environment(\.workspaceTheme) private var theme
-    private var session: Session? { model.view.state.sessions.first { $0.id == sessionID } }
+    private var session: Session? { model.view.session(sessionID) }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Change session model").font(.title2.bold())

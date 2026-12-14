@@ -71,7 +71,7 @@ struct NextCanvas: View {
         return order.sorted { rank($0) < rank($1) }.map { key in Cluster(id: key, goal: goals.first { $0.id == key }, ids: members[key] ?? []) }
     }
     private func autoLayout(_ clusters: [Cluster]) -> [String: CGPoint] {
-        let parent: (String) -> String? = { id in self.workspaceView.state.sessions.first { $0.id == id }?.parentID }
+        let parent: (String) -> String? = { id in self.workspaceView.session(id)?.parentID }
         var positions: [String: CGPoint] = [:]
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
         let wrap: CGFloat = 2400, inset: CGFloat = scope == .all ? 28 : 0, header: CGFloat = scope == .all ? 40 : 0
@@ -164,7 +164,7 @@ struct NextCanvas: View {
     private func cardName(_ s: Session) -> String {
         guard let goalID = s.coordinatorGoalID else { return workspaceView.agentName(s) }
         if scope == .all || scope == .goal(goalID) { return "Lead agent" }
-        return workspaceView.state.goals?.first { $0.id == goalID }?.title ?? s.title
+        return workspaceView.goal(goalID)?.title ?? s.title
     }
 
     // MARK: Geometry
@@ -419,7 +419,7 @@ struct NextCanvas: View {
         }
         switch hit.kind {
         case .card:
-            guard let s = workspaceView.state.sessions.first(where: { $0.id == hit.id }) else { return [] }
+            guard let s = workspaceView.session(hit.id) else { return [] }
             var items = [CanvasMenuItem("Open terminal") { model.ui.openConversation(s.id) }]
             if s.activeTurn != nil { items.append(CanvasMenuItem("Interrupt") { model.ui.perform { try await model.interrupt(s.id) } }) }
             if s.isHibernated { items.append(CanvasMenuItem("Resume", enabled: AgentActions.canResume(model, s)) { AgentActions.resume(model, s) }) }
@@ -525,7 +525,8 @@ struct NextCanvasCard: View {
                         ModelChip(session: session)
                         Spacer(minLength: 0)
                         if pinnedToGoal { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.secondary).help("Opens with this goal") }
-                        Text(session.updatedAt, format: .relative(presentation: .named, unitsStyle: .abbreviated)).font(.caption2).foregroundStyle(.tertiary)
+                        // Ages by the minute: the card redraws when its agent changes, not on the clock.
+                        TimelineView(.everyMinute) { _ in Text(session.updatedAt, format: .relative(presentation: .named, unitsStyle: .abbreviated)) }.font(.caption2).foregroundStyle(.tertiary)
                     }
                 }
                 if size.height >= 150, !latestOutput.isEmpty {

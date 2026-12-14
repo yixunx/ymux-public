@@ -220,7 +220,7 @@ struct LocalTaskCard: View {
                 if let local = localGoal { Button("Open Local Goal") { NotificationCenter.default.post(name: .openGoalOnAnyHost, object: local.id) } }
                 Button("Cancel…") { confirmCancel = true }.help("Stop the local goal and tell the lead")
             case .ended:
-                if task.state == .done, let id = task.localGoalID, task.claimedBy == runner.localHostID, runner.local.state.goals?.contains(where: { $0.id == id }) == true {
+                if task.state == .done, let id = task.localGoalID, task.claimedBy == runner.localHostID, runner.local.view.hasGoal(id) {
                     Button("Open Local Goal") { NotificationCenter.default.post(name: .openGoalOnAnyHost, object: id) }
                 }
             case .sending, .elsewhere:
@@ -232,7 +232,8 @@ struct LocalTaskCard: View {
     private var localGoal: Goal? {
         guard task.claimedBy == runner.localHostID else { return nil }
         let id = task.localGoalID ?? run?.localGoalID
-        return id.flatMap { id in runner.local.state.goals?.first { $0.id == id } }
+        // Through the view, so the row redraws when this goal changes (`ViewTracking`).
+        return id.flatMap { id in runner.local.view.goal(id) }
     }
     private var claimedText: String {
         guard status == .running else { return "Running on \(task.claimedByName ?? "another Mac")" }
@@ -249,7 +250,7 @@ struct LocalTaskCard: View {
         runner.trust(host: host.config.id, goal: task.goalID)?.asked[task.id] == .limit ? " · \(LocalTaskRunner.trustedRunLimit) already running automatically" : ""
     }
     /// The goal that asked: this page's goal or the subgoal.
-    private var askingGoalTitle: String { host.view.state.goals?.first { $0.id == task.goalID }?.title ?? subgoal ?? "this goal" }
+    private var askingGoalTitle: String { host.view.goal(task.goalID)?.title ?? subgoal ?? "this goal" }
     /// The request's text, as the remote agent wrote it: plain text, never rendered as instructions.
     private var request: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -266,7 +267,7 @@ struct LocalTaskCard: View {
         switch mode {
         case .choose:
             let available = runner.local.availableModelChoices
-            let projects = runner.local.projects.filter { !runner.local.isProjectArchived($0.id) || $0.id == projectID }
+            let projects = runner.local.view.projects.filter { !runner.local.isProjectArchived($0.id) || $0.id == projectID }
             // Only once this Mac's models for that provider have loaded can it say it doesn't have one.
             let loaded = task.model.map { ref in available.contains { $0.provider.rawValue == ref.provider } } ?? false
             let unavailable = loaded && runner.suggestedModel(for: task) == nil ? " It suggested \(task.model!.model), which this Mac doesn't offer." : ""

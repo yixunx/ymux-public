@@ -77,7 +77,7 @@ public struct RemoteLink: Sendable {
     private var triggerMarks: [String]?
     public let changes = ObservableObjectPublisher()
     public private(set) lazy var viewRefresh: ViewRefresh = {
-        let refresh = ViewRefresh(changes: changes)
+        let refresh = ViewRefresh()
         refresh.maxDelay = Self.remoteMaxDelay
         return refresh
     }()
@@ -103,12 +103,16 @@ public struct RemoteLink: Sendable {
     public let liveOutput = LiveOutput()
     public let modelCatalogChanges = ObservableObjectPublisher()
     public var piModelCatalog: [HostAPI.Model] { hello?.supports(.piHarness) == true ? lastSnapshot?.workspace?.piCatalog ?? [] : [] }
-    public private(set) var view: WorkspaceView
+    public private(set) var view: WorkspaceView { didSet { view.storage.state.tracking = tracking } }
+    /// What the window's bodies read of `view` (`ViewTracking`).
+    public private(set) lazy var tracking = ViewTracking(changes: changes) { [weak self] in self?.view }
     /// The host's data is here, from the cache or the host; before that the view is empty.
     public var hasWorkspace: Bool { lastSnapshot?.workspace != nil }
 
     public enum Link: Equatable, Sendable { case connecting, connected, offline(reason: String?) }
-    public private(set) var link: Link = .offline(reason: nil)
+    /// Bodies that read it (`isConnected`, the capability checks) redraw on the host's changes (`ViewTracking`'s `.host`).
+    public private(set) var link: Link { get { tracking.access(.host); return linkValue } set { linkValue = newValue } }
+    private var linkValue: Link = .offline(reason: nil)
     /// The link as the app shows it (#290). A reconnect attempt after the link failed is still
     /// offline, so the sidebar's Remote hosts button doesn't flip on every retry in the backoff;
     /// only the first attempt after `start` or the user's Retry shows Connecting.
@@ -136,9 +140,11 @@ public struct RemoteLink: Sendable {
     /// When the cache last matched the host.
     public private(set) var updatedAt: Date?
     /// The host's hello: its name and ymux version.
-    public private(set) var hello: HostAPI.HelloResult?
+    public private(set) var hello: HostAPI.HelloResult? { get { tracking.access(.host); return helloValue } set { helloValue = newValue } }
+    private var helloValue: HostAPI.HelloResult?
     /// Commands waiting to reach the host, oldest first; editable until they start sending.
-    public private(set) var queue: [HostClient.Command] = []
+    public private(set) var queue: [HostClient.Command] { get { tracking.access(.host); return queueValue } set { queueValue = newValue } }
+    private var queueValue: [HostClient.Command] = []
     public private(set) var inFlight: String?
     /// The link, hello and queue for small views, published only when they change.
     public let status = RemoteStatus()
@@ -230,11 +236,12 @@ public struct RemoteLink: Sendable {
         if let restored {
             ledgerDrafts = restored.drafts; newDraft = restored.newGoalDraft; pendingReplies = restored.pendingReplies; pendingGoals = restored.pendingGoals
             pendingGoalDrafts = restored.pendingGoalDrafts ?? [:]
-            hello = restored.snapshot.hello; updatedAt = restored.snapshot.updatedAt; queue = restored.snapshot.queue
+            helloValue = restored.snapshot.hello; updatedAt = restored.snapshot.updatedAt; queueValue = restored.snapshot.queue
             reported = Set(restored.snapshot.outcomes.keys).subtracting(pendingGoalDrafts.keys)
         }
         lastSnapshot = restored?.snapshot
         view = Self.build(restored?.snapshot, settings: baseSettings(), connected: false, offline: Self.offlineText(updatedAt: restored?.snapshot.updatedAt), pendingGoals: pendingGoals, localTaskChoices: localTaskChoices)
+        view.storage.state.tracking = tracking
         seenEntries = nil
         let host = self
         Task { await client.setOnChange { Task { @MainActor in host.clientChanged() } } }
@@ -755,7 +762,7 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         guard hello?.supports(.goalBackground) == true else { throw YmuxError.message("Update ymux on \(config.name) to move its goals into or out of the background. Nothing was changed.") }
         enqueue(.setBackground(HostAPI.GoalBackground(goalID: id, background: background, requestID: UUID().uuidString)))
     }
-    public var canDismissBackgroundProblems: Bool { hello?.supports(.goalBackgroundDismiss) == true }
+    public var canDismissBackgroundProblems: Bool { tracking.access(.host); return hello?.supports(.goalBackgroundDismiss) == true }
     @discardableResult public func dismissBackgroundProblem(_ rootID: String, key: String) throws -> Bool {
         guard canDismissBackgroundProblems else { throw YmuxError.message("Update ymux on \(config.name) to dismiss its background problems.") }
         guard !queue.contains(where: {
@@ -918,8 +925,8 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
     // Schedules.
     public func pollPullRequestWatchNow(goalID: String, checkID: String) {}
     // Triggers, through the host API.
-    public var triggerListing: HostAPI.Triggers? { remoteTriggers }
-    public var pendingTriggerCount: Int { remoteTriggers?.pendingCount ?? 0 }
+    public var triggerListing: HostAPI.Triggers? { tracking.access(.host); return remoteTriggers }
+    public var pendingTriggerCount: Int { tracking.access(.host); return remoteTriggers?.pendingCount ?? 0 }
     public func refreshTriggers() async throws {
         guard await client.supports(.triggers) else { remoteTriggers = nil; return }
         let list = try await client.triggers()
@@ -935,10 +942,10 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
     @discardableResult public func runScheduledGoalNow(_ id: String, now: Date) throws -> Goal { throw Self.unavailable("Scheduled goals") }
 
     // The Mac app's shared New goal draft; reply drafts remain in this host's cache.
-    public func newGoalDraft() -> NewGoalDraft { newGoalDraftOwner?.newGoalDraft() ?? newDraft }
+    public func newGoalDraft() -> NewGoalDraft { tracking.access(.host); return newGoalDraftOwner?.newGoalDraft() ?? newDraft }
     public func stageNewGoalDraft(_ draft: NewGoalDraft) { if let owner = newGoalDraftOwner { owner.stageNewGoalDraft(draft) } else { newDraft = draft; scheduleSave() } }
     public func discardNewGoalDraft() throws { if let owner = newGoalDraftOwner { try owner.discardNewGoalDraft() } else { newDraft = NewGoalDraft(); scheduleSave() } }
-    public func goalLedgerDraft(_ id: String) -> GoalLedgerDraft { ledgerDrafts[id] ?? GoalLedgerDraft() }
+    public func goalLedgerDraft(_ id: String) -> GoalLedgerDraft { tracking.access(.host); return ledgerDrafts[id] ?? GoalLedgerDraft() }
     public func stageGoalLedgerDraft(_ id: String, draft: GoalLedgerDraft) { ledgerDrafts[id] = draft; scheduleSave() }
     public func saveGoalLedgerDraft(_ id: String, draft: GoalLedgerDraft) throws { ledgerDrafts[id] = draft; scheduleSave() }
     public func flushGoalLedgerDrafts() throws { try newGoalDraftOwner?.flushGoalLedgerDrafts(); scheduleSave() }

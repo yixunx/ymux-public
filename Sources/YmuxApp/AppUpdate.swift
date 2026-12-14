@@ -52,10 +52,11 @@ struct AppUpdateBanner: View {
 
 /// Shown across the bottom of the workspace until ymux can read a projects folder.
 struct ProjectsFolderBanner: View {
-    @ObservedObject var model: Coordinator
+    /// Read through its view, so the banner redraws only when these change (`ViewTracking`).
+    let model: Coordinator
     @Environment(\.workspaceTheme) private var theme
     var body: some View {
-        if !model.discoveringProjects, let problem = model.projectDiscoveryError {
+        if !model.view.discoveringProjects, let problem = model.view.projectDiscoveryError {
             HStack(spacing: 10) {
                 Image(systemName: "folder.badge.questionmark").foregroundStyle(theme.attentionColor)
                 Text(problem).font(.callout).lineLimit(2)

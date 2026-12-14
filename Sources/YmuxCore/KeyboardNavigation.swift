@@ -279,7 +279,13 @@ extension WorkspaceView {
     /// subgoal, as its Reply button does in the parent's Needs-you panel. An
     /// action is dated by the discussion entry that last posted it.
     public func needsYouItems() -> [NeedsYouItem] {
-        if let cached = storage.needsYouItems { return cached }
+        if let cached = storage.needsYouItems { tracking?.replay(cached.reads, from: self); return cached.items }
+        guard let tracking else { return computeNeedsYouItems() }
+        let (items, reads) = tracking.recording { computeNeedsYouItems() }
+        storage.needsYouItems = (items, reads)
+        return items
+    }
+    private func computeNeedsYouItems() -> [NeedsYouItem] {
         var items: [NeedsYouItem] = []
         for goal in state.goals ?? [] where goal.status != "done" && goalViewStatus(goal) == "active" {
             let entries = goal.ledgerEntries ?? []
@@ -295,16 +301,14 @@ extension WorkspaceView {
         for request in attention where live.contains(request.sessionID) {
             items.append(NeedsYouItem(kind: .attention(sessionID: request.sessionID, attentionID: request.id), date: request.receivedAt))
         }
-        let ordered = NeedsYouCycle.ordered(items)
-        storage.needsYouItems = ordered
-        return ordered
+        return NeedsYouCycle.ordered(items)
     }
 
     /// Whether `needsYouItems()` lists anything, found without dating or ordering the list.
     /// The Go menu asks this on every keystroke, as AppKit validates menus to match key
     /// equivalents (#432).
     public func hasNeedsYouItems() -> Bool {
-        if let cached = storage.needsYouItems { return !cached.isEmpty }
+        if let cached = storage.needsYouItems { tracking?.replay(cached.reads, from: self); return !cached.items.isEmpty }
         let goals = state.goals ?? []
         for i in goals.indices where goals[i].status != "done" && (!goals[i].humanActions.isEmpty || goals[i].localTasks?.contains(where: { $0.state == .pending }) == true) {
             if goalViewStatus(goals[i]) == "active" { return true }

@@ -13,13 +13,17 @@ struct NextAgentInspector: View {
     /// Shows this session instead of the window's selection (the goal manager beside a page, #398).
     var sessionID: String? = nil
     private var shownID: String? { sessionID ?? workspace.selectedID(model) }
-    private var shown: Session? { shownID.flatMap { id in workspaceView.state.sessions.first { $0.id == id } } }
+    private var shown: Session? { shownID.flatMap { id in workspaceView.session(id) } }
     /// Shared so the menu bar's Agent menu opens the same sheets.
     @ObservedObject private var sheets = NextAgentSheets.shared
     @State private var first = ""
+    /// One query, so the panel redraws when it changes, not with every goal.
     private var attachmentKey: String {
-        guard let s = shown else { return "none" }
-        return s.id + s.threadID + (s.modelChoice?.id ?? "") + workspaceView.connection + (model.view.host.codexInstanceID ?? "") + String(s.canAttachTerminal) + String(workspaceView.isOnFinishedGoal(s))
+        guard let id = shownID else { return "none" }
+        return workspaceView.derived("attachmentKey", id) { view in
+            guard let s = view.session(id) else { return "none" }
+            return s.id + s.threadID + (s.modelChoice?.id ?? "") + view.connection + (view.host.codexInstanceID ?? "") + String(s.canAttachTerminal) + String(view.isOnFinishedGoal(s))
+        }
     }
     var body: some View {
         VStack(spacing: 0) {
@@ -50,7 +54,7 @@ struct NextAgentInspector: View {
     private func content(_ s: Session) -> some View {
         return VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
-                AgentMark(view: workspaceView, session: s)
+                AgentMark(model: model, session: s)
                 if let goalID = workspace.selectedGoalID(model), workspaceView.pinnedSessionID(for: goalID) == s.id {
                     Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).help("Opens with this goal")
                 }
@@ -199,20 +203,25 @@ struct NextAgentInspector: View {
             // When the tabs don't fit, side chats stay pinned at the end and a menu lists every tab:
             // the overflow can't be scrolled with a mouse wheel (#173).
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) { ForEach(all) { agentTab($0, current: current) } }.padding(.horizontal, 14)
+                HStack(spacing: 6) { ForEach(all) { AgentTabButton(model: model, id: $0.id, selected: $0.id == current.id) } }.padding(.horizontal, 14)
                 HStack(spacing: 6) {
                     ScrollViewReader { proxy in
                         ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) { ForEach(all.filter { !$0.isSideChat }) { agentTab($0, current: current).id($0.id) } }.padding(.leading, 14)
+                            HStack(spacing: 6) {
+                                ForEach(all.filter { !$0.isSideChat }) { AgentTabButton(model: model, id: $0.id, selected: $0.id == current.id).id($0.id) }
+                            }.padding(.leading, 14)
                         }
                         .onChange(of: current.id, initial: true) { _, id in proxy.scrollTo(id) }
                     }
-                    ForEach(all.filter(\.isSideChat)) { agentTab($0, current: current) }
+                    ForEach(all.filter(\.isSideChat)) { AgentTabButton(model: model, id: $0.id, selected: $0.id == current.id) }
                     Menu {
-                        ForEach(all) { agent in
-                            let title = agent.isSideChat ? agent.title : workspaceView.agentName(agent)
+                        // Their names, as one query: the menu redraws when a name changes, not a status.
+                        let names = workspaceView.derived("agentTabNames", goalID) { view in
+                            AgentActions.tabSessions(view, goalID).map { AgentTabName(id: $0.id, title: $0.isSideChat ? $0.title : view.agentName($0)) }
+                        }
+                        ForEach(names) { agent in
                             Button { model.ui.openConversation(agent.id) } label: {
-                                if agent.id == current.id { Label(title, systemImage: "checkmark") } else { Text(title) }
+                                if agent.id == current.id { Label(agent.title, systemImage: "checkmark") } else { Text(agent.title) }
                             }
                         }
                     } label: { Image(systemName: "chevron.down.circle") }
@@ -221,22 +230,6 @@ struct NextAgentInspector: View {
                 }
             }.padding(.bottom, 8)
         }
-    }
-    private func agentTab(_ agent: Session, current: Session) -> some View {
-        let selected = agent.id == current.id
-        return Button { model.ui.openConversation(agent.id) } label: {
-            HStack(spacing: 5) {
-                if agent.isSideChat { Image(systemName: "text.bubble").font(.caption2) } else { AgentMark(view: workspaceView, session: agent) }
-                Text(agent.isSideChat ? agent.title : workspaceView.agentName(agent)).lineLimit(1)
-            }
-            .opacity(workspaceView.showsHibernated(agent) ? 0.6 : 1)
-            .font(.caption).padding(.horizontal, 9).padding(.vertical, 4)
-            .background(Capsule().fill(selected ? theme.selectionColor : theme.surfaceColor))
-            .foregroundStyle(selected ? .primary : .secondary)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain).help(agent.isSideChat ? "Side chat" : workspaceView.statusTitle(of: agent))
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
     /// Sending back is the user's choice: each button asks the chat to write it,
     /// and a discussion note waits below for the user to edit and post.
@@ -260,9 +253,9 @@ struct NextAgentInspector: View {
     private func role(_ s: Session) -> String {
         if s.isSideChat { return "Side chat · " + (model.view.project(for: s)?.name ?? "") }
         if s.id == workspaceView.topManager?.id { return "Goal manager" }
-        if let id = s.coordinatorGoalID, let goal = workspaceView.state.goals?.first(where: { $0.id == id }) { return "Leads “\(goal.title)”" }
+        if let id = s.coordinatorGoalID, let goal = workspaceView.goal(id) { return "Leads “\(goal.title)”" }
         if s.isStandalone { return "Standalone · " + (model.view.project(for: s)?.name ?? "") }
-        if let parent = workspaceView.state.sessions.first(where: { $0.id == s.parentID }) { return "Helps " + workspaceView.agentName(parent).lowercased() }
+        if let parent = s.parentID.flatMap({ workspaceView.session($0) }) { return "Helps " + workspaceView.agentName(parent).lowercased() }
         return model.view.project(for: s)?.name ?? ""
     }
     @ViewBuilder private func menu(_ s: Session) -> some View {
@@ -304,7 +297,7 @@ struct NextAgentInspector: View {
     /// "214k tokens", and for a lead that a fresh one replaces at idle, above what (#314).
     private func contextLine(_ s: Session, _ tokens: Int) -> String {
         let text = ContextUsage.label(tokens) + " tokens"
-        guard !s.archived, let id = s.coordinatorGoalID, let goal = workspaceView.state.goals?.first(where: { $0.id == id }), goal.managerID == s.id,
+        guard !s.archived, let id = s.coordinatorGoalID, let goal = workspaceView.goal(id), goal.managerID == s.id,
               workspaceView.startsFreshLead(goal) else { return text }
         return text + " · fresh lead at idle above " + ContextUsage.label(workspaceView.freshLeadThreshold(goal))
     }
@@ -379,6 +372,38 @@ private struct SideChatDraftBox: View {
                     do { try model.postSideChatDraft(sessionID, text: text) } catch { model.ui.errorMessage = error.localizedDescription }
                 }.buttonStyle(.borderedProminent).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }.controlSize(.small)
+        }
+    }
+}
+
+private struct AgentTabName: Equatable, Identifiable {
+    let id: String
+    let title: String
+}
+
+/// One of the agent panel's tabs. It reads only its own agent, so an agent's change redraws
+/// its tab, not the strip.
+private struct AgentTabButton: View {
+    @LiveModel var model: any WorkspaceHost
+    @Environment(\.workspaceTheme) private var theme
+    let id: String
+    let selected: Bool
+    var body: some View {
+        let view = model.view
+        if let agent = view.session(id) {
+            Button { model.ui.openConversation(agent.id) } label: {
+                HStack(spacing: 5) {
+                    if agent.isSideChat { Image(systemName: "text.bubble").font(.caption2) } else { AgentMark(model: model, session: agent) }
+                    Text(agent.isSideChat ? agent.title : view.agentName(agent)).lineLimit(1)
+                }
+                .opacity(view.showsHibernated(agent) ? 0.6 : 1)
+                .font(.caption).padding(.horizontal, 9).padding(.vertical, 4)
+                .background(Capsule().fill(selected ? theme.selectionColor : theme.surfaceColor))
+                .foregroundStyle(selected ? .primary : .secondary)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain).help(agent.isSideChat ? "Side chat" : view.statusTitle(of: agent))
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
     }
 }

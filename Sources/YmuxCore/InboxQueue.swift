@@ -395,10 +395,7 @@ public enum InboxQueue {
             views[remote.hostID] = remote.view
             let goals = owned[remote.hostID] ?? []
             for item in remote.view.inboxItems() {
-                switch item.kind {
-                case .action(let id, _), .localTask(let id, _), .review(let id, _, _), .reviews(let id, _), .problem(let id, _): guard goals.contains(id) else { continue }
-                case .attention(let session, _): guard let id = remote.view.pageGoalID(ofSession: session), goals.contains(id) else { continue }
-                }
+                guard let id = remote.view.inboxPageGoalID(item), goals.contains(id) else { continue }
                 items.append(item.with(hostID: remote.hostID))
             }
         }
@@ -441,6 +438,47 @@ public enum InboxQueue {
         var result = items
         for (slot, source) in zip(slots, sorted) { result[slot] = items[source] }
         return result
+    }
+
+    /// How many of `items(local:remotes:rows:)` don't wait for their lead, from each host's
+    /// tally (`WorkspaceView.inboxTally`): all of this Mac's, and a remote host's on the
+    /// goals it shows (`HostNavigation.ownedGoalIDs`). The sidebar's Inbox row shows it.
+    public static func count(local: InboxTally, remotes: [(hostID: String, tally: InboxTally)], owned: [String: Set<String>]) -> Int {
+        var seen = Set<String>(), count = local.total
+        for remote in remotes where seen.insert(remote.hostID).inserted {
+            let goals = owned[remote.hostID] ?? []
+            for (goal, n) in remote.tally.byGoal where goals.contains(goal) { count += n }
+        }
+        return count
+    }
+}
+
+/// One host's Inbox items that don't wait for their lead (`InboxItem.waitsForLead`): all
+/// of them, and by the goal whose page shows them. Each host's projection keeps its own
+/// (`WorkspaceProjection.inbox`), so the sidebar's count adds them up (`InboxQueue.count`)
+/// instead of listing every host's items again when one of them changes.
+public struct InboxTally: Equatable, Sendable {
+    public var total = 0
+    public var byGoal: [String: Int] = [:]
+    public init(total: Int = 0, byGoal: [String: Int] = [:]) { self.total = total; self.byGoal = byGoal }
+}
+
+extension WorkspaceView {
+    public func inboxTally() -> InboxTally {
+        var tally = InboxTally()
+        for item in inboxItems() where !item.waitsForLead {
+            tally.total += 1
+            if let goal = inboxPageGoalID(item) { tally.byGoal[goal, default: 0] += 1 }
+        }
+        return tally
+    }
+
+    /// The goal whose page shows the item: its goal, or for a question the goal of its
+    /// agent (`pageGoalID(ofSession:)`). A remote host's item counts only on a goal it shows.
+    func inboxPageGoalID(_ item: InboxItem) -> String? {
+        if let id = item.goalID { return id }
+        if case .attention(let session, _) = item.kind { return pageGoalID(ofSession: session) }
+        return nil
     }
 }
 

@@ -164,8 +164,9 @@ import Glibc
         var unwritable = plan; unwritable.processRecord = "/nonexistent/x."; unwritable.arguments = ["/bin/echo", "ran"]
         try unwritable.shellScript.write(to: script, atomically: true, encoding: .utf8)
         let other = Process(), output = Pipe(); other.executableURL = URL(fileURLWithPath: "/bin/zsh"); other.arguments = ["-f", script.path]; other.standardOutput = output; other.standardError = output
-        try other.run(); other.waitUntilExit()
+        try other.run()
         XCTAssertEqual(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), "ran\n")
+        other.waitUntilExit()
     }
     #endif
 

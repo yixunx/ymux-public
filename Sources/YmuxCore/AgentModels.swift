@@ -23,7 +23,7 @@ public struct ModelChoice: Codable, Hashable, Identifiable {
     public var shortLabel: String { "\(model) · \(effort.isEmpty ? "default" : effort)" }
     public init(provider: AgentProvider, model: String, effort: String) { self.provider = provider; self.model = model; self.effort = effort }
 }
-public struct ModelCapability: Codable, Identifiable {
+public struct ModelCapability: Codable, Identifiable, Equatable {
     public var provider: AgentProvider
     public var model: String
     public var name: String
@@ -197,8 +197,11 @@ extension Coordinator {
 
 extension WorkspaceView {
     public var availableModelChoices: [ModelChoice] {
+        track(.modelChoices)
         if let remote = storage.modelChoices { return remote }
-        return caches.availableModelChoices(settings: state.settings)
+        // Cached per state version: track its input every time, not only when it's worked out.
+        track(.settings)
+        return caches.availableModelChoices(settings: storage.state._settings)
     }
     func resolveModel(_ requested: ModelChoice?) throws -> ModelChoice? {
         // A remote host follows its Mac's default when it can run it (#273), else its own.

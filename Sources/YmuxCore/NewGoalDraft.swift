@@ -37,8 +37,9 @@ public struct NewGoalDraft: Codable, Equatable {
 
 @MainActor extension Coordinator {
     public func newGoalDraft() -> NewGoalDraft {
+        tracking.access(.host)
         // A fresh draft lets the lead agent choose; the selected project is often unrelated (#102).
-        storedNewGoalDraft ?? NewGoalDraft()
+        return storedNewGoalDraft ?? NewGoalDraft()
     }
     public func stageNewGoalDraft(_ draft: NewGoalDraft) {
         guard storedNewGoalDraft != draft, !consumedNewGoalDraftIDs.contains(draft.id) else { return }

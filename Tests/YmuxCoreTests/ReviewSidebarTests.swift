@@ -69,7 +69,6 @@ final class ReviewSidebarTests: XCTestCase {
         XCTAssertEqual(rows(idle(h)), ["None", "One", "  one-a", "▸ Two", "  two-a", "  two-b"])
         XCTAssertEqual(rows(idle(h), expanded: ["Two"]), ["None", "One", "  one-a", "▾ Two", "Sub", "  sub-a", "  two-a", "  two-b"])
         XCTAssertEqual(MergedSidebar.done(h).map(\.reviews), [[]], "Done lists goals without anything under them")
-        XCTAssertEqual(MergedSidebar.search(h, query: "Two").first?.reviews, [], "so do search results")
 
         // Marking the goal's last reviews done leaves the goal a plain row.
         try c.setReviewGuideRemoved("one-a", true)

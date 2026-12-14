@@ -473,7 +473,7 @@ import Combine
     func testChangesWaitWhileTheUserTypes() async throws {
         let s = try fixture(), link = Link()
         let host = remote(s, link)
-        let local = ViewRefresh(changes: ObservableObjectPublisher())
+        let local = ViewRefresh()
         host.viewRefresh.keySource = local
         host.start(); defer { host.stop() }
         await eventually("connected") { host.link == .connected && host.view.state.goals?.isEmpty == false }
@@ -495,7 +495,7 @@ import Combine
     func testALeadsPostShowsAtTheFirstPauseInAReply() async throws {
         let s = try fixture(), link = Link()
         let host = remote(s, link)
-        let local = ViewRefresh(changes: ObservableObjectPublisher())
+        let local = ViewRefresh()
         host.viewRefresh.keySource = local
         host.start(); defer { host.stop() }
         await eventually("connected") { host.link == .connected && host.view.state.goals?.isEmpty == false }
@@ -515,7 +515,7 @@ import Combine
     func testASentReplyIsConfirmedWhileTheUserKeepsTyping() async throws {
         let s = try fixture(), link = Link()
         let host = remote(s, link)
-        let local = ViewRefresh(changes: ObservableObjectPublisher())
+        let local = ViewRefresh()
         host.viewRefresh.keySource = local
         host.start(); defer { host.stop() }
         await eventually("connected") { host.link == .connected && host.view.state.goals?.isEmpty == false }
@@ -842,8 +842,9 @@ import Combine
         echo.executableURL = URL(fileURLWithPath: RemoteHost.defaultShell)
         echo.arguments = ["-c", "printf '%s\\n' " + RemoteHostConfig.commandTemplate.replacingOccurrences(of: "<workspace>", with: "ws")]
         echo.standardOutput = pipe
-        try echo.run(); echo.waitUntilExit()
+        try echo.run()
         let words = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n")
+        echo.waitUntilExit()
         XCTAssertEqual(words, ["coder", "ssh", "ws", "--", "~/.local/bin/ymuxd", "connect"])
     }
 

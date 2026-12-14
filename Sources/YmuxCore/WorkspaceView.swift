@@ -18,26 +18,46 @@ public struct WorkspaceView {
     /// drafts, migration bookkeeping). Field names match `Snapshot`. Immutable, and a
     /// class so that reading `state.sessions` in a loop doesn't copy every field
     /// (`Settings` alone has dozens) on each access.
+    ///
+    /// Each field tells its host's `ViewTracking` when it's read, so a body redraws when a
+    /// field it read changes.
     public final class State {
-        public let settings: Settings
-        public let sessions: [Session]
-        public let goals: [Goal]?
-        public let goalOrder: [String]?
-        public let goalGroups: [GoalGroup]?
-        public let goalPinnedSessionIDs: [String: String]?
-        public let scheduledGoals: [ScheduledGoal]?
-        public let managerDiscussion: ManagerDiscussion?
-        public let quickChatDiscussion: ManagerDiscussion?
-        public let projectIcons: [String: String]?
-        public let archivedProjects: [String: Date]?
-        public let supervisorUpdates: [SupervisorUpdate]?
-        public let workspaceBindings: [String: [String]]
-        public init(_ snapshot: Snapshot) {
-            settings = snapshot.settings; sessions = snapshot.sessions; goals = snapshot.goals; goalOrder = snapshot.goalOrder; goalGroups = snapshot.goalGroups
-            goalPinnedSessionIDs = snapshot.goalPinnedSessionIDs; scheduledGoals = snapshot.scheduledGoals
-            managerDiscussion = snapshot.managerDiscussion; quickChatDiscussion = snapshot.quickChatDiscussion
-            projectIcons = snapshot.projectIcons; archivedProjects = snapshot.archivedProjects; supervisorUpdates = snapshot.supervisorUpdates; workspaceBindings = snapshot.workspaceBindings
+        let _settings: Settings
+        let _sessions: [Session]
+        let _goals: [Goal]?
+        let _goalOrder: [String]?
+        let _goalGroups: [GoalGroup]?
+        let _goalPinnedSessionIDs: [String: String]?
+        let _scheduledGoals: [ScheduledGoal]?
+        let _managerDiscussion: ManagerDiscussion?
+        let _quickChatDiscussion: ManagerDiscussion?
+        let _projectIcons: [String: String]?
+        let _archivedProjects: [String: Date]?
+        let _supervisorUpdates: [SupervisorUpdate]?
+        let _workspaceBindings: [String: [String]]
+        /// The host's tracking; nil for a view no body draws (tests, the host's own work).
+        weak var tracking: ViewTracking?
+        public init(_ snapshot: Snapshot, tracking: ViewTracking? = nil) {
+            _settings = snapshot.settings; _sessions = snapshot.sessions; _goals = snapshot.goals; _goalOrder = snapshot.goalOrder; _goalGroups = snapshot.goalGroups
+            _goalPinnedSessionIDs = snapshot.goalPinnedSessionIDs; _scheduledGoals = snapshot.scheduledGoals
+            _managerDiscussion = snapshot.managerDiscussion; _quickChatDiscussion = snapshot.quickChatDiscussion
+            _projectIcons = snapshot.projectIcons; _archivedProjects = snapshot.archivedProjects; _supervisorUpdates = snapshot.supervisorUpdates; _workspaceBindings = snapshot.workspaceBindings
+            self.tracking = tracking
         }
+        @inline(__always) func track(_ field: ViewTracking.Field) { tracking?.access(field, self) }
+        public var settings: Settings { track(.settings); return _settings }
+        public var sessions: [Session] { track(.sessions); return _sessions }
+        public var goals: [Goal]? { track(.goals); return _goals }
+        public var goalOrder: [String]? { track(.goalOrder); return _goalOrder }
+        public var goalGroups: [GoalGroup]? { track(.goalGroups); return _goalGroups }
+        public var goalPinnedSessionIDs: [String: String]? { track(.goalPinnedSessionIDs); return _goalPinnedSessionIDs }
+        public var scheduledGoals: [ScheduledGoal]? { track(.scheduledGoals); return _scheduledGoals }
+        public var managerDiscussion: ManagerDiscussion? { track(.managerDiscussion); return _managerDiscussion }
+        public var quickChatDiscussion: ManagerDiscussion? { track(.quickChatDiscussion); return _quickChatDiscussion }
+        public var projectIcons: [String: String]? { track(.projectIcons); return _projectIcons }
+        public var archivedProjects: [String: Date]? { track(.archivedProjects); return _archivedProjects }
+        public var supervisorUpdates: [SupervisorUpdate]? { track(.supervisorUpdates); return _supervisorUpdates }
+        public var workspaceBindings: [String: [String]] { track(.workspaceBindings); return _workspaceBindings }
     }
     /// Who the host is and what it can do now.
     public struct Host: Equatable {
@@ -85,6 +105,7 @@ public struct WorkspaceView {
         var projectDiscoveryError: String? = nil
         var ledgerExportErrors: [String: String] = [:]
         var pullRequestPollsRunning: Set<String> = []
+        var hostError: String?
         var host: Host = Host()
         /// A remote host's model choices, as it sent them; nil for the local host, whose
         /// view works them out from its settings' catalog.
@@ -93,7 +114,7 @@ public struct WorkspaceView {
         var remote = false
         /// `needsYouItems()`, worked out the first time it's asked for. Menus validate on
         /// every keystroke and ask twice each time (#432).
-        var needsYouItems: [NeedsYouItem]?
+        var needsYouItems: (items: [NeedsYouItem], reads: ViewTracking.Reads)?
         let caches: StateCaches
         init(state: State, caches: StateCaches) { self.state = state; self.caches = caches }
     }
@@ -127,33 +148,33 @@ public struct WorkspaceView {
     }
 
     public var state: State { storage.state }
-    public var projects: [Project] { storage.projects }
+    public var projects: [Project] { track(.projects); return storage.projects }
     // Live status.
-    public var attention: [Attention] { storage.attention }
-    public var waitingSessionIDs: Set<String> { storage.waitingSessionIDs }
-    public var claudeBackgroundTasks: [String: [String]] { storage.claudeBackgroundTasks }
-    public var claudeStartingTurns: Set<String> { storage.claudeStartingTurns }
-    public var claudeStartProblems: [String: String] { storage.claudeStartProblems }
-    public var restartingAgents: Set<String> { storage.restartingAgents }
-    public var claudeReady: Set<String> { storage.claudeReady }
+    public var attention: [Attention] { track(.attention); return storage.attention }
+    public var waitingSessionIDs: Set<String> { track(.waitingSessionIDs); return storage.waitingSessionIDs }
+    public var claudeBackgroundTasks: [String: [String]] { track(.claudeBackgroundTasks); return storage.claudeBackgroundTasks }
+    public var claudeStartingTurns: Set<String> { track(.claudeStartingTurns); return storage.claudeStartingTurns }
+    public var claudeStartProblems: [String: String] { track(.claudeStartProblems); return storage.claudeStartProblems }
+    public var restartingAgents: Set<String> { track(.restartingAgents); return storage.restartingAgents }
+    public var claudeReady: Set<String> { track(.claudeReady); return storage.claudeReady }
     /// Agents whose Claude Code started but didn't connect, with their process still there (#405).
-    public var claudeNotConnected: Set<String> { storage.claudeNotConnected }
+    public var claudeNotConnected: Set<String> { track(.claudeNotConnected); return storage.claudeNotConnected }
     /// Agents the watchdog is restarting, with how many times it has (#406).
-    public var reconnectAttempts: [String: Int] { storage.reconnectAttempts }
-    public var restoringSessionIDs: Set<String> { storage.restoringSessionIDs }
+    public var reconnectAttempts: [String: Int] { track(.reconnectAttempts); return storage.reconnectAttempts }
+    public var restoringSessionIDs: Set<String> { track(.restoringSessionIDs); return storage.restoringSessionIDs }
     /// Hibernated agents whose process is being started again (#390).
-    public var wakingSessionIDs: Set<String> { storage.wakingSessionIDs }
+    public var wakingSessionIDs: Set<String> { track(.wakingSessionIDs); return storage.wakingSessionIDs }
     /// Those whose saved conversation is gone.
-    public var lostConversationIDs: Set<String> { storage.lostConversationIDs }
-    public var embeddedAttachments: Set<String> { storage.embeddedAttachments }
-    public var connection: String { storage.connection }
-    public var connectionDetail: String { storage.connectionDetail }
-    public var sessionRestoration: SessionRestorationProgress? { storage.sessionRestoration }
-    public var hostDraining: Bool { storage.hostDraining }
+    public var lostConversationIDs: Set<String> { track(.lostConversationIDs); return storage.lostConversationIDs }
+    public var embeddedAttachments: Set<String> { track(.embeddedAttachments); return storage.embeddedAttachments }
+    public var connection: String { track(.connection); return storage.connection }
+    public var connectionDetail: String { track(.connectionDetail); return storage.connectionDetail }
+    public var sessionRestoration: SessionRestorationProgress? { track(.sessionRestoration); return storage.sessionRestoration }
+    public var hostDraining: Bool { track(.hostDraining); return storage.hostDraining }
     /// When Codex started its restart drain, as this Mac saw it (#445).
-    public var drainingSince: Date? { storage.drainingSince }
+    public var drainingSince: Date? { track(.drainingSince); return storage.drainingSince }
     /// Sessions whose restore failed, and those ymux stopped restoring (#445).
-    public var restoreFailures: [String: RestoreFailure] { storage.restoreFailures }
+    public var restoreFailures: [String: RestoreFailure] { track(.restoreFailures); return storage.restoreFailures }
     /// A turn a restart drain waits for, with the ymux agent it works for, if any.
     public struct BlockingTurn: Identifiable {
         public var turn: CodexTurn
@@ -166,6 +187,7 @@ public struct WorkspaceView {
     /// clients' (#462), as Codex lists them.
     public var turnsBlockingDrain: [BlockingTurn] {
         guard hostDraining else { return [] }
+        track(.drainTurns)
         if let turns = storage.drainTurns { return turns.map { BlockingTurn(turn: $0, session: $0.sessionID.flatMap(session)) } }
         // Codex hasn't listed them, or can't: the agents whose turns ymux last saw running.
         // One whose restore failed isn't loaded in Codex, so its turn can't be what Codex waits for.
@@ -173,28 +195,68 @@ public struct WorkspaceView {
             .map { BlockingTurn(turn: CodexTurn(threadID: $0.threadID, turnID: $0.activeTurn, sessionID: $0.id, workspace: $0.workspace), session: $0) }
     }
     /// Whether Codex itself listed `turnsBlockingDrain`, so that it's complete.
-    public var drainTurnsKnown: Bool { storage.drainTurns != nil }
-    public var busy: Bool { storage.busy }
+    public var drainTurnsKnown: Bool { track(.drainTurns); return storage.drainTurns != nil }
+    public var busy: Bool { track(.busy); return storage.busy }
     /// Updates ymux keeps failing to send each lead (by lead), for the goal's note.
-    public var updateRetry: [String: (attempts: Int, next: Date, reason: String)] { storage.updateRetry }
+    public var updateRetry: [String: (attempts: Int, next: Date, reason: String)] { track(.updateRetry); return storage.updateRetry }
     /// Leads a goal review is being sent to right now.
-    public var sendingReviewsTo: Set<String> { storage.sendingReviewsTo }
-    public var discoveringProjects: Bool { storage.discoveringProjects }
-    public var projectDiscoveryError: String? { storage.projectDiscoveryError }
+    public var sendingReviewsTo: Set<String> { track(.sendingReviewsTo); return storage.sendingReviewsTo }
+    public var discoveringProjects: Bool { track(.discoveringProjects); return storage.discoveringProjects }
+    public var projectDiscoveryError: String? { track(.projectDiscoveryError); return storage.projectDiscoveryError }
     /// Goals whose discussion couldn't be exported to their project's notes, and why.
-    public var ledgerExportErrors: [String: String] { storage.ledgerExportErrors }
+    public var ledgerExportErrors: [String: String] { track(.ledgerExportErrors); return storage.ledgerExportErrors }
     /// Pull request checks being polled right now.
-    public var pullRequestPollsRunning: Set<String> { storage.pullRequestPollsRunning }
-    public var host: Host { storage.host }
+    public var pullRequestPollsRunning: Set<String> { track(.pullRequestPollsRunning); return storage.pullRequestPollsRunning }
+    public var host: Host { track(.hostInfo); return storage.host }
+    /// The host's own error (`Coordinator.errorMessage`), which the window shows.
+    public var hostError: String? { track(.hostError); return storage.hostError }
     /// A remote host's workspace (`RemoteHost`): no local files, no terminals yet (step 6c).
-    public var isRemote: Bool { storage.remote }
+    public var isRemote: Bool { track(.hostInfo); return storage.remote }
+    @inline(__always) func track(_ field: ViewTracking.Field) { storage.state.tracking?.access(field, field.isStored ? storage.state as AnyObject : storage) }
+    /// The host's tracking, for queries that track their own result (`derived`).
+    var tracking: ViewTracking? { storage.state.tracking }
     var caches: StateCaches { storage.caches }
 
-    /// The goal hierarchy index of this state version, built on first use.
-    var goalHierarchyIndex: GoalHierarchyIndex { caches.goalHierarchy(goals: state.goals ?? [], goalOrder: state.goalOrder, sessions: state.sessions) }
-    /// The session with this ID, from an index built once per state version.
+    /// The goal hierarchy index of this state version, built on first use. It's made of
+    /// goals, their order and sessions, so reading it tracks all three.
+    var goalHierarchyIndex: GoalHierarchyIndex {
+        track(.goals); track(.goalOrder); track(.sessions)
+        let state = storage.state
+        return caches.goalHierarchy(goals: state._goals ?? [], goalOrder: state._goalOrder, sessions: state._sessions)
+    }
+    /// The session with this ID, from an index built once per state version. A body
+    /// that reads it redraws when this session changes, not when any does.
     public func session(_ id: String) -> Session? {
-        caches.sessionPositions(state.sessions)[id].map { state.sessions[$0] }
+        guard let tracking else { return indexedSession(id) }
+        return tracking.derived(self, "session", id) { $0.indexedSession(id) }
+    }
+    /// The session with this ID, tracking all sessions.
+    func indexedSession(_ id: String) -> Session? {
+        let sessions = state.sessions
+        return caches.sessionPositions(sessions)[id].map { sessions[$0] }
+    }
+    /// The goal with this ID. A body that reads it redraws when this goal changes, not when any does.
+    public func goal(_ id: String) -> Goal? {
+        guard let tracking else { return indexedGoal(id) }
+        return tracking.derived(self, "goal", id) { $0.indexedGoal(id) }
+    }
+    /// Whether there's a goal with this ID; a body that asks redraws only when that changes.
+    public func hasGoal(_ id: String) -> Bool {
+        guard let tracking else { return indexedGoal(id) != nil }
+        return tracking.derived(self, "hasGoal", id) { $0.indexedGoal(id) != nil }
+    }
+    /// The goal with this ID, tracking all goals.
+    func indexedGoal(_ id: String) -> Goal? {
+        let goals = state.goals ?? []
+        return caches.goalPositions(goals)[id].map { goals[$0] }
+    }
+    /// `compute`'s result, tracked as itself (`ViewTracking.derived`): a body that reads it
+    /// redraws when it changes, not when anything else `compute` reads does. `name` and `id`
+    /// say what it is; the same pair always means the same computation, which reads only the
+    /// view it's given. Without tracking it's just `compute(self)`.
+    public func derived<T: Equatable>(_ name: String, _ id: String = "", _ compute: @escaping (WorkspaceView) -> T) -> T {
+        guard let tracking else { return compute(self) }
+        return tracking.derived(self, name, id, compute)
     }
     public var connectionStatus: String { sessionRestoration?.status ?? connection }
     /// Whether Codex can start work now.
@@ -217,8 +279,23 @@ public struct WorkspaceView {
 /// (attention, connection) doesn't rebuild them.
 final class StateCaches {
     private var hierarchy: GoalHierarchyIndex?
+    /// The hierarchy's goals-only part, from the previous state when its goals were the same.
+    private var tree: GoalHierarchyIndex.Tree?
     private var sessionIndex: [String: Int]?
     private var modelChoices: [ModelChoice]?
+    init() {}
+    /// Caches for the state that follows `old`, keeping what's made only of parts that didn't
+    /// change: an agent's status changes many times a second, and each would otherwise rebuild
+    /// the goal tree and both indexes on the main thread.
+    init(following previous: StateCaches, from old: Snapshot, to new: Snapshot) {
+        // Equal arrays that weren't changed share storage, so these are quick when nothing changed.
+        if old.goals == new.goals {
+            goalIndex = previous.goalIndex
+            if old.goalOrder == new.goalOrder { tree = previous.hierarchy?.tree ?? previous.tree }
+        }
+        if old.sessions.count == new.sessions.count, zip(old.sessions, new.sessions).allSatisfy({ $0.id == $1.id }) { sessionIndex = previous.sessionIndex }
+        if old.settings == new.settings { modelChoices = previous.modelChoices }
+    }
     /// Catalog/allowlist/client restrictions belong to this state version. Live-status
     /// views share the result; a settings change starts a fresh cache (#341).
     func availableModelChoices(settings: @autoclosure () -> Settings) -> [ModelChoice] {
@@ -233,6 +310,13 @@ final class StateCaches {
         modelChoices = choices
         return choices
     }
+    private var goalIndex: [String: Int]?
+    /// Each goal's position in `goals`; the first one, should an ID repeat.
+    func goalPositions(_ goals: @autoclosure () -> [Goal]) -> [String: Int] {
+        if let goalIndex { return goalIndex }
+        let index = Dictionary(goals().enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        goalIndex = index; return index
+    }
     /// Each session's position in `sessions`; the first one, should an ID repeat.
     func sessionPositions(_ sessions: @autoclosure () -> [Session]) -> [String: Int] {
         if let sessionIndex { return sessionIndex }
@@ -241,7 +325,7 @@ final class StateCaches {
     }
     func goalHierarchy(goals: @autoclosure () -> [Goal], goalOrder: @autoclosure () -> [String]?, sessions: @autoclosure () -> [Session]) -> GoalHierarchyIndex {
         if let hierarchy { return hierarchy }
-        let index = GoalHierarchyIndex(goals: goals(), goalOrder: goalOrder(), sessions: sessions())
+        let index = GoalHierarchyIndex(goals: goals(), goalOrder: goalOrder(), sessions: sessions(), tree: tree)
         hierarchy = index; return index
     }
 }
@@ -270,7 +354,7 @@ final class StateCaches {
     /// This host's workspace as a value, made once per change and reused until the next.
     public var view: WorkspaceView {
         if let viewCache { return viewCache }
-        let storage = WorkspaceView.Storage(state: WorkspaceView.State(state), caches: stateCaches)
+        let storage = WorkspaceView.Storage(state: WorkspaceView.State(state, tracking: tracking), caches: stateCaches)
         storage.projects = projects; storage.attention = attention; storage.waitingSessionIDs = waitingSessionIDs
         storage.claudeBackgroundTasks = claudeBackgroundTasks; storage.claudeStartingTurns = claudeStartingTurns; storage.claudeStartProblems = claudeStartProblems; storage.claudeReady = claudeReady; storage.claudeNotConnected = claudeNotConnected; storage.reconnectAttempts = reconnectAttempts
         storage.restartingAgents = restartingAgents
@@ -279,6 +363,7 @@ final class StateCaches {
         storage.drainingSince = drainingSince; storage.drainTurns = drainTurns; storage.restoreFailures = restoreFailures
         storage.updateRetry = updateRetry; storage.sendingReviewsTo = sendingReviewsTo; storage.discoveringProjects = discoveringProjects
         storage.projectDiscoveryError = projectDiscoveryError; storage.ledgerExportErrors = ledgerExportErrors; storage.pullRequestPollsRunning = pullRequestPollsRunning
+        storage.hostError = errorMessage
         storage.host = WorkspaceView.Host(codexInstanceID: host.record?.instanceID, codexVersion: host.record?.version, codexConnected: client.connected,
                                           claudeInstalled: claudeInstalled(), piInstalled: piInstalled())
         let view = WorkspaceView(storage: storage)

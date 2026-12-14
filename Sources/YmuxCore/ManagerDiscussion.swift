@@ -252,6 +252,7 @@ extension WorkspaceView {
         clearBlocker(view.quickChat, name: "quick chat") { view.quickChatClearBlocker(busy: $0) }
     }
     private func clearBlocker(_ session: Session?, name: String, _ rules: (Bool) -> String?) -> String? {
+        tracking.access(.host)
         if let session, session.provider == .codex, externalTerminalIsOpen(session.id) { return "Close \(name)'s terminal window before clearing." }
         return rules(session.map { inFlight.contains($0.id) || switchingModels.contains($0.id) } ?? false)
     }

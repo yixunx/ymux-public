@@ -143,10 +143,21 @@ struct NextWorkspaceView: View {
         } else { obsidian.select(projectPath: model.ui.selectedProjectPath) }
         PerfMarks.mark("obsidian.end")
     }
-    private var goal: Goal? { if case .goal(let id) = destination { return pageModel.view.state.goals?.first { $0.id == id } }; return nil }
+    private var goal: Goal? { if case .goal(let id) = destination { return pageModel.view.goal(id) }; return nil }
+    /// What the window itself shows of the page's goal. Its body reads this, not the goal, so
+    /// a post or an agent's change redraws the page and the title, not the whole window.
+    private struct GoalHead: Equatable {
+        let id: String
+        let title: String
+        let status: String
+    }
+    private var goalHead: GoalHead? {
+        guard case .goal(let id) = destination else { return nil }
+        return pageModel.view.derived("goalHead", id) { $0.goal(id).map { GoalHead(id: $0.id, title: $0.title, status: $0.status) } }
+    }
     /// The review the window shows (#309), with its goal.
     private var review: (goal: Goal, guide: ReviewGuide)? {
-        guard case .review(let goalID, let guideID) = destination, let goal = pageModel.view.state.goals?.first(where: { $0.id == goalID }),
+        guard case .review(let goalID, let guideID) = destination, let goal = pageModel.view.goal(goalID),
               let guide = goal.reviewGuides?.first(where: { $0.id == guideID }) else { return nil }
         return (goal, guide)
     }
@@ -160,8 +171,9 @@ struct NextWorkspaceView: View {
     static func host(of destination: Destination?, local: WorkspaceView? = nil) -> RemoteHost? {
         guard let id = destination?.goalID, RemoteHosts.shared.hosts.isEmpty == false else { return nil }
         // This Mac's goal unless it moved away (or is still arriving) and a host has it (#307).
-        if let local, let goal = local.state.goals?.first(where: { $0.id == id }) {
-            guard goal.move.map({ $0.stage != .leaving }) ?? false else { return nil }
+        // Whether it's moving here, nil without it: the window redraws when that changes, not with every change to the goal.
+        if let local, let arriving = local.derived("goalArriving", id, { $0.goal(id).map { $0.move.map { $0.stage != .leaving } ?? false } }) {
+            guard arriving else { return nil }
             return RemoteHosts.shared.host(forGoal: id, live: true)
         }
         return RemoteHosts.shared.host(forGoal: id)
@@ -211,8 +223,8 @@ struct NextWorkspaceView: View {
                 .background(theme.backgroundColor)
                 .toolbarBackground(theme.backgroundColor, for: .windowToolbar)
                 .toolbarBackground(.visible, for: .windowToolbar)
-                .navigationTitle(title)
-                .navigationSubtitle(subtitle)
+                // Their own body: the subtitle reads the goal's agents, which change all the time.
+                .modifier(PageTitles(title: { title }, subtitle: { subtitle }))
                 .toolbar { toolbar }
                 .inspector(isPresented: $showInspector) {
                     // The hosted window merges inspector toolbar items into the main toolbar, so the
@@ -358,7 +370,8 @@ struct NextWorkspaceView: View {
             TerminalRuntime.shared.applyAppearance(workspaceView.state.settings); model.saveUI()
         }
         .sheet(item: Binding(get: { commands.createRole.map { CreationRole(value: $0) } }, set: { commands.createRole = $0?.value })) { role in if let local = model as? Coordinator { NewSessionView(model: local, manager: role.value == "manager") } }  // a host-local tool (its project folder)
-        .alert("ymux", isPresented: Binding(get: { windowError != nil }, set: { if !$0 { clearErrors() } })) { Button("OK") { clearErrors() } } message: { Text(windowError ?? "") }
+        // Read here, in the body, so a new error redraws the window.
+        .alert("ymux", isPresented: Binding(get: { [shown = windowError != nil] in shown }, set: { if !$0 { clearErrors() } })) { Button("OK") { clearErrors() } } message: { Text(windowError ?? "") }
         #if DEBUG || YMUX_PROBE
         .task { if CaptureHarness.out != nil { await captureRun() } }
         #endif
@@ -387,7 +400,7 @@ struct NextWorkspaceView: View {
         showRequest += 1
         guard case .goal(let id)? = value, case .goal(let current)? = destination, current != id, tab == .discussion, goalTab(id) == .discussion,
               ObjectIdentifier(hostModel(of: value)) == ObjectIdentifier(pageModel), !(pageModel is RemoteHost),
-              let goal = pageModel.view.state.goals?.first(where: { $0.id == id }) else { destination = value; return }
+              let goal = pageModel.view.goal(id) else { destination = value; return }
         let request = showRequest
         let entries = pageModel.view.goalLedger(id)
         let discussion = GoalDiscussion(entries: entries, openActions: goal.humanActions)
@@ -446,7 +459,7 @@ struct NextWorkspaceView: View {
 
     private var title: String {
         switch destination {
-        case .goal: return goal?.title ?? "Goal"
+        case .goal: return goalHead?.title ?? "Goal"
         case .review: return review.map { NextReviewPage.name($0.guide) } ?? "Review"
         case .overview: return "Overview"
         case .manager: return "Goal manager"
@@ -471,27 +484,33 @@ struct NextWorkspaceView: View {
             if let remote = pageModel as? RemoteHost { parts.append(remote.config.name + (remote.isConnected ? "" : " · offline")) }
             return parts.joined(separator: " · ")
         }
-        guard let goal else { return "" }
-        let view = pageModel.view
+        guard case .goal(let id) = destination else { return "" }
+        // One query, so the title redraws when the line changes, not with every agent.
+        let localHostID = RemoteHosts.shared.localTasks?.localHostID
+        guard var parts = pageModel.view.derived("goalSubtitle", id + "|" + (localHostID ?? ""), { view in Self.subtitle(view, id, localHostID: localHostID) }) else { return "" }
+        if let remote = pageModel as? RemoteHost { parts.append(remote.config.name + (remote.isConnected ? "" : " · offline")) }
+        return parts.joined(separator: " · ")
+    }
+    private static func subtitle(_ view: WorkspaceView, _ id: String, localHostID: String?) -> [String]? {
+        guard let goal = view.goal(id) else { return nil }
         let phase = view.phase(of: goal)
         var parts = [phase == .needsYou && view.goalHasRunningWork(goal) ? "Needs you · Agent working" : phase.title]
         // A request for a local task says what the goal waits for (#313).
-        if let local = view.localTaskPhaseText(goal, localHostID: RemoteHosts.shared.localTasks?.localHostID) {
+        if let local = view.localTaskPhaseText(goal, localHostID: localHostID) {
             if phase == .needsYou, view.goalActionSources(goal).isEmpty, view.goalInputSessions(goal).isEmpty { parts[0] = local }
             else if phase == .waiting { parts[0] = "Waiting · " + local }
         }
         if let owner = view.goalOwner(goal) { parts.append(owner.modelChoice?.model ?? "Codex") }
         let projects = view.goalProjectIDs(goal).map { view.goalProjectName($0) }
         if let first = projects.first { parts.append(projects.count > 1 ? "\(first) +\(projects.count - 1)" : first) }
-        if let remote = pageModel as? RemoteHost { parts.append(remote.config.name + (remote.isConnected ? "" : " · offline")) }
-        return parts.joined(separator: " · ")
+        return parts
     }
 
     /// What the window shows: an action's failure on this window's hosts first, then the local host's own problem.
-    private var windowError: String? { model.ui.errorMessage ?? pageModel.ui.errorMessage ?? model.errorMessage }
+    private var windowError: String? { model.ui.errorMessage ?? pageModel.ui.errorMessage ?? model.view.hostError }
     private func clearErrors() { model.ui.errorMessage = nil; pageModel.ui.errorMessage = nil; if model.ui.errorMessage == nil { model.errorMessage = nil } }
 
-    private func setStatus(_ goal: Goal, _ status: String) { GoalActions.setStatus(pageModel, goal.id, status) }
+    private func setStatus(_ goalID: String, _ status: String) { GoalActions.setStatus(pageModel, goalID, status) }
 
     private func clearConversationBlocker(_ kind: SessionDiscussionKind) -> String? {
         if clearingConversations.contains(kind) { return "The conversation is being cleared." }
@@ -527,27 +546,20 @@ struct NextWorkspaceView: View {
     // The middle pane can reach 380 pt even in a wide window with both side panes open.
     private var compactGoalTabs: Bool { detailWidth < 480 }
     private var toolbarTitleWidth: CGFloat {
-        guard goal != nil else { return 360 }
+        guard goalHead != nil else { return 360 }
         // Reserve the measured tabs plus room for the toolbar margins and chevron.
         let budget = detailWidth - goalTabsWidth - 48
         return min(360, max(20, (budget / 16).rounded(.down) * 16))
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        let heading = title
-        let caption = subtitle
-        let titleHelp = goal != nil && !caption.isEmpty ? heading + "\n" + caption : heading
         // AppKit does not measure an overflowed custom item again when its SwiftUI view
         // shrinks. A new item when the width changes makes it consider the smaller title.
         ToolbarItem(id: "workspace-title-\(Int(toolbarTitleWidth))", placement: .navigation) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(heading).font(.headline).lineLimit(1).truncationMode(.tail)
-                if !caption.isEmpty {
-                    Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }.frame(maxWidth: toolbarTitleWidth, alignment: .leading).help(titleHelp)
+            // Its own body, so the subtitle's reads (the goal's agents) redraw only the title.
+            WorkspaceTitle(heading: { title }, caption: { subtitle }, captionInHelp: goalHead != nil, maxWidth: toolbarTitleWidth)
         }
-        if let goal {
+        if let goal = goalHead {
             let tabs = ToolbarItem(placement: .principal) {
                 // At the tightest widths, AppKit sizes every segment for the longest label.
                 // Keep the counts in help there so all four tab names still fit.
@@ -603,7 +615,7 @@ struct NextWorkspaceView: View {
                     }
                 }.labelStyle(.titleAndIcon)
             }
-            if let goal {
+            if let goal = goalHead {
                 if goal.status != "done", !pageModel.view.isRemote {
                     Button {
                         showInspector = true
@@ -617,13 +629,12 @@ struct NextWorkspaceView: View {
                 // The most common status change is one click; the menu keeps the rest.
                 Group {
                     if goal.status == "done" {
-                        Button { setStatus(goal, "active") } label: { Label("Reopen", systemImage: "arrow.uturn.backward.circle") }.help("Reopen this goal (⇧⌘D)")
+                        Button { setStatus(goal.id, "active") } label: { Label("Reopen", systemImage: "arrow.uturn.backward.circle") }.help("Reopen this goal (⇧⌘D)")
                     } else {
-                        Button { setStatus(goal, "done") } label: { Label("Mark as Done", systemImage: "checkmark.circle") }.help("Mark this goal as done (⇧⌘D)")
+                        Button { setStatus(goal.id, "done") } label: { Label("Mark as Done", systemImage: "checkmark.circle") }.help("Mark this goal as done (⇧⌘D)")
                     }
                 }.labelStyle(.titleAndIcon)
-                Menu { NextGoalMenu(model: pageModel, summary: pageModel.projection.goals[goal.id], inbox: inbox) } label: { Label("Goal", systemImage: "ellipsis.circle") }
-                    .menuIndicator(.hidden).help("Goal actions").accessibilityLabel("Goal actions")
+                ToolbarGoalMenu(model: pageModel, goalID: goal.id, inbox: inbox)
             }
             // While the panel is open, its toggle lives in the panel's own title bar.
             if !showInspector { inspectorToggle }
@@ -671,7 +682,7 @@ struct NextWorkspaceView: View {
         let tab = GoalTab(rawValue: goalTabs.tab(for: goalID)) ?? .discussion
         // The Reviews tab is there only while the goal has reviews (#323).
         guard tab == .reviews else { return tab }
-        return hostModel(of: .goal(goalID)).view.state.goals?.first { $0.id == goalID }?.reviewGuides?.isEmpty == false ? tab : .discussion
+        return hostModel(of: .goal(goalID)).view.goal(goalID)?.reviewGuides?.isEmpty == false ? tab : .discussion
     }
     /// The host that shows a destination: a remote goal's host, else this Mac's.
     private func hostModel(of destination: Destination?) -> any WorkspaceHost { Self.host(of: destination, local: workspaceView) ?? model }
@@ -700,10 +711,10 @@ struct NextWorkspaceView: View {
             if let itemGoal, hostForGoal(itemGoal) !== host { return false }
         }
         switch place.destination {
-        case .goal(let id): return hostForGoal(id).view.state.goals?.contains { $0.id == id } == true
+        case .goal(let id): return hostForGoal(id).view.hasGoal(id)
         case .review(let id, let guide):
             let view = hostForGoal(id).view
-            guard let review = view.state.goals?.first(where: { $0.id == id })?.reviewGuides?.first(where: { $0.id == guide }) else { return false }
+            guard let review = view.goal(id)?.reviewGuides?.first(where: { $0.id == guide }) else { return false }
             if review.removedAt == nil { return true }
             // An open request can link a done guide and show it in the Inbox without reopening it.
             guard let item = place.inboxItem, item.reviewGuides.contains(guide), let action = item.doneAction else { return false }
@@ -861,7 +872,7 @@ struct NextWorkspaceView: View {
                 return
             }
             if !followed { openDiscussion(goalID); keyboard.focus(.discussion) }
-            let goal = view.state.goals?.first { $0.id == goalID }
+            let goal = view.goal(goalID)
             let current = inbox.active ? [inbox.current].compactMap { $0 } : []
             let chosen = view.inboxItem(notifiedBy: entry, goalID: goalID, among: current)?.doneAction
             let action = ([chosen].compactMap { $0 } + entry.actions).first { goal?.humanActions.contains($0) == true }
@@ -980,7 +991,7 @@ struct NextWorkspaceView: View {
     /// The Inbox item on the page, for a message to the goal manager beside it (#398).
     private var inboxAbout: GoalManagerAbout? {
         guard inbox.active, !inbox.isAway, let item = inbox.current, let goalID = item.goalID, let host = inbox.host(item),
-              let goal = host.view.state.goals?.first(where: { $0.id == goalID }) else { return nil }
+              let goal = host.view.goal(goalID) else { return nil }
         return GoalManagerAbout(goalID: goalID, goalTitle: goal.title, hostName: (host as? RemoteHost)?.config.name, request: item.doneAction)
     }
     /// The requests the Inbox card lists, which the goal page's Needs-you panel leaves out (#376, #399).
@@ -998,7 +1009,7 @@ struct NextWorkspaceView: View {
     /// unless the draft already is one, or was made an ordinary goal for this item.
     private func openNewGoalPanel() {
         if let item = inbox.current, item.id != detachedFor, let goalID = item.goalID, let host = inbox.host(item),
-           let goal = host.view.state.goals?.first(where: { $0.id == goalID }) {
+           let goal = host.view.goal(goalID) {
             let local = RemoteHosts.shared.localModel ?? model
             // On the goal's own host; a remote host whose ymux can't make side goals gets an ordinary one, and a note.
             do { newGoalNote = try local.ui.startNewGoal(besideGoal: goalID, projectIDs: host.view.goalProjectIDs(goal), on: host) }
@@ -1050,7 +1061,7 @@ struct NextWorkspaceView: View {
     /// Opens a review of the item where the user left off, or on what its lead asks or replied.
     private func openInboxReview(_ item: InboxItem, _ guideID: String) {
         guard let goalID = item.goalID else { return }
-        if let host = inbox.host(item), let goal = host.view.state.goals?.first(where: { $0.id == goalID }), let guide = host.view.reviewGuide(guideID),
+        if let host = inbox.host(item), let goal = host.view.goal(goalID), let guide = host.view.reviewGuide(guideID),
            host.view.reviewOpensOnComments(goal, guide) { ReviewMemory.shared.update(guideID) { $0.view = .comments } }
         // The first Inbox item can open the review already on screen, without a destination change.
         if destination == .review(goal: goalID, guide: guideID) { updateInspector(leaving: destination, opening: destination) }
@@ -1113,8 +1124,8 @@ struct NextWorkspaceView: View {
     /// Selects an agent in its goal (if it has one), shows the agent panel and
     /// focuses its live question, or its terminal.
     private func openSession(_ id: String, attention: String?) {
-        guard let session = workspaceView.state.sessions.first(where: { $0.id == id }) else { NSSound.beep(); return }
-        let goalID = [session.sideChatGoalID, session.coordinatorGoalID, session.goalID].compactMap { $0 }.first { id in workspaceView.state.goals?.contains { $0.id == id } == true }
+        guard let session = workspaceView.session(id) else { NSSound.beep(); return }
+        let goalID = [session.sideChatGoalID, session.coordinatorGoalID, session.goalID].compactMap { $0 }.first { id in workspaceView.hasGoal(id) }
         if let goalID {
             workspace.selectGoal(goalID, on: model)
             if destination != .goal(goalID) { destination = .goal(goalID) }
@@ -1142,6 +1153,30 @@ struct NextWorkspaceView: View {
 }
 
 /// App-wide connection state, shown in the agent panel's title bar with details on click.
+/// The window's title and subtitle, from their own body (`NextWorkspaceView`).
+private struct PageTitles: ViewModifier {
+    let title: () -> String
+    let subtitle: () -> String
+    func body(content: Content) -> some View { content.navigationTitle(title()).navigationSubtitle(subtitle()) }
+}
+
+/// The title in the toolbar, from its own body (`NextWorkspaceView`).
+private struct WorkspaceTitle: View {
+    let heading: () -> String
+    let caption: () -> String
+    let captionInHelp: Bool
+    let maxWidth: CGFloat
+    var body: some View {
+        let heading = heading(), caption = caption()
+        VStack(alignment: .leading, spacing: 0) {
+            Text(heading).font(.headline).lineLimit(1).truncationMode(.tail)
+            if !caption.isEmpty {
+                Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }.frame(maxWidth: maxWidth, alignment: .leading).help(captionInHelp && !caption.isEmpty ? heading + "\n" + caption : heading)
+    }
+}
+
 struct NextConnectionIndicator: View {
     @LiveModel var model: any WorkspaceHost
     /// Shows an agent the popover names.
@@ -1244,6 +1279,18 @@ extension NextConnectionIndicator {
                 }
             }
         }
+    }
+}
+
+/// The toolbar's Goal menu. It reads the goal's sidebar cell in its own body, so a change to
+/// the goal (its agents' status, a post) redraws this button, not the window around it.
+private struct ToolbarGoalMenu: View {
+    @LiveModel var model: any WorkspaceHost
+    let goalID: String
+    let inbox: InboxController
+    var body: some View {
+        Menu { NextGoalMenu(model: model, summary: model.projection.cell(goalID)?.summary ?? model.projection.goals[goalID], inbox: inbox) } label: { Label("Goal", systemImage: "ellipsis.circle") }
+            .menuIndicator(.hidden).help("Goal actions").accessibilityLabel("Goal actions")
     }
 }
 
@@ -2048,6 +2095,27 @@ extension NextWorkspaceView {
                 if n == 1 { await H.wait(1.5); await shot("rs_08_arrow_on_review" + suffix) }
             }
             step("↓ from the first goal:\n" + visited.joined(separator: "\n"))
+
+            // A click on a row's title selects it, as in the list: the rows are hosting views.
+            // The click goes to the view under it, as the window would send it, without
+            // bringing the window kept behind to the front.
+            func click(_ id: String) {
+                Self.revealSidebarRow(window, id)
+                guard let marker = WorkspaceKeyboard.descendants(sidebar).compactMap({ $0 as? SidebarCaptureIdentity }).first(where: { $0.id == id }),
+                      let row = sequence(first: marker as NSView, next: { $0.superview }).first(where: { $0 is NSTableRowView }) else { step("FAIL no row " + id); return }
+                let point = row.convert(NSPoint(x: row.bounds.width * 0.6, y: row.bounds.midY), to: nil)
+                guard let hit = window.contentView?.hitTest(point) else { step("FAIL nothing under " + id); return }
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                         context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { continue }
+                    if type == .leftMouseDown { hit.mouseDown(with: event) } else { hit.mouseUp(with: event) }
+                }
+            }
+            sidebarSelection = .goal(fix.id); await H.wait(1)
+            click("goal:" + plan.id); await H.wait(1)
+            step("click on Plan's row: " + (sidebarSelection == .goal(plan.id) ? "PASS" : "FAIL") + " (\(name(sidebarSelection)))")
+            click("review:" + fix.id + "/" + cache.id); await H.wait(1)
+            step("click on the cache review's row: " + (sidebarSelection == .review(goal: fix.id, guide: cache.id) ? "PASS" : "FAIL") + " (\(name(sidebarSelection)))")
         } else { step("FAIL no sidebar outline") }
 
         // Mark a review done from its page: the goal is selected and the row goes.
@@ -2069,6 +2137,10 @@ extension NextWorkspaceView {
         }
         func titles() -> String { model.projection.applyIfStale(); return model.projection.order.compactMap { id in model.view.state.goals?.first { $0.id == id }?.title.prefix(14) }.joined(separator: ", ") }
         step("order before: \(titles())")
+        // The rows the drags use on screen, as a user scrolls to them; rows outside the
+        // visible part of the sidebar have no views.
+        for goal in [plan, notes, tidy] { Self.revealSidebarRow(window, "goal:" + goal.id) }
+        await H.wait(1)
         if let window, let drag = dragger(notes.id), let onPlan = region(plan.id, nil) {
             drag.update(sourceID: notes.id, point: point(onPlan, lower: true), window: window); await H.wait(1)
             step("notes over Plan's lower half: \(onPlan.edge.map { "\($0)" } ?? "none")")
@@ -2076,6 +2148,8 @@ extension NextWorkspaceView {
             drag.finish(); await H.wait(2); await shot("rs_12_after_drag" + suffix)
             step("after dropping the notes goal after Plan: \(titles())")
         } else { step("FAIL drag: no handle for the notes goal or region for Plan") }
+        for id in ["goal:" + notes.id, "goal:" + tidy.id] + (notes.reviewGuides ?? []).map({ "review:" + notes.id + "/" + $0.id }) { Self.revealSidebarRow(window, id) }
+        await H.wait(1)
         // Over a goal whose reviews show, its row takes only "before"; its last review takes "after".
         if let window, let drag = dragger(tidy.id), let onNotes = region(notes.id, .before), let onReview = region(notes.id, .after) {
             drag.update(sourceID: tidy.id, point: point(onNotes, lower: true), window: window); await H.wait(0.5)
@@ -2101,6 +2175,23 @@ extension NextWorkspaceView {
         defaults.set("project", forKey: SidebarGrouping.key); destination = .goal(plan.id); await H.wait(3); await shot("rs_16_switch_with_goal" + suffix)
         defaults.set("status", forKey: SidebarGrouping.key); await H.wait(1)
         done()
+    }
+
+    /// Scrolls the sidebar to the row of a goal ("goal:<id>") or review ("review:<goal>/<guide>"),
+    /// as their capture markers name them (`sidebarCaptureID`).
+    static func revealSidebarRow(_ window: NSWindow?, _ id: String) {
+        guard let root = window?.contentView, let outline = WorkspaceKeyboard.descendants(root).compactMap({ $0 as? NSOutlineView }).first else { return }
+        let parts = id.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return }
+        let target: Destination
+        if parts[0] == "goal" { target = .goal(parts[1]) }
+        else if parts[0] == "review", let slash = parts[1].firstIndex(of: "/") {
+            target = .review(goal: String(parts[1][..<slash]), guide: String(parts[1][parts[1].index(after: slash)...]))
+        } else { return }
+        for row in 0..<outline.numberOfRows where (outline.item(atRow: row) as? SidebarOutlineItem)?.row.destination == target {
+            outline.scrollRowToVisible(row)
+            return
+        }
     }
 
     /// Expands or collapses a goal's row in the sidebar with its disclosure button, as a click

@@ -67,7 +67,8 @@ import Combine
         _ = model.addClientListener(client: clientID) { [weak self] event in self?.follow(event) }
     }
 
-    public var selected: Session? { model.view.state.sessions.first { $0.id == selectedID } }
+    /// A body that reads it redraws when this agent changes, not when any does.
+    public var selected: Session? { selectedID.flatMap { model.view.session($0) } }
 
     private func reportViewing() {
         model.reportViewing(client: clientID, goals: viewedGoalID.map { [$0] } ?? [], reviews: viewedReviewGuideID.map { [$0] } ?? [])

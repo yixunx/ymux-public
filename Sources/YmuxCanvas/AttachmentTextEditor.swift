@@ -42,7 +42,11 @@ public struct AttachmentTextEditor: NSViewRepresentable {
     public func makeNSView(context: Context) -> NSScrollView {
         let scroll = AttachmentScrollView()
         scroll.hasVerticalScroller = true; scroll.borderType = .noBorder
-        let view = AttachmentTextView(frame: .zero)
+        // TextKit 1. TextKit 2 swaps the view that draws the edited paragraph on every key, and in
+        // a SwiftUI page each swap changes the window's constraints, so SwiftUI measures and lays
+        // out the whole page again (about 2 ms a key). It is also far slower on long text:
+        // 20 ms a key at 30,000 characters, 200 ms in long Chinese or emoji text.
+        let view = AttachmentTextView(usingTextLayoutManager: false)
         view.isRichText = false; view.importsGraphics = false; view.allowsUndo = true
         view.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
         view.isAutomaticQuoteSubstitutionEnabled = false; view.isAutomaticDashSubstitutionEnabled = false

@@ -101,7 +101,7 @@ struct InboxRail: View {
 
     private func goalHeading(_ item: InboxItem, goalID: String?, rows: [InboxSession.Row]) -> some View {
         let host = inbox.host(item)
-        let title = goalID.flatMap { id in host?.view.state.goals?.first { $0.id == id }?.title }
+        let title = goalID.flatMap { id in host?.view.goal(id)?.title }
         let handled = inbox.session?.groupProgress?.done ?? 0
         let waiting = rows.filter { $0.state == .open || $0.state == .waitsForLead }.map(\.item.date).min()
         let noun = goalID == nil ? "questions" : rows.count == 1 ? "request" : "requests"
@@ -217,7 +217,7 @@ struct InboxRail: View {
     }
     private func goal(of item: InboxItem) -> String? {
         guard let id = item.goalID, let host = inbox.host(item) else { return nil }
-        return host.view.state.goals?.first { $0.id == id }?.title
+        return host.view.goal(id)?.title
     }
 
     @ViewBuilder private func content(_ item: InboxItem, over: Bool) -> some View {
@@ -230,7 +230,7 @@ struct InboxRail: View {
             }
         case .attention(let sessionID, let attentionID):
             if let host = inbox.host(item), let request = host.view.attention.first(where: { $0.id == attentionID }) {
-                Text((host.view.state.sessions.first { $0.id == sessionID }).map { host.view.agentName($0) } ?? "An agent").font(.callout.weight(.medium))
+                Text(host.view.session(sessionID).map { host.view.agentName($0) } ?? "An agent").font(.callout.weight(.medium))
                 AttentionView(model: host, request: request).disabled(over)
             } else { Text("This question was answered.").foregroundStyle(theme.secondaryTextColor) }
         case .localTask(let goalID, let taskID): InboxLocalTask(goalID: goalID, taskID: taskID, host: inbox.host(item) as? RemoteHost).disabled(over)
@@ -573,7 +573,7 @@ struct InboxLocalTask: View {
     let taskID: String
     let host: RemoteHost?
     var body: some View {
-        if let host, let runner = RemoteHosts.shared.localTasks, let goal = host.view.state.goals?.first(where: { $0.id == goalID }),
+        if let host, let runner = RemoteHosts.shared.localTasks, let goal = host.view.goal(goalID),
            let row = runner.shownRows(goal, on: host).first(where: { $0.task.id == taskID }) {
             LocalTaskCard(task: row.task, status: row.status, subgoal: nil, host: host, runner: runner, expanded: .constant(true))
         } else {
@@ -590,7 +590,7 @@ struct InboxProblem: View {
     @Environment(\.workspaceTheme) private var theme
     @State private var error: String?
     var body: some View {
-        if let goal = host.view.state.goals?.first(where: { $0.id == goalID }), let problem = goal.backgroundProblems?.first(where: { $0.key == key }) {
+        if let goal = host.view.goal(goalID), let problem = goal.backgroundProblems?.first(where: { $0.key == key }) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(problem.reason).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 HStack(spacing: 6) {
@@ -628,7 +628,7 @@ struct InboxReview: View {
     let showDiscussion: () -> Void
     @Environment(\.workspaceTheme) private var theme
     var body: some View {
-        if let goal = host.view.state.goals?.first(where: { $0.id == goalID }), let guide = goal.reviewGuides?.first(where: { $0.id == guideID }) {
+        if let goal = host.view.goal(goalID), let guide = goal.reviewGuides?.first(where: { $0.id == guideID }) {
             let steps = host.view.reviewStepsViewed(guide), sent = host.view.reviewCommentsSent(guide)
             VStack(alignment: .leading, spacing: 8) {
                 Text(guide.name).font(.title3.weight(.medium)).fixedSize(horizontal: false, vertical: true)

@@ -44,7 +44,7 @@ import YmuxCore
                 let review = self.shownReview
                 // Each host hears only of its own goals and reviews.
                 for host in ([self.model].compactMap { $0 } + self.hosts) {
-                    let has = { (id: String?) in id.flatMap { id in host.view.state.goals?.contains { $0.id == id } == true ? id : nil } }
+                    let has = { (id: String?) in id.flatMap { id in host.view.hasGoal(id) ? id : nil } }
                     let hasReview = review.flatMap { review in host.view.reviewGuide(review.guide)?.goalID == review.goal ? review.guide : nil }
                     if host.ui.viewedGoalID != has(shown) { host.ui.viewedGoalID = has(shown) }
                     if host.ui.viewedReviewGuideID != hasReview { host.ui.viewedReviewGuideID = hasReview }
@@ -115,7 +115,7 @@ import YmuxCore
     }
 
     private func open(_ goalID: String, entryID: String?) {
-        guard ([model].compactMap { $0 } + hosts).contains(where: { $0.view.state.goals?.contains { $0.id == goalID } == true }) else { return }
+        guard ([model].compactMap { $0 } + hosts).contains(where: { $0.view.hasGoal(goalID) }) else { return }
         let (commands, window) = workspace()
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         commands?.send(.openNotification(goalID: goalID, entryID: entryID))

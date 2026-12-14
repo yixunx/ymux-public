@@ -1,6 +1,6 @@
 import Foundation
 
-public struct SupervisorUpdate: Codable, Identifiable {
+public struct SupervisorUpdate: Codable, Identifiable, Equatable {
     public var id = UUID().uuidString
     public var sourceID: String
     public var managerID: String
@@ -359,5 +359,6 @@ public enum Hierarchy {
 }
 
 extension WorkspaceView {
-    public var topManager: Session? { state.sessions.first { $0.manager && !$0.archived && $0.parentID == nil && $0.coordinatorGoalID == nil } }
+    /// A body that reads it redraws when the goal manager's session changes, not when any does.
+    public var topManager: Session? { derived("topManager") { $0.state.sessions.first { $0.manager && !$0.archived && $0.parentID == nil && $0.coordinatorGoalID == nil } } }
 }

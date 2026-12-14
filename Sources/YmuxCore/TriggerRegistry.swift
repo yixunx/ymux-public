@@ -68,6 +68,7 @@ public struct TriggerWaiter: Equatable {
 
     /// Which version runs for a wait, or why none does.
     public func resolve(_ wait: TriggerWait) -> TriggerWaitResolution {
+        tracking.access(.host)  // a body showing it redraws when trigger versions change
         if let builtin = BuiltinTriggers.all.first(where: { $0.triggerID == wait.name }) { return .runs(builtin) }
         let versions = scriptVersions(wait.name)
         guard !versions.isEmpty else { return .unknown }
@@ -389,8 +390,8 @@ extension HostAPI.JSONValue {
 
 /// The local host's side of the Triggers tab (`WorkspaceTriggerActions`).
 @MainActor extension Coordinator {
-    public var triggerListing: HostAPI.Triggers? { triggerList() }
-    public var pendingTriggerCount: Int { pendingTriggerVersions.count }
+    public var triggerListing: HostAPI.Triggers? { tracking.access(.host); return triggerList() }
+    public var pendingTriggerCount: Int { tracking.access(.host); return pendingTriggerVersions.count }
     public func refreshTriggers() async throws {}
     public func decideTrigger(id: String, version: String, decision: String, reason: String?) async throws {
         guard let decision = TriggerDecision(rawValue: decision) else { throw YmuxError.message("Unknown decision \(decision)") }

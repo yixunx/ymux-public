@@ -152,7 +152,7 @@ public struct CarriedReplies: Codable, Equatable {
     public var entryIDs: [String]
     public var reviewIDs: [String]
 }
-public struct Settings: Codable {
+public struct Settings: Codable, Equatable {
     /// Empty until the user chooses a folder.
     public var projectRoot = ""
     /// No longer used. It stays in saved data so an older build can still open it.

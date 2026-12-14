@@ -10,7 +10,7 @@ struct ProjectIconView: View {
 }
 
 struct ProjectIconPicker: View {
-    @ObservedHost var model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
     let projectID: String
     @Environment(\.dismiss) private var dismiss
     @State private var selection = ""

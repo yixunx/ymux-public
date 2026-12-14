@@ -127,6 +127,7 @@ enum AppVersion {
         AppIconController.restore(model!.state.settings)
         TerminalRuntime.shared.applyAppearance(model!.state.settings)
         InsertionPoint.install()
+        TypingPointer.install()
         let pool = TerminalPool(model: model!); terminals = pool
         // The Mac's terminal backend: Claude agents run inside Ghostty surfaces.
         model?.terminals = pool
@@ -372,7 +373,7 @@ struct CreationRole: Identifiable { var value: String; var id: String { value } 
 /// A live agent question or approval. ⌘J focuses its first option; ↑/↓ choose
 /// and ↩ submits.
 struct AttentionView: View {
-    @ObservedHost var model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
     let request: Attention
     @Environment(\.workspaceKeyboard) private var keyboard
     @Environment(\.workspaceTheme) private var theme

@@ -5,7 +5,9 @@ import YmuxCore
 /// Hosts the goal-centred workspace and gives the window matching chrome.
 struct WorkspaceRoot: View {
     @ObservedObject var workspace: WorkspaceWindow
-    @ObservedObject var model: Coordinator  // the app's window root holds its one host
+    /// The app's window root holds its one host. Its body redraws when the settings it
+    /// reads change (`ViewTracking`), not on every change.
+    let model: Coordinator
     private var workspaceView: WorkspaceView { model.view }
     @ObservedObject var terminals: TerminalPool
     let update: AppUpdateMonitor

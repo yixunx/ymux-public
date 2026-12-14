@@ -30,16 +30,25 @@ import YmuxProtocol
         let settings = model.view.state.settings
         // The opening card, where a goal's discussion shows its description.
         var blocks = [DiscussionPatch.Block(id: "brief", html: "<article id=\"brief\" class=\"brief\"><div class=\"label\">\(LedgerMarkdown.escape(label))</div><div class=\"body\">\(LedgerMarkdown.render(brief))</div></article>")]
-        let sessions = Dictionary(model.view.state.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let names = authorNames(model.view, threadID, discussion.leading + discussion.focused + discussion.trailing)
         blocks += historyBlocks(discussion, threadID: threadID) { entry in
-            let author = sessions[entry.authorID]
             let human = entry.authorID == "human"
-            let name = human ? "You" : author.map { model.view.agentName($0) } ?? entry.author
+            let name = human ? "You" : names[entry.authorID] ?? entry.author
             // The model it was written with, not the session's current one: a model change mustn't relabel earlier answers.
             let detail = human || !showsModel ? "" : entry.model ?? ""
             return DiscussionPatch.Block(id: "entry-" + entry.id, html: sessionEntry(entry, name: name, detail: detail, surface: threadID == quickChatThreadID ? .quickChat : .manager))
         }
         return Thread(head: head(theme: settings.workspaceTheme, fontSize: settings.discussionTextSize, maxWidth: settings.discussionWidth), blocks: blocks)
+    }
+    /// The agents' names that sign the entries, by author ID. A page that shows them redraws
+    /// when one of these names changes, not when any agent does.
+    static func authorNames(_ view: WorkspaceView, _ threadID: String, _ entries: [GoalLedgerEntry]) -> [String: String] {
+        let ids = Set(entries.lazy.map(\.authorID).filter { $0 != "human" })
+        return view.derived("authorNames", threadID + "|" + ids.sorted().joined(separator: ",")) { view in
+            var names: [String: String] = [:]
+            for id in ids { if let session = view.session(id) { names[id] = view.agentName(session) } }
+            return names
+        }
     }
     private static func historyBlocks(_ discussion: GoalDiscussion, threadID: String, render: (GoalLedgerEntry) -> DiscussionPatch.Block) -> [DiscussionPatch.Block] {
         var blocks = discussion.leading.map(render)
@@ -100,7 +109,7 @@ import YmuxProtocol
     @MainActor private final class Context {
         let model: any WorkspaceHost, goal: Goal, entries: [GoalLedgerEntry]
         init(model: any WorkspaceHost, goal: Goal, entries: [GoalLedgerEntry]) { self.model = model; self.goal = goal; self.entries = entries }
-        lazy var sessions: [String: Session] = Dictionary(model.view.state.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        lazy var names = NextThreadHTML.authorNames(model.view, goal.id, entries)
         lazy var actionHistory = entries.reduce(into: ActionChoiceHistory()) { history, entry in
             let isReply = entry.authorID == "human" && entry.kind == "reply" && entry.deletedAt == nil
             history.record(entryID: entry.id, actions: entry.actions, replyTo: isReply ? entry.quotedAction : nil, body: entry.body)
@@ -109,8 +118,7 @@ import YmuxProtocol
 
     private static func block(_ context: Context, _ entry: GoalLedgerEntry) -> DiscussionPatch.Block {
         let human = entry.authorID == "human"
-        let author = context.sessions[entry.authorID]
-        let name = human ? "You" : author.map { context.model.view.agentName($0) } ?? entry.author
+        let name = human ? "You" : context.names[entry.authorID] ?? entry.author
         // The model the post was written with, not the lead's current one: changing the lead's model
         // mustn't relabel earlier posts. A post from before models were recorded shows none.
         let detail = entry.kind == "note" ? "Note from a side chat · not sent to the lead" : human ? "" : entry.model ?? ""

@@ -167,7 +167,7 @@ extension Goal {
         ledgerEntryChanged?(goalID, entryID)
     }
 
-    public func goalLedgerDraft(_ id: String) -> GoalLedgerDraft { ledgerDrafts[id] ?? GoalLedgerDraft() }
+    public func goalLedgerDraft(_ id: String) -> GoalLedgerDraft { tracking.access(.host); return ledgerDrafts[id] ?? GoalLedgerDraft() }
 
     /// The editor calls this directly from its binding setter so even a quit
     /// before the next SwiftUI render retains the latest accepted keystroke.
@@ -452,5 +452,6 @@ public final class LedgerExporter: @unchecked Sendable {
 }
 
 extension WorkspaceView {
-    public func goalLedger(_ id: String) -> [GoalLedgerEntry] { state.goals?.first { $0.id == id }?.ledgerEntries ?? [] }
+    /// A body that reads it redraws when this goal's discussion changes.
+    public func goalLedger(_ id: String) -> [GoalLedgerEntry] { derived("goalLedger", id) { $0.indexedGoal(id)?.ledgerEntries ?? [] } }
 }

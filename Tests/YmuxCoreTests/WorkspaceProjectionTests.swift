@@ -28,6 +28,40 @@ final class WorkspaceProjectionTests: XCTestCase {
         XCTAssertEqual(c.projection.placements[done.id]?.finishedAt, Date(timeIntervalSince1970: 2000), "a done goal keeps its finish time for the Done order")
     }
 
+    /// The sidebar's Inbox and Scheduled goals counts come with the rebuild and change only
+    /// when their numbers do, so their rows don't redraw for every change (`SidebarCounts`).
+    @MainActor func testTheCountsFollowTheHostAndChangeOnlyWhenTheyDo() throws {
+        let (c, root) = try coordinator(); defer { try? FileManager.default.removeItem(at: root) }
+        var rebuilt = 0
+        c.projection.addRebuildHandler { rebuilt += 1 }
+        let goal = Goal(managerID: "m", title: "Open")
+        c.state.goals = [goal]
+        c.projection.applyIfStale()
+        XCTAssertEqual(c.projection.inbox, InboxTally())
+        XCTAssertEqual(rebuilt, 1)
+        c.state.goals![0].humanActions = ["Check", "Merge"]
+        c.projection.applyIfStale()
+        XCTAssertEqual(c.projection.inbox, InboxTally(total: 2, byGoal: [goal.id: 2]))
+        XCTAssertEqual(c.projection.inbox, c.view.inboxTally())
+
+        var changed = false
+        withObservationTracking { _ = c.projection.inbox; _ = c.projection.pendingTriggerCount } onChange: { changed = true }
+        c.state.goals![0].title = "Renamed"
+        c.projection.applyIfStale()
+        XCTAssertFalse(changed, "a change that leaves the numbers doesn't redraw the rows")
+        XCTAssertEqual(rebuilt, 3)
+
+        let manifest = TriggerManifest(id: "file.lines", title: "Lines", description: "", params: [])
+        c.triggerVersions = [TriggerVersion(manifest: manifest, script: "#!/bin/zsh\n", version: "v1", status: .pending, proposedAt: Date()),
+                             TriggerVersion(manifest: manifest, script: "#!/bin/zsh\n", version: "v0", status: .approved, proposedAt: Date())]
+        c.projection.applyIfStale()
+        XCTAssertTrue(changed)
+        XCTAssertEqual(c.projection.pendingTriggerCount, 1)
+        c.triggerVersions[0].deleted = true
+        c.projection.applyIfStale()
+        XCTAssertEqual(c.projection.pendingTriggerCount, 0)
+    }
+
     /// The sidebar row: a working icon only for goals the agents are working on, and an
     /// unread dot only where no count badge takes the right edge (#249).
     @MainActor func testRowMarksFollowGoalState() throws {

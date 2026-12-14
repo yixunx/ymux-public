@@ -143,7 +143,7 @@ extension WorkspaceView {
         guard let failure = goal.checkRetryFailure, let key = goal.checkRetryFailureKey,
               !isBackgroundProblemDismissed(key, on: goal) else { return nil }
         if let lead = goalOwner(goal) {
-            if lead.activeTurn != nil || goal.reviewState == "sending" || storage.claudeStartingTurns.contains(lead.id) { return nil }
+            if lead.activeTurn != nil || goal.reviewState == "sending" || claudeStartingTurns.contains(lead.id) { return nil }
             if (lead.reportedTurnStatus == "failed" || lead.lastOutcome.hasPrefix("failed")),
                !checkFailureMatchesLastTurn(goal, lead: lead) { return nil }
         }

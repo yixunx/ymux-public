@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.321.0
+
+- **Faster typing in the reply and goal context boxes, also in long drafts.** These boxes now use TextKit 1. A typed key takes about half the work (about 3.9 → 1.7 ms), and long drafts no longer stall: in a long Chinese or emoji draft a key went from about 200 ms to about 8 ms. Apple's Writing Tools now open in their own panel in these boxes instead of rewriting inline.
+
+## 0.320.0
+
+- **Typing in the New Goal page's context no longer re-renders the page for each key.** This cuts about 3 ms of work per key press.
+
+## 0.319.0
+
+- **Typing in a reply box no longer re-renders the window for each key.** This cuts about 1.2 ms of work per key press, in goal discussions, session chats, the goal manager and Quick chat.
+
+## 0.318.0
+
+- **Faster typing.** The menu bar no longer checks every command on each key you type, and the pointer is hidden once per run of typing instead of on every key, which waited for the window server each time.
+- **Agent posts redraw less of the agent panel.** Its Pin menu now updates only when that agent's pin changes.
+
+## 0.317.0
+
+- **Typing stays smoother while agents work.** A change to the open goal, such as its agents' status, no longer redraws the whole window, and saves under load take about a quarter less time.
+
+## 0.316.0
+
+- **Smoother typing while agents are busy.** Each part of the window now redraws only when the goal data it shows changes, instead of the whole window redrawing on every update, and the sidebar counts its Inbox and Scheduled goals without rescanning every goal. In a test with 12 busy agents, the slowest keystrokes (p99) dropped from about 80 ms to about 25 ms.
+- **The sidebar is drawn with a native AppKit outline view.** The **Filter goals** field above it is gone; use ⌘P to find a goal.
+
 ## 0.315.0
 
 - **Discussion posts keep the model they were written with.** Changing a lead's or the goal manager's model used to relabel all of its earlier posts with the new model. Each post now records the model its agent had when it posted, and the discussion and the goal manager thread show that. Posts from before this version show no model.

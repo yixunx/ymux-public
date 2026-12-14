@@ -1,6 +1,6 @@
 import Foundation
 
-public struct GoalActionSource: Identifiable {
+public struct GoalActionSource: Identifiable, Equatable {
     public let goal: Goal
     public let action: String
     public var id: String { goal.id + ":" + action }
@@ -10,29 +10,41 @@ public struct GoalActionSource: Identifiable {
 /// Snapshot index is invalidated on every state mutation. UI reads reuse it;
 /// attention is intentionally evaluated live rather than cached in this index.
 final class GoalHierarchyIndex {
-    let byID: [String: Goal]
-    let ordered: [Goal]
-    let children: [String: [Goal]]
+    /// The part made of goals and their order alone, which a change to sessions keeps (`StateCaches`).
+    final class Tree {
+        let byID: [String: Goal]
+        let ordered: [Goal]
+        let children: [String: [Goal]]
+        init(goals: [Goal], goalOrder: [String]?) {
+            byID = Dictionary(goals.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let ids = Set(goals.map(\.id)), saved = (goalOrder ?? []).filter { ids.contains($0) }
+            let savedIDs = Set(saved), order = saved + goals.map(\.id).filter { !savedIDs.contains($0) }
+            let rank = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+            let open = goals.filter { $0.status != "done" }.sorted { (rank[$0.id] ?? 0) < (rank[$1.id] ?? 0) }
+            let done = goals.filter { $0.status == "done" }.sorted {
+                let a = $0.completedAt ?? $0.updatedAt, b = $1.completedAt ?? $1.updatedAt
+                return a == b ? $0.id < $1.id : a > b
+            }
+            ordered = open + done
+            var childMap: [String: [Goal]] = [:]
+            for goal in ordered { if let parent = goal.parentGoalID { childMap[parent, default: []].append(goal) } }
+            children = childMap
+        }
+    }
+    let tree: Tree
+    var byID: [String: Goal] { tree.byID }
+    var ordered: [Goal] { tree.ordered }
+    var children: [String: [Goal]] { tree.children }
     let workers: [String: [Session]]
     let coordinators: [String: [Session]]
-    init(goals: [Goal], goalOrder: [String]?, sessions: [Session]) {
-        byID = Dictionary(goals.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let ids = Set(goals.map(\.id)), saved = (goalOrder ?? []).filter { ids.contains($0) }
-        let savedIDs = Set(saved), order = saved + goals.map(\.id).filter { !savedIDs.contains($0) }
-        let rank = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
-        let open = goals.filter { $0.status != "done" }.sorted { (rank[$0.id] ?? 0) < (rank[$1.id] ?? 0) }
-        let done = goals.filter { $0.status == "done" }.sorted {
-            let a = $0.completedAt ?? $0.updatedAt, b = $1.completedAt ?? $1.updatedAt
-            return a == b ? $0.id < $1.id : a > b
-        }
-        ordered = open + done
-        var childMap: [String: [Goal]] = [:], workerMap: [String: [Session]] = [:], coordinatorMap: [String: [Session]] = [:]
-        for goal in ordered { if let parent = goal.parentGoalID { childMap[parent, default: []].append(goal) } }
+    init(goals: [Goal], goalOrder: [String]?, sessions: [Session], tree: Tree? = nil) {
+        self.tree = tree ?? Tree(goals: goals, goalOrder: goalOrder)
+        var workerMap: [String: [Session]] = [:], coordinatorMap: [String: [Session]] = [:]
         for session in sessions {
             if let goal = session.goalID { workerMap[goal, default: []].append(session) }
             if let goal = session.coordinatorGoalID { coordinatorMap[goal, default: []].append(session) }
         }
-        children = childMap; workers = workerMap; coordinators = coordinatorMap
+        workers = workerMap; coordinators = coordinatorMap
     }
 }
 

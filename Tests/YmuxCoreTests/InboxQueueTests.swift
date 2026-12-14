@@ -357,6 +357,42 @@ final class InboxQueueTests: XCTestCase {
         XCTAssertEqual(InboxQueue.items(local: f.view, remotes: [HostNavigation.Remote(hostID: "h1", name: "box", view: g.view)], rows: []).count, 1)
     }
 
+    /// The sidebar's Inbox count adds up each host's tally (`InboxTally`) and comes to as
+    /// many items as Inbox mode offers: a remote host's only on the goals it shows, and a
+    /// review that waits for its lead nowhere.
+    @MainActor func testTheTalliesAddUpToTheItemsTheInboxOffers() throws {
+        let f = try Fixture(), g = try Fixture()
+        let mine = try f.goal("Mine", actions: ["a", "b"])
+        _ = try f.goal("Other", actions: ["c"])
+        _ = try g.goal("Theirs", actions: ["t"])
+        let copy = try g.goal("Copy", actions: ["x", "y"])
+        let waiting = try f.goal("Waiting")
+        let one = guide(f, waiting.id, name: "one")
+        f.edit(waiting.id) { $0.humanActions = ["Review [one](\(one.link))"] }
+        busy(f, waiting.id)
+        f.edit(waiting.id) { $0.reviewGuides![0].comments = [ReviewComment(version: 1, stepID: nil, anchor: nil, authorID: "human", body: "Hm")] }
+        // A question outside any goal counts on this Mac; a remote host's has no page here.
+        for fixture in [f, g] {
+            var chat = Session(projectID: "p", title: "Quick chat", workspace: fixture.dir.path); chat.threadID = "chat"
+            fixture.c.state.sessions.append(chat)
+            fixture.c.attention = [Attention(id: "q", wireID: 1, method: "item/tool/requestUserInput", params: [:], sessionID: chat.id, generation: 1)]
+        }
+        func check(_ expected: Int, _ message: String) {
+            // The same host listed twice counts once.
+            let remotes = [HostNavigation.Remote(hostID: "h1", name: "box", view: g.view), HostNavigation.Remote(hostID: "h1", name: "box", view: g.view)]
+            let offered = InboxQueue.items(local: f.view, remotes: remotes, rows: []).filter { !$0.waitsForLead }.count
+            let counted = InboxQueue.count(local: f.view.inboxTally(), remotes: remotes.map { (hostID: $0.hostID, tally: $0.view.inboxTally()) },
+                                           owned: HostNavigation.ownedGoalIDs(local: f.view, remotes: remotes))
+            XCTAssertEqual(offered, expected, message)
+            XCTAssertEqual(counted, offered, message)
+        }
+        XCTAssertTrue(f.view.inboxItems().contains { $0.waitsForLead }, "the review waits for its lead")
+        check(7, "a, b, c and this Mac's question; t, x and y")
+        // This Mac's goal wins over a remote copy with the same ID.
+        g.edit(copy.id) { $0.id = mine.id }
+        check(5, "the copy's x and y are left out")
+    }
+
     @MainActor func testQuestionsOnGoalsCarryTheHostOfTheirSession() throws {
         let local = try Fixture(), remote = try Fixture()
         let localGoal = try local.goal("On this Mac")

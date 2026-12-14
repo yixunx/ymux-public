@@ -448,7 +448,7 @@ struct NextReviewPage: View {
         let ids = Set(guide.comments.flatMap { [$0.authorID] + $0.replies.map(\.authorID) } + guide.versions.map(\.authorID)).subtracting(["human"])
         var labels: [String: String] = [:]
         for id in ids {
-            guard let session = workspaceView.state.sessions.first(where: { $0.id == id }) else { continue }
+            guard let session = workspaceView.session(id) else { continue }
             let role = session.coordinatorGoalID == guide.goalID ? "Lead" : session.manager ? "Manager" : "Worker"
             let name = session.modelChoice?.model ?? session.lastModelUsed
             labels[id] = role + (name.map { $0.isEmpty ? "" : " · " + $0 } ?? "")

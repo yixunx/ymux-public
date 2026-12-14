@@ -20,7 +20,7 @@ import YmuxCore
 
     func selectedID(_ model: any WorkspaceHost) -> String? { isActive ? model.ui.selectedID : selection.sessionID }
     func selectedGoalID(_ model: any WorkspaceHost) -> String? { isActive ? model.ui.selectedGoalID : selection.goalID }
-    func selected(_ model: any WorkspaceHost) -> Session? { selectedID(model).flatMap { id in model.view.state.sessions.first { $0.id == id } } }
+    func selected(_ model: any WorkspaceHost) -> Session? { selectedID(model).flatMap { id in model.view.session(id) } }
 
     func selection(on model: any WorkspaceHost) -> WorkspaceUIState.WindowSelection {
         isActive || model is RemoteHost ? model.ui.windowSelection : selection
@@ -35,7 +35,7 @@ import YmuxCore
     func selectGoal(_ id: String, on model: any WorkspaceHost) {
         if isActive || model is RemoteHost {
             if model.ui.selectedGoalID != id { model.ui.selectGoal(id) }
-        } else if selection.goalID != id, let goal = model.view.state.goals?.first(where: { $0.id == id }) {
+        } else if selection.goalID != id, let goal = model.view.goal(id) {
             selection = .init(sessionID: model.view.pinnedSessionID(for: id) ?? goal.managerID,
                               goalID: id, projectPath: model.view.goalProjectIDs(goal).first)
         }

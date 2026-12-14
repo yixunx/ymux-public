@@ -52,7 +52,7 @@ struct RemoteAgentPanel: View {
             if tabs.count > 1 {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) { ForEach(tabs) { agentTab($0, current: s).id($0.id) } }
+                        HStack(spacing: 6) { ForEach(tabs) { tab in if let agent = host.view.session(tab.id) { agentTab(agent, current: s).id(tab.id) } } }
                     }
                     .onChange(of: s.id, initial: true) { _, id in proxy.scrollTo(id) }
                 }
@@ -209,7 +209,7 @@ struct PendingCommandsList: View {
         }
     }
     private func goalTitle(_ id: String?) -> String {
-        guard let id, let goal = host.view.state.goals?.first(where: { $0.id == id }) else { return "" }
+        guard let id, let goal = host.view.goal(id) else { return "" }
         return " · " + goal.title
     }
 }

@@ -374,8 +374,11 @@ final class ReviewRoundFourTests: XCTestCase {
         let sqlite = Process(), output = Pipe()
         sqlite.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
         sqlite.arguments = ["-readonly", dir.appendingPathComponent("data/ymux.sqlite").path, "SELECT data FROM items WHERE data LIKE '%POSTED WHILE COPYING MEDIA%'"]
-        sqlite.standardOutput = output; try sqlite.run(); sqlite.waitUntilExit()
-        XCTAssertTrue(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).contains("POSTED WHILE COPYING MEDIA"), "on disk too")
+        // Read before waiting: output that fills the pipe would keep sqlite3 from exiting.
+        sqlite.standardOutput = output; try sqlite.run()
+        let row = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        sqlite.waitUntilExit()
+        XCTAssertTrue(row.contains("POSTED WHILE COPYING MEDIA"), "on disk too")
         // A version saved meanwhile: the save is stale and changes nothing.
         try FileManager.default.removeItem(at: folder)
         let racing = Task { try await save(pictures.joined(separator: " ") + " again", revises: 2) }

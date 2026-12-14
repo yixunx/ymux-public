@@ -85,6 +85,33 @@ final class StoreRowsTests: XCTestCase {
         try assertSame(try Store(url: url).load(), state, "reopened")
     }
 
+    /// Items changed in place (an agent's status, a goal's revision) write only their rows,
+    /// before and after reopening, and what's on disk reads back in the list's order.
+    func testChangesInPlaceWriteOnlyTheChangedRows() throws {
+        var state: Snapshot
+        do {
+            let store = try Store(url: url)
+            store.checksInvariants = false // the repeated ID below is deliberate
+            state = try store.load()
+            state.sessions = (0..<50).map { Session(projectID: "/p", title: "S\($0)", workspace: "/p") }
+            state.sessions.append(state.sessions[3]) // keeps a row of its own
+            state.goals = (0..<20).map { goal("G\($0)") }
+            try store.save(state)
+            state.sessions[10].latestOutput = "busy"; state.sessions[50].latestOutput = "repeat"
+            state.goals![7].title = "Renamed"
+            try store.save(state)
+            XCTAssertEqual(store.lastSaveWrites, 3)
+            try assertSame(try Store.readOnlySnapshot(url), state)
+        }
+        let store = try Store(url: url)
+        store.checksInvariants = false
+        try assertSame(try store.load(), state)
+        state.sessions[0].latestOutput = "after reopening"; state.sessions[50].latestOutput = "again"; state.goals![19].title = "Last"
+        try store.save(state)
+        XCTAssertEqual(store.lastSaveWrites, 3, "with the keys and order of the rows on disk")
+        try assertSame(try Store.readOnlySnapshot(url), state)
+    }
+
     func testReopenedStoreLoadsTheSameWorkspaceAndAppendsWriteOneRow() throws {
         var state: Snapshot
         do {

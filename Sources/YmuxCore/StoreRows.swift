@@ -31,6 +31,10 @@ enum StoreRows {
         var byKey: [String: T]
         /// The last item's `seq`.
         var last: Int64
+        /// Each item's key, in order, when they are the ones `keys(_:)` gives and their rows'
+        /// `seq`s rise in that order: a save that changes items in place then keeps every row's
+        /// key and `seq`. Nil when the rows on disk say otherwise.
+        var keys: [String]? = nil
     }
 
     struct Plan {
@@ -92,6 +96,28 @@ enum StoreRows {
         guard !items.isEmpty else { return }
         let saved = old.rows[kind] ?? [:]
         let before = old.values[kind] as? Items<T>
+        // The same array as last time: nothing to compare.
+        if let before, items.withUnsafeBufferPointer({ a in before.list.withUnsafeBufferPointer { a.baseAddress == $0.baseAddress && a.count == $0.count } }) {
+            plan.saved.rows[kind] = saved; plan.saved.values[kind] = before
+            return
+        }
+        // The same items in the same places, some of them changed (an agent's status, a goal's
+        // revision), the common change to sessions and goals: compare each with the one in its
+        // place and write those that changed, without rebuilding the others' rows.
+        if let before, let keys = before.keys, items.count == before.list.count, zip(items, before.list).allSatisfy({ $0.id == $1.id }) {
+            let changed = items.indices.filter { items[$0] != before.list[$0] }
+            if changed.allSatisfy({ saved[keys[$0]] != nil }) {
+                var rows = saved, byKey = before.byKey
+                for i in changed {
+                    let key = keys[i], previous = rows[key]!
+                    let row = Row(seq: previous.seq, data: try encoder.encode(items[i]))
+                    rows[key] = row; byKey[key] = items[i]
+                    if previous != row { plan.upserts.append((kind, key, row)) }
+                }
+                plan.saved.rows[kind] = rows; plan.saved.values[kind] = Items(list: items, byKey: byKey, last: before.last, keys: keys)
+                return
+            }
+        }
         if let before, before.list == items {
             plan.saved.rows[kind] = saved; plan.saved.values[kind] = before
             return
@@ -99,22 +125,24 @@ enum StoreRows {
         // Appending, the common change to a long discussion: write only the new
         // items, without rebuilding the rows of the ones before them.
         if let before, items.count > before.list.count, items.starts(with: before.list) {
-            var rows = saved, byKey = before.byKey, last = before.last
+            var rows = saved, byKey = before.byKey, last = before.last, keys = before.keys
             for item in items[before.list.count...] {
                 var key = item.id, n = 1
                 while rows[key] != nil { n += 1; key = "\(item.id)#\(n)" }
                 last += 1
                 let row = Row(seq: last, data: try encoder.encode(item))
                 rows[key] = row; byKey[key] = item
+                keys?.append(key)
                 plan.upserts.append((kind, key, row))
             }
-            plan.saved.rows[kind] = rows; plan.saved.values[kind] = Items(list: items, byKey: byKey, last: last)
+            plan.saved.rows[kind] = rows; plan.saved.values[kind] = Items(list: items, byKey: byKey, last: last, keys: keys)
             return
         }
         var rows: [String: Row] = [:]; rows.reserveCapacity(items.count)
         var byKey: [String: T] = [:]; byKey.reserveCapacity(items.count)
         var last: Int64 = -1
-        for (key, item) in zip(keys(items), items) {
+        let keys = keys(items)
+        for (key, item) in zip(keys, items) {
             let previous = saved[key]
             let seq = previous.map { $0.seq > last ? $0.seq : last + 1 } ?? last + 1
             last = seq
@@ -125,7 +153,7 @@ enum StoreRows {
             if previous != row { plan.upserts.append((kind, key, row)) }
         }
         for key in saved.keys where rows[key] == nil { plan.deletes.append((kind, key)) }
-        plan.saved.rows[kind] = rows; plan.saved.values[kind] = Items(list: items, byKey: byKey, last: last)
+        plan.saved.rows[kind] = rows; plan.saved.values[kind] = Items(list: items, byKey: byKey, last: last, keys: keys)
     }
 
     private static func tools(_ results: [String: String], old: Saved, into plan: inout Plan) throws {
@@ -200,7 +228,10 @@ enum StoreRows {
         array.append(contentsOf: "]".utf8)
         let items = try JSONDecoder().decode([T].self, from: array)
         // Keys come from the stored rows, so a later save compares like with like.
-        saved.values[kind] = Items(list: items, byKey: Dictionary(zip(ordered.map(\.key), items), uniquingKeysWith: { a, _ in a }), last: ordered.last!.value.seq)
+        let stored = ordered.map(\.key)
+        let rising = zip(ordered, ordered.dropFirst()).allSatisfy { $0.value.seq < $1.value.seq }
+        saved.values[kind] = Items(list: items, byKey: Dictionary(zip(stored, items), uniquingKeysWith: { a, _ in a }), last: ordered.last!.value.seq,
+                                   keys: rising && stored == keys(items) ? stored : nil)
         return items
     }
 

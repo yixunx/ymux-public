@@ -45,7 +45,8 @@ extension WorkspaceView {
 extension Coordinator {
     func agentIsRunning(_ s: Session) -> Bool { view.agentIsRunning(s) || inFlight.contains(s.id) || switchingModels.contains(s.id) }
     public func agentsRunning(finishing goalID: String) -> [Session] {
-        goalCanvasSessions(goalID).filter { !$0.isHistoryOnly && agentIsRunning($0) }
+        tracking.access(.host)
+        return goalCanvasSessions(goalID).filter { !$0.isHistoryOnly && agentIsRunning($0) }
     }
     /// Mark as Done with the user's answer about running agents. `stopAgents` false is
     /// `setGoalStatus(id, status: "done")`. True also stops the agents running at this

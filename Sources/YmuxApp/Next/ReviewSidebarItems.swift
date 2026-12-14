@@ -9,7 +9,7 @@ struct NextReviewItemPage: View {
     let goalID: String
     let guideID: String
     var body: some View {
-        if let goal = model.view.state.goals?.first(where: { $0.id == goalID }), goal.reviewGuides?.contains(where: { $0.id == guideID }) == true {
+        if let goal = model.view.goal(goalID), goal.reviewGuides?.contains(where: { $0.id == guideID }) == true {
             NextReviewPage(model: model, goal: goal, guideID: guideID)
         } else {
             ContentUnavailableView("Review unavailable", systemImage: "list.bullet.rectangle", description: Text("This review was deleted or is no longer available."))
@@ -36,7 +36,7 @@ struct NextReviewItemPage: View {
     }
     /// Asks for the review's new name in a sheet (#320).
     static func rename(_ model: any WorkspaceHost, goalID: String, guideID: String) {
-        guard let goal = model.view.state.goals?.first(where: { $0.id == goalID }) else { return }
+        guard let goal = model.view.goal(goalID) else { return }
         NextGoalSheets.shared.present(.renameReview, goal, host: model, guideID: guideID)
     }
     /// Back to the lead's title, or the automatic name (#320).
@@ -45,7 +45,7 @@ struct NextReviewItemPage: View {
     }
     /// The goal's reviews marked done, for its menu's Bring Back.
     static func done(_ model: any WorkspaceHost, goalID: String) -> [ReviewGuide] {
-        (model.view.state.goals?.first { $0.id == goalID }?.orderedReviewGuides ?? []).filter { $0.removedAt != nil }
+        (model.view.goal(goalID)?.orderedReviewGuides ?? []).filter { $0.removedAt != nil }
     }
 }
 

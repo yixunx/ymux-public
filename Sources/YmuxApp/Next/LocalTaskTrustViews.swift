@@ -104,7 +104,7 @@ struct TrustedLocalTaskGoalsList: View {
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(trusted) { entry in
                     HStack {
-                        Text(host.view.state.goals?.first { $0.id == entry.goalID }?.title ?? entry.goalTitle).font(.callout).lineLimit(1)
+                        Text(host.view.goal(entry.goalID)?.title ?? entry.goalTitle).font(.callout).lineLimit(1)
                         Text("since " + entry.trustedAt.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
                         Spacer()
                         Button("Stop Trusting") { try? runner.untrustGoal(host: entry.hostID, goal: entry.goalID) }.controlSize(.small)

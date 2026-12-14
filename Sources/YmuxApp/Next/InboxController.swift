@@ -33,7 +33,7 @@ import YmuxProtocol
     /// The fixed answers of an item's request (#400).
     func choices(_ item: InboxItem) -> ActionChoices? {
         guard case .action(let goalID, let action) = item.kind else { return nil }
-        return view(item)?.state.goals?.first { $0.id == goalID }?.choices(for: action)
+        return view(item)?.goal(goalID)?.choices(for: action)
     }
     /// Sends an answer to the current request and goes on.
     @discardableResult func answer(_ reply: String, for item: InboxItem) -> Bool {
@@ -210,9 +210,9 @@ import YmuxProtocol
         switch item.kind {
         case .action(_, let action), .reviews(_, let action): return LedgerMarkdown.plainInline(action)
         case .review(_, let guide, let request): return view.reviewGuide(guide)?.name ?? request.map(LedgerMarkdown.plainInline) ?? "a review"
-        case .attention(let session, _): return "Question from " + (view.state.sessions.first { $0.id == session }.map { view.agentName($0) } ?? "an agent")
-        case .localTask(let goalID, let id): return view.state.goals?.first { $0.id == goalID }?.localTasks?.first { $0.id == id }?.title ?? "a local task"
-        case .problem(let goalID, let key): return view.state.goals?.first { $0.id == goalID }?.backgroundProblems?.first { $0.key == key }?.reason ?? "a background problem"
+        case .attention(let session, _): return "Question from " + (view.session(session).map { view.agentName($0) } ?? "an agent")
+        case .localTask(let goalID, let id): return view.goal(goalID)?.localTasks?.first { $0.id == id }?.title ?? "a local task"
+        case .problem(let goalID, let key): return view.goal(goalID)?.backgroundProblems?.first { $0.key == key }?.reason ?? "a background problem"
         }
     }
     /// The review an approval is for.

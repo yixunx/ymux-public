@@ -6,7 +6,7 @@ import YmuxCanvas
 /// Describe the goal first; where it runs and who runs it are quiet defaults below.
 struct NextNewGoalView: View {
     @Environment(\.workspaceWindow) private var workspace
-    @ObservedHost var model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
     /// The app's client state: a new-goal request reloads the draft.
     @ObservedObject var ui: WorkspaceUIState
@@ -23,7 +23,17 @@ struct NextNewGoalView: View {
     var topPadding = 20.0
     /// False beside an Inbox item (#398): the new goal isn't opened, the item stays.
     var opensGoal = true
-    @State private var draft = NewGoalDraft()
+    /// The draft without its context, which `context` holds, so typing there changes no SwiftUI state.
+    @State private var form = NewGoalDraft()
+    @State private var context = NewGoalContext()
+    /// The whole draft, with the context as typed.
+    private var draft: NewGoalDraft {
+        get { var whole = form; whole.detail = context.text; return whole }
+        nonmutating set {
+            if newValue.detail != context.text { context.replace(newValue.detail) }
+            var rest = newValue; rest.detail = ""; form = rest
+        }
+    }
     @State private var loaded = false
     @State private var focused = false
     @State private var importing = false
@@ -40,6 +50,7 @@ struct NextNewGoalView: View {
     }
     private var creationBlocker: String? { (model as? RemoteHost)?.newGoalCreationBlocker(draft) }
     private func loadDraft() {
+        context.tracksAttachments = model is RemoteHost
         let previous = model.newGoalDraft()
         draft = model.reconciledNewGoalDraft()
         selectionNotice = previous.project != draft.project || previous.additional != draft.additional || previous.modelSelection != draft.modelSelection
@@ -70,6 +81,10 @@ struct NextNewGoalView: View {
     private func set(_ change: (inout NewGoalDraft) -> Void) { change(&draft); model.stageNewGoalDraft(draft) }
 
     var body: some View {
+        // The placeholder, the counter, the Create button and a remote host's attachment warning
+        // read the context through `draft`, which SwiftUI doesn't observe. These are what they
+        // show of it, so the page re-renders when one changes and not on every key.
+        let _ = (context.isEmpty, context.shownCount, context.hasAttachments, context.replaced)
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -81,7 +96,7 @@ struct NextNewGoalView: View {
                             backFromTitle(); return .handled
                         }
                     ZStack(alignment: .topLeading) {
-                        AttachmentTextEditor(text: Binding(get: { draft.detail }, set: { v in set { $0.detail = v } }), focused: $focused, fontSize: workspaceView.state.settings.discussionTextSize, backgroundColor: .clear, label: "Goal context", handle: attachmentEditor, attachmentPaste: { board in
+                        AttachmentTextEditor(text: Binding(get: { context.text }, set: { v in context.typed(v); model.stageNewGoalDraft(draft) }), focused: $focused, fontSize: workspaceView.state.settings.discussionTextSize, backgroundColor: .clear, label: "Goal context", handle: attachmentEditor, attachmentPaste: { board in
                             do { let result = try LedgerAttachments.pasteboard(board, directory: model.newGoalDraftDirectory(draft), namespace: draft.id); error = nil; return result }
                             catch { self.error = error.localizedDescription; throw error }
                         })
@@ -315,6 +330,34 @@ struct NextNewGoalView: View {
     }
 }
 
+/// The new goal's context, kept out of SwiftUI's state like the reply box's text: the editor
+/// already shows what was typed, and the page re-renders only when what it shows of the text
+/// changes (whether it's empty, the count past 7,000 characters, attachment links).
+@Observable @MainActor private final class NewGoalContext {
+    @ObservationIgnored private(set) var text = ""
+    private(set) var isEmpty = true
+    /// The character count once the page shows it (past 7,000), otherwise 0.
+    private(set) var shownCount = 0
+    /// Whether the text links an attachment, kept only where it matters: a remote host
+    /// can't take attachments yet.
+    private(set) var hasAttachments = false
+    @ObservationIgnored var tracksAttachments = false
+    /// Increments when the text changes from outside the editor (a loaded or recovered
+    /// draft, an attached file), telling the editor to show the new text.
+    private(set) var replaced = 0
+    func typed(_ value: String) { text = value; refresh() }
+    func replace(_ value: String) { text = value; refresh(); replaced += 1 }
+    private func refresh() {
+        if isEmpty != text.isEmpty { isEmpty = text.isEmpty }
+        // No more characters than UTF-16 units, which the editor's string knows without counting.
+        let count = text.utf16.count > 7000 ? text.count : 0
+        let shown = count > 7000 ? count : 0
+        if shownCount != shown { shownCount = shown }
+        let attached = tracksAttachments && !LedgerMarkdown.attachmentTargets(in: text).isEmpty
+        if hasAttachments != attached { hasAttachments = attached }
+    }
+}
+
 /// The composer's option chips as AppKit views, so ↩ can open the menu under one.
 @MainActor private final class ChipViews {
     fileprivate var views: [AnyHashable: Weak<NSView>] = [:]
@@ -494,7 +537,7 @@ struct ProjectPicker: View {
 
 /// A form control that shows the chosen project and opens the filterable picker (#142).
 struct ProjectChoiceButton: View {
-    @ObservedHost var model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
     @Binding var selection: String
     /// The label and row for no project; nil when one must be chosen.
@@ -524,7 +567,7 @@ struct ProjectChoiceButton: View {
 /// from the title reaches it, Tab or Esc goes back to the title, ← and → switch host,
 /// and ↩, Space or ↓ open its menu.
 struct NewGoalHostChooser: View {
-    @ObservedHost var local: any WorkspaceHost
+    @LiveModel var local: any WorkspaceHost
     @ObservedObject var draftUI: WorkspaceUIState
     let onCreated: (Goal) -> Void
     /// Beside an Inbox item (#398): the new goal isn't opened, and × makes a side goal an ordinary one.

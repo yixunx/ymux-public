@@ -298,6 +298,20 @@ public struct SidebarReview: Equatable, Identifiable, Sendable {
     /// Projects the user archived (#298): their headers in the project grouping say so.
     public private(set) var archivedProjectIDs: Set<String> = []
     public private(set) var agentsOff = false
+    /// This host's Inbox items for the sidebar's count (`InboxQueue.count`).
+    public private(set) var inbox = InboxTally()
+    /// Its triggers waiting for the user's approval, for Scheduled goals' count.
+    public private(set) var pendingTriggerCount = 0
+    /// Run after every rebuild, once all its changes are made: this Mac adds up every host's
+    /// counts (`inbox`, `pendingTriggerCount`) there, and the sidebar's outline updates its rows.
+    @ObservationIgnored private var rebuildHandlers: [(id: Int, run: () -> Void)] = []
+    @ObservationIgnored private var nextRebuildHandler = 0
+    @discardableResult public func addRebuildHandler(_ run: @escaping () -> Void) -> Int {
+        nextRebuildHandler += 1
+        rebuildHandlers.append((nextRebuildHandler, run))
+        return nextRebuildHandler
+    }
+    public func removeRebuildHandler(_ id: Int) { rebuildHandlers.removeAll { $0.id == id } }
     /// Number of rebuilds, for tests and the perf probe.
     @ObservationIgnored public private(set) var rebuilds = 0
     /// How long recent rebuilds took (seconds), for the view-cost probe.
@@ -377,11 +391,20 @@ public struct SidebarReview: Equatable, Identifiable, Sendable {
         }
         staleSince = nil
         stale = false
+        // Bodies that read the view hear first, so the rebuild handlers (the sidebar's
+        // outline) see every change it tracked.
+        host?.tracking.publish()
         rebuild()
     }
 
     private func rebuild() {
         guard let host else { return }
+        // Its reads of the view are its own, not those of a body that asked it to apply.
+        host.tracking.untracked { rebuildValues(host) }
+        for handler in rebuildHandlers { handler.run() }
+    }
+
+    private func rebuildValues(_ host: any WorkspaceHost) {
         rebuilds += 1
         let began = ProcessInfo.processInfo.systemUptime
         defer { rebuildDurations.append(ProcessInfo.processInfo.systemUptime - began); if rebuildDurations.count > 2000 { rebuildDurations.removeFirst(1000) } }
@@ -422,6 +445,9 @@ public struct SidebarReview: Equatable, Identifiable, Sendable {
         if fresh.projects != projects { projects = fresh.projects }
         if fresh.archivedProjectIDs != archivedProjectIDs { archivedProjectIDs = fresh.archivedProjectIDs }
         if fresh.agentsOff != agentsOff { agentsOff = fresh.agentsOff }
+        let tally = host.view.inboxTally()
+        if tally != inbox { inbox = tally }
+        if host.pendingTriggerCount != pendingTriggerCount { pendingTriggerCount = host.pendingTriggerCount }
         if added { goalsAdded?() }
     }
 

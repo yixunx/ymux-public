@@ -142,9 +142,12 @@ extension WorkspaceView {
 
 /// An agent's mark with what it says on hover; a hibernated one's says how long ago.
 struct AgentMark: View {
-    let view: WorkspaceView
+    /// The host, not a view of it: this body reads the host's view when it's drawn, so a
+    /// redraw for what it read shows the host as it is then.
+    let model: any WorkspaceHost
     let session: Session
     var body: some View {
+        let view = model.view
         if view.showsHibernated(session) { TimelineView(.everyMinute) { _ in view.mark(of: session).help(view.statusTitle(of: session)) } }
         else { view.mark(of: session).help(view.statusTitle(of: session)) }
     }

@@ -2,7 +2,7 @@ import SwiftUI
 import YmuxCore
 
 struct GoalParentSheet: View {
-    @ObservedHost var model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
     let goal: Goal
     @Environment(\.dismiss) private var dismiss
@@ -19,7 +19,7 @@ struct GoalParentSheet: View {
             Picker("Parent goal", selection: $parentID) {
                 Text("Top level").tag("")
                 ForEach(parents) { parent in
-                    Text(parent.title + " · " + (workspaceView.state.sessions.first { $0.id == parent.managerID }?.title ?? "Manager")).tag(parent.id)
+                    Text(parent.title + " · " + (workspaceView.session(parent.managerID)?.title ?? "Manager")).tag(parent.id)
                 }
                 if !parentID.isEmpty && !parents.contains(where: { $0.id == parentID }) { Text("Unavailable parent — choose another").tag(parentID) }
             }

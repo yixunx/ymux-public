@@ -6,7 +6,7 @@ import YmuxCanvas
 /// Goal actions shared by the goal ⋯ menu, the sidebar context menu and the
 /// menu bar's Goal menu. Each reads the live goal when it runs (#121).
 @MainActor enum GoalActions {
-    static func goal(_ model: any WorkspaceHost, _ id: String?) -> Goal? { id.flatMap { id in model.view.state.goals?.first { $0.id == id } } }
+    static func goal(_ model: any WorkspaceHost, _ id: String?) -> Goal? { id.flatMap { id in model.view.goal(id) } }
     private static func run(_ model: any WorkspaceHost, _ action: () throws -> Void) { do { try action() } catch { model.ui.errorMessage = error.localizedDescription } }
     private static func with(_ model: any WorkspaceHost, _ id: String, _ action: (Goal) -> Void) {
         guard let goal = goal(model, id) else { model.ui.errorMessage = "That goal is no longer available."; return }
@@ -193,8 +193,15 @@ import YmuxCanvas
     }
     /// The goal the agent can be pinned to, and whether it is pinned.
     static func pin(_ model: any WorkspaceHost, _ s: Session) -> (goalID: String, pinned: Bool)? {
-        guard let goalID = model.ui.selectedGoalID, model.view.goalCanvasSessions(goalID).contains(where: { $0.id == s.id }) else { return nil }
-        return (goalID, model.view.state.goalPinnedSessionIDs?[goalID] == s.id)
+        guard let goalID = model.ui.selectedGoalID else { return nil }
+        // A query of its own, so the agent panel's menu redraws when this agent's pin changes,
+        // not when any goal or agent does.
+        let id = s.id
+        guard let pinned = model.view.derived("agentPin", goalID + "|" + id, { view -> Bool? in
+            guard view.goalCanvasSessions(goalID).contains(where: { $0.id == id }) else { return nil }
+            return view.state.goalPinnedSessionIDs?[goalID] == id
+        }) else { return nil }
+        return (goalID, pinned)
     }
     static func togglePin(_ model: any WorkspaceHost, _ s: Session) {
         guard let pin = pin(model, s) else { return }
@@ -219,19 +226,32 @@ import YmuxCanvas
 
     /// The agent tabs under the panel's header: the goal's owner first (even the
     /// goal manager, which isn't on the canvas), its agents, then side chats.
-    static func tabs(_ model: any WorkspaceHost, goalID: String) -> [Session] {
-        let agents = model.view.goalCanvasSessions(goalID).filter { !$0.isHistoryOnly }
-        let ownerID = model.view.state.goals?.first { $0.id == goalID }?.managerID
-        let owner = agents.contains { $0.id == ownerID } ? nil : model.view.state.sessions.first { $0.id == ownerID && !$0.archived }
-        return (owner.map { [$0] } ?? []) + agents + model.view.sideChats(goalID)
+    /// A body that reads them redraws when these agents change, not when any does.
+    /// Which agents they are, not how they are: a tab reads its own agent, so one agent's
+    /// change redraws its tab, not the strip.
+    static func tabs(_ model: any WorkspaceHost, goalID: String) -> [AgentTab] {
+        model.view.derived("agentTabs", goalID) { view in tabSessions(view, goalID).map { AgentTab(id: $0.id, isSideChat: $0.isSideChat) } }
+    }
+    /// The agents behind the tabs, worked out from `view`; for a query (`WorkspaceView.derived`).
+    static func tabSessions(_ view: WorkspaceView, _ goalID: String) -> [Session] {
+        let agents = view.goalCanvasSessions(goalID).filter { !$0.isHistoryOnly }
+        let ownerID = view.goal(goalID)?.managerID
+        let owner = agents.contains { $0.id == ownerID } ? nil : view.state.sessions.first { $0.id == ownerID && !$0.archived }
+        return (owner.map { [$0] } ?? []) + agents + view.sideChats(goalID)
     }
     /// The neighbouring tab, wrapping around; nil when there's nothing to switch to.
     static func adjacentTab(_ model: any WorkspaceHost, step: Int) -> Session? {
         guard let goalID = model.ui.selectedGoalID, let current = model.ui.selectedID else { return nil }
         let all = tabs(model, goalID: goalID)
         guard all.count > 1, let index = all.firstIndex(where: { $0.id == current }) else { return nil }
-        return all[(index + step + all.count) % all.count]
+        return model.view.session(all[(index + step + all.count) % all.count].id)
     }
+}
+
+/// One of a goal's agent tabs (`AgentActions.tabs`).
+struct AgentTab: Equatable, Identifiable {
+    let id: String
+    let isSideChat: Bool
 }
 
 /// The Reply to a Request… menu's target: [goal ID, request] or [goal ID] for no request.

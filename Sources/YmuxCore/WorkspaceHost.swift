@@ -8,8 +8,8 @@ import Combine
 ///
 /// A page renders a goal from some host and performs actions on it without knowing
 /// whether that host is the in-process `Coordinator` or, in step 6 of the remote plan,
-/// a remote `ymuxd`. It reads `view`, redraws when `changes` fires (through
-/// `viewRefresh`, which waits for pauses in typing, #121), and calls the actions below.
+/// a remote `ymuxd`. It reads `view`, redraws when what it read changes (`tracking`, which
+/// follows `changes`, #121), and calls the actions below.
 ///
 /// Actions keep the local host's timing: what was synchronous stays synchronous, so a
 /// reply still clears its draft in the same tick (a remote host will need its own
@@ -20,8 +20,10 @@ import Combine
     var view: WorkspaceView { get }
     /// Fires before anything `view` shows changes (an `ObservableObject`'s `objectWillChange`).
     var changes: ObservableObjectPublisher { get }
-    /// When views redraw for `changes`: at once, or after a pause in typing.
+    /// Whether the user is typing, for work that waits for a pause (the sidebar's projection).
     var viewRefresh: ViewRefresh { get }
+    /// What the window's bodies read of `view`, which redraws each when that changes.
+    var tracking: ViewTracking { get }
     /// The sidebar's per-goal summaries, recomputed from `view` once per change.
     var projection: WorkspaceProjection { get }
     /// Streaming output of running turns, apart from `view` so it redraws only what shows it (#112).

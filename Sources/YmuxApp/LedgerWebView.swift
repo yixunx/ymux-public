@@ -7,7 +7,7 @@ import YmuxMac
 import YmuxProtocol
 
 struct GoalCommentEditor: View {
-    @ObservedHost var model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
     let goalID: String
     let entry: GoalLedgerEntry

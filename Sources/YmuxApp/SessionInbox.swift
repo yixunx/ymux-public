@@ -10,7 +10,7 @@ extension WorkspaceView {
 }
 
 struct SessionInbox: View {
-    @ObservedHost var model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
     let sessionID: String
     @State private var visibleCount = 50
@@ -32,7 +32,7 @@ struct SessionInbox: View {
                         ForEach(Array(messages.prefix(visibleCount))) { message in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(alignment: .firstTextBaseline) {
-                                    Text(message.isUserOrigin ? "You" : workspaceView.state.sessions.first { $0.id == message.sourceID }?.title ?? "Previous session").font(.headline)
+                                    Text(message.isUserOrigin ? "You" : workspaceView.session(message.sourceID)?.title ?? "Previous session").font(.headline)
                                     Spacer()
                                     Text(message.createdAt, format: .dateTime.month().day().hour().minute()).font(.caption2).foregroundStyle(.secondary)
                                 }

@@ -8,7 +8,7 @@ import Combine
     public let objectWillChange = ObservableObjectPublisher()  // Combine synthesizes this on macOS
     #endif
     var artifactRemovals: [UUID: GoalArtifactRemoval] = [:]
-    @Published public var state: Snapshot { didSet { stateCaches = StateCaches(); viewCache = nil; threadIndexCache = nil } }
+    @Published public var state: Snapshot { didSet { stateCaches = StateCaches(following: stateCaches, from: oldValue, to: state); viewCache = nil; threadIndexCache = nil } }
     /// Indexes over the current state, shared by its views (`WorkspaceView`).
     var stateCaches = StateCaches()
     /// `claudeInstalled()`'s last answer.
@@ -36,8 +36,10 @@ import Combine
     public var remoteSidebarGoals: (() -> [SidebarOrder.Remote])?
     /// The remote hosts this Mac shows, for the goal manager's host tools (#282). The app sets it; without it there are none.
     public var remoteHosts: (() -> [RemoteHost])?
-    /// Redraw timing for the main window's views; see `ViewRefresh`.
-    public private(set) lazy var viewRefresh = ViewRefresh(changes: objectWillChange)
+    /// Whether the user is typing, for work that waits for a pause; see `ViewRefresh`.
+    public let viewRefresh = ViewRefresh()
+    /// What the window's bodies read of `view` (`ViewTracking`).
+    public private(set) lazy var tracking = ViewTracking(changes: objectWillChange) { [weak self] in self?.view }
     @Published public var ledgerExportErrors: [String: String] = [:] { didSet { viewCache = nil } }
     /// Entries last exported per goal; an identical array skips the goal (#121).
     var ledgerExported: [String: [GoalLedgerEntry]] = [:]
@@ -75,7 +77,7 @@ import Combine
     @Published public var selectedGoalID: String?
     @Published public var attention: [Attention] = [] { didSet { viewCache = nil } }
     @Published public var connection = "Disconnected" { didSet { viewCache = nil } }
-    @Published public var errorMessage: String?
+    @Published public var errorMessage: String? { didSet { viewCache = nil } }
     @Published public var busy = false { didSet { viewCache = nil } }
     @Published public private(set) var hostDraining = false { didSet { viewCache = nil } }
     /// Sessions `connect` has yet to restore. New work can start meanwhile;
@@ -1086,7 +1088,8 @@ import Combine
     /// Used by automatic quick-chat cleanup and the canvas menu. Check before
     /// detaching a terminal, especially Claude's terminal-owned process.
     public func canArchiveSettledSession(_ s: Session) -> Bool {
-        !s.archived && archiveBlockers(s, beforeDetaching: true).isEmpty
+        tracking.access(.host)
+        return !s.archived && archiveBlockers(s, beforeDetaching: true).isEmpty
     }
     private func archiveBlockers(_ s: Session, beforeDetaching: Bool) -> [String] {
         if s.isHistoryOnly { return ["This is migrated history. Create a new session to continue."] }

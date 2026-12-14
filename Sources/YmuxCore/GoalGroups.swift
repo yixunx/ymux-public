@@ -50,7 +50,7 @@ public enum GoalGroups {
 
 @MainActor extension Coordinator {
     /// The user's sidebar groups in their order (#373).
-    public var goalGroups: [GoalGroup] { state.goalGroups ?? [] }
+    public var goalGroups: [GoalGroup] { tracking.access(.goalGroups); return state.goalGroups ?? [] }
     /// The group a goal (by `SidebarOrder` key) is in itself; nil when it's in none.
     public func goalGroupID(ofKey key: String) -> String? { goalGroups.first { $0.goals.contains(key) }?.id }
     /// The keys of every goal in a group, for the sidebar's placement of each host's goals.

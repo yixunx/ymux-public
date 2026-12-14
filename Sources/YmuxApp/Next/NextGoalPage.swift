@@ -27,14 +27,19 @@ struct GoalTabPicker: View {
     let showsCounts: Bool
     @Binding var tab: GoalTab
     var body: some View {
-        let goal = host.view.state.goals?.first { $0.id == goalID }
-        // Counts current artifacts only (#316): finished ones are out of the way.
-        let artifactsTitle = GoalArtifact.tabTitle(goal?.artifacts)
-        // Each review is an item under the goal in the sidebar (#309); the Reviews tab lists them
-        // all, hidden ones too, and only a goal with reviews has it (#323). Its label counts the
-        // ones not done (#324), as Artifacts counts current entries.
-        let hasReviews = goal?.reviewGuides?.isEmpty == false
-        let reviewsTitle = ReviewGuide.tabTitle(goal?.reviewGuides)
+        let goalID = goalID
+        // Its labels, as one query: the picker redraws when they change, not with every post.
+        let labels = host.view.derived("goalTabLabels", goalID) { view -> [String] in
+            let goal = view.goal(goalID)
+            // Counts current artifacts only (#316): finished ones are out of the way.
+            // Each review is an item under the goal in the sidebar (#309); the Reviews tab lists them
+            // all, hidden ones too, and only a goal with reviews has it (#323). Its label counts the
+            // ones not done (#324), as Artifacts counts current entries.
+            return [GoalArtifact.tabTitle(goal?.artifacts), goal?.reviewGuides?.isEmpty == false ? ReviewGuide.tabTitle(goal?.reviewGuides) : ""]
+        }
+        let artifactsTitle = labels[0]
+        let hasReviews = !labels[1].isEmpty
+        let reviewsTitle = labels[1]
         let shortcuts = "Discussion ⌘2 · Canvas ⌘3 · Artifacts ⌘4 · the goal's first review ⌥⌘4"
         let counts = (hasReviews ? [artifactsTitle, reviewsTitle] : [artifactsTitle]).joined(separator: " · ")
         WorkspaceTabPicker(title: "Goal tabs", selection: $tab) {
@@ -95,7 +100,7 @@ struct NextGoalPage: View {
     private var error: String? { get { page.error } nonmutating set { page.error = newValue } }
     private var discussionFocus: String? { get { page.discussionFocus } nonmutating set { page.discussionFocus = newValue } }
     @State private var pageHeight: CGFloat = 800
-    private var goal: Goal? { workspaceView.state.goals?.first { $0.id == goalID } }
+    private var goal: Goal? { workspaceView.goal(goalID) }
     var body: some View {
         let _ = PerfMarks.mark("page.body")
         if let goal {
@@ -231,7 +236,7 @@ struct NextGoalPage: View {
         scrollTarget = target
     }
     private func answerChoice(entryID: String, index: Int, selected: [String]) -> String? {
-        guard let goal = workspaceView.state.goals?.first(where: { $0.id == goalID }),
+        guard let goal = workspaceView.goal(goalID),
               let reply = DiscussionActionChoices.reply(goal: goal, entries: workspaceView.goalLedger(goalID),
                                                        entryID: entryID, actionIndex: index, selected: selected) else { return nil }
         let requestID = UUID().uuidString
@@ -274,24 +279,38 @@ struct NeedsYouPanel: View {
     @State private var editing: GoalActionSource.ID?
     @State private var editText = ""
     @FocusState private var editFocused: Bool
+    /// What the panel lists. One query, so the panel redraws when this changes, not with every goal or agent.
+    private struct Requests: Equatable {
+        var actions: [GoalActionSource] = []
+        var inputs: [Session] = []
+        var rootID: String
+        var problems: [BackgroundProblem] = []
+        var note: String?
+        var noteKind: String?
+    }
+    private static func requests(_ view: WorkspaceView, _ id: String) -> Requests {
+        guard let goal = view.goal(id) else { return Requests(rootID: id) }
+        // Why a background goal (or its top-level goal) left Background (#295).
+        let rootID = view.goalRootID(id), done = goal.status == "done"
+        return Requests(actions: done ? [] : view.goalActionSources(goal), inputs: done ? [] : view.goalInputSessions(goal), rootID: rootID,
+                        problems: done ? [] : view.goal(rootID)?.backgroundProblems ?? [],
+                        note: goal.status == "active" ? view.attentionNote(goal) : nil, noteKind: view.attentionNoteProblemKind(goal))
+    }
     var body: some View {
-        let actions = (goal.status == "done" ? [] : workspaceView.goalActionSources(goal)).filter { source in !(inboxHidden?.coversAction(goalID: source.goal.id, action: source.action) ?? false) }
-        let inputs = (goal.status == "done" ? [] : workspaceView.goalInputSessions(goal)).filter { session in
+        let id = goal.id
+        let requests = workspaceView.derived("needsYouPanel", id) { Self.requests($0, id) }
+        let actions = requests.actions.filter { source in !(inboxHidden?.coversAction(goalID: source.goal.id, action: source.action) ?? false) }
+        let inputs = requests.inputs.filter { session in
             !(inboxHidden?.coversSession(session.id, requests: workspaceView.attention.filter { $0.sessionID == session.id }.map(\.id)) ?? false)
         }
-        // Why a background goal (or its top-level goal) left Background (#295).
-        let rootID = workspaceView.goalRootID(goal.id)
-        let allProblems = goal.status == "done" ? [] : (workspaceView.state.goals?.first { $0.id == rootID }?.backgroundProblems ?? [])
+        let rootID = requests.rootID
+        let allProblems = requests.problems
         let problems = allProblems.filter { !(inboxHidden?.coversProblem($0.key) ?? false) }
         // Inbox mode's card shows the problem the note is about, so the note isn't repeated here either.
         let hiddenKind = allProblems.first { inboxHidden?.coversProblem($0.key) ?? false }?.kind
-        let note: String? = {
-            guard goal.status == "active" else { return nil }
-            if let hiddenKind, hiddenKind == workspaceView.attentionNoteProblemKind(goal) { return nil }
-            return workspaceView.attentionNote(goal)
-        }()
+        let note: String? = hiddenKind != nil && hiddenKind == requests.noteKind ? nil : requests.note
         // A problem that says what the note says takes the note's place, with its buttons (#295).
-        let noteKind = note == nil ? nil : workspaceView.attentionNoteProblemKind(goal)
+        let noteKind = note == nil ? nil : requests.noteKind
         let noteCovered = noteKind.map { kind in problems.contains { $0.kind == kind } } ?? false
         let hasRequests = !actions.isEmpty || !inputs.isEmpty || !problems.isEmpty
         if hasRequests || note != nil {
@@ -827,12 +846,12 @@ struct NextComposer: View, Equatable {
         if pick != action { action = pick; save() }
     }
     private var openRequests: [String]? {
-        guard let goal = workspaceView.state.goals?.first(where: { $0.id == goalID }), goal.status != "done" else { return nil }
+        guard let goal = workspaceView.goal(goalID), goal.status != "done" else { return nil }
         return goal.humanActions
     }
     /// Why a direct message to `target` can't be sent: its provider can't start work, or it's archived.
     static func agentBlocker(_ model: any WorkspaceHost, target: String?) -> String? {
-        guard let agent = target.flatMap({ id in model.view.state.sessions.first { $0.id == id } }) else { return nil }
+        guard let agent = target.flatMap({ id in model.view.session(id) }) else { return nil }
         if agent.archived { return "\(model.view.agentName(agent)) is archived" }
         if !model.view.canStartWork(provider: agent.provider) { return "\(model.view.agentName(agent)) can't start work now" }
         return nil
@@ -887,7 +906,7 @@ struct NextComposer: View, Equatable {
             let delivered = Coordinator.withAttachmentPaths(text, directory: model.goalLedgerURL(goalID)?.deletingLastPathComponent())
             model.ui.perform {
                 do {
-                    if workspaceView.state.sessions.first(where: { $0.id == id })?.activeTurn != nil { try await model.steer(id, text: delivered) }
+                    if workspaceView.session(id)?.activeTurn != nil { try await model.steer(id, text: delivered) }
                     else { try await model.send(id, text: delivered) }
                     if dictated == nil, box.text == text { box.replace("") }
                 } catch {
@@ -919,8 +938,11 @@ struct NextComposer: View, Equatable {
     }
 }
 
-/// The text view itself. It reads the state's text only when the state says it
-/// was replaced, so a re-render never compares or resets what's being typed.
+/// The text view itself. Typing changes no SwiftUI state: the text view already shows the
+/// edit, and the state's text (which isn't observed) takes it, so a key press redraws and
+/// lays out nothing else. A re-render compares the text view with the state's text, which
+/// is what was typed; only a replacement from outside (a sent reply, an attachment, a
+/// restored draft) re-renders the editor to show different text.
 struct ComposerEditor: View {
     @Environment(\.workspaceKeyboard) private var keyboard
     @Environment(\.workspaceTheme) private var theme
@@ -931,15 +953,13 @@ struct ComposerEditor: View {
     let label: String
     let changed: () -> Void
     let attachmentPaste: (NSPasteboard) throws -> String?
-    @State private var shown = ""
-    @State private var seen = -1
     var body: some View {
+        // Observed, so a replacement re-renders the editor and its update shows the new text.
+        let _ = state.replaced
         // Esc returns to the previous region and keeps the draft.
-        AttachmentTextEditor(text: Binding(get: { shown }, set: { value in shown = value; state.typed(value); changed() }), focused: Binding(get: { focused }, set: setFocus), fontSize: fontSize, backgroundColor: .clear, label: label,
+        AttachmentTextEditor(text: Binding(get: { state.text }, set: { value in state.typed(value); changed() }), focused: Binding(get: { focused }, set: setFocus), fontSize: fontSize, backgroundColor: .clear, label: label,
                              autohidesScrollers: theme.usesDimLightControls, onEscape: keyboard.map { keyboard in { keyboard.leaveReply(); return true } },
                              handle: state.attachmentEditor, attachmentPaste: attachmentPaste)
-            .onAppear { sync() }
-            .onChange(of: state.replaced) { _, _ in sync() }
     }
     private func setFocus(_ value: Bool) {
         // Losing focus can grow the discussion viewport and move its contents
@@ -950,7 +970,6 @@ struct ComposerEditor: View {
         }
         focused = value
     }
-    private func sync() { guard seen != state.replaced else { return }; seen = state.replaced; shown = state.text }
 }
 
 private struct ComposerPlaceholder: View {
@@ -961,7 +980,7 @@ private struct ComposerPlaceholder: View {
     let replying: Bool
     let fontSize: Double
     var body: some View {
-        let agent = target.flatMap { id in workspaceView.state.sessions.first { $0.id == id } }
+        let agent = target.flatMap { id in workspaceView.session(id) }
         let text = agent.map { "Message \(workspaceView.agentName($0)) directly…" } ?? (replying ? "Reply to this request…" : "Reply to the discussion…")
         Text(text).font(.system(size: fontSize))
             .foregroundStyle(theme.usesDimLightControls ? AnyShapeStyle(theme.secondaryTextColor) : AnyShapeStyle(.tertiary))
@@ -977,7 +996,7 @@ private struct ComposerSendButton: View {
     let focused: Bool
     let send: () -> Void
     var body: some View {
-        let agent = target.flatMap { id in workspaceView.state.sessions.first { $0.id == id } }
+        let agent = target.flatMap { id in workspaceView.session(id) }
         let title = agent?.activeTurn != nil ? "Steer" : "Send"
         Button(title, action: send)
             .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
@@ -994,19 +1013,27 @@ private struct ComposerTargetMenu: View {
     let goalID: String
     @Binding var target: String?
     @Binding var preview: Bool
+    private struct Choice: Equatable, Identifiable { let id: String; let label: String }
     var body: some View {
-        let agents = workspaceView.goalCanvasSessions(goalID).filter { !$0.isHistoryOnly }
-        let agent = target.flatMap { id in workspaceView.state.sessions.first { $0.id == id } }
+        let goalID = goalID
+        // The goal's agents as the menu names them, as one query: the menu redraws when a name
+        // changes or an agent comes or goes, not when an agent's status does.
+        let agents = workspaceView.derived("composerAgents", goalID) { view in
+            view.goalCanvasSessions(goalID).filter { !$0.isHistoryOnly }.map { session in
+                Choice(id: session.id, label: view.agentName(session) + (session.coordinatorGoalID == nil ? "" : " · " + (session.modelChoice?.model ?? "Codex")))
+            }
+        }
+        let agent = target.flatMap { id in workspaceView.derived("composerTarget", id) { view in view.session(id).map { view.agentName($0) } } }
         Menu {
             Button { target = nil } label: { Label("Discussion", systemImage: "text.bubble") }
             Divider()
             Section("Message an agent directly") {
-                ForEach(agents) { session in
-                    Button { target = session.id; preview = false } label: { Text(workspaceView.agentName(session) + (session.coordinatorGoalID == nil ? "" : " · " + (session.modelChoice?.model ?? "Codex"))) }
+                ForEach(agents) { choice in
+                    Button { target = choice.id; preview = false } label: { Text(choice.label) }
                 }
             }
         } label: {
-            Text("To: ").foregroundColor(.secondary) + Text(agent.map { workspaceView.agentName($0) + " (direct)" } ?? "Discussion")
+            Text("To: ").foregroundColor(.secondary) + Text(agent.map { $0 + " (direct)" } ?? "Discussion")
         }
         .menuStyle(.borderlessButton).fixedSize()
         .tint(theme.linkColor) // A choice, not the primary action.

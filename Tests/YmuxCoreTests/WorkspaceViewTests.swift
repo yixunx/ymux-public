@@ -29,6 +29,35 @@ final class WorkspaceViewTests: XCTestCase {
         XCTAssertEqual(c.view.orderedGoals.map(\.title), ["Ship", "Second"])
     }
 
+    /// An agent's status changes often: the next state version keeps the goal tree and the
+    /// session index, and what it rebuilds sees the change.
+    @MainActor func testAChangeToAgentsAloneKeepsTheGoalTree() throws {
+        let (c, dir) = try host(); defer { try? FileManager.default.removeItem(at: dir) }
+        let lead = Session(projectID: "/alpha", title: "Lead", workspace: dir.path, manager: true)
+        var worker = Session(projectID: "/alpha", title: "Worker", workspace: dir.path)
+        let goal = Goal(managerID: lead.id, title: "Ship")
+        worker.goalID = goal.id
+        c.state.sessions = [lead, worker]; c.state.goals = [goal]
+        let tree = c.view.goalHierarchyIndex.tree
+        XCTAssertEqual(c.view.session(worker.id)?.title, "Worker")
+
+        c.state.sessions[1].activity = "Running"
+        XCTAssertTrue(c.view.goalHierarchyIndex.tree === tree, "the goals didn't change")
+        XCTAssertEqual(c.view.goalHierarchyIndex.workers[goal.id]?.map(\.activity), ["Running"], "the agents' part is the new one")
+        XCTAssertEqual(c.view.session(worker.id)?.activity, "Running")
+
+        c.state.sessions.removeFirst()
+        XCTAssertEqual(c.view.session(worker.id)?.activity, "Running", "the session index follows a removal")
+        XCTAssertNil(c.view.session(lead.id))
+
+        c.state.goalOrder = [goal.id]
+        XCTAssertFalse(c.view.goalHierarchyIndex.tree === tree, "a new order makes a new tree")
+        let ordered = c.view.goalHierarchyIndex.tree
+        c.state.goals![0].title = "Shipped"
+        XCTAssertFalse(c.view.goalHierarchyIndex.tree === ordered)
+        XCTAssertEqual(c.view.orderedGoals.map(\.title), ["Shipped"])
+    }
+
     @MainActor func testEveryLiveFieldReachesTheView() throws {
         let (c, dir) = try host(); defer { try? FileManager.default.removeItem(at: dir) }
         _ = c.view

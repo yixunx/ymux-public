@@ -79,7 +79,6 @@ final class MergedSidebarTests: XCTestCase {
         XCTAssertEqual(sections[3].nodes.map(\.id), ["L2"])
         XCTAssertEqual(MergedSidebar.snoozed(projections).map(\.id), ["L5"])
         XCTAssertEqual(MergedSidebar.done(projections).map(\.id), ["A3", "L4"], "most recently finished first, whichever host")
-        XCTAssertEqual(MergedSidebar.search(projections, query: "1").map(\.id), ["L1", "L1c", "A1", "A1c", "B1"])
 
         let byProject = MergedSidebar.projectSections(projections)
         XCTAssertEqual(byProject.map(\.projectID), ["/alpha", "/srv", nil])
@@ -137,8 +136,6 @@ final class MergedSidebarTests: XCTestCase {
         let a1 = MergedSidebar.statusSections(projections)[1].nodes[2]
         XCTAssertEqual(a1.children?.map(\.id), ["A1d", "A1c"], "a remote parent's subgoals in this Mac's order")
         XCTAssertEqual(MergedSidebar.needsYouRows(projections), ["A2", "B1", "L1", "L1c", "A1", "A1d", "A1c"])
-        XCTAssertEqual(MergedSidebar.search(projections, query: "1").map(\.id), ["B1", "L1", "A1d", "A1", "A1c", "L1c"],
-                       "search too; a goal with no saved place (L1c) is at the bottom")
         XCTAssertEqual(flat(MergedSidebar.projectSections(projections).last!.nodes), ["B1", "A2", "A1d", "L3", "A1c", "A4", "L1c", "L5"])
 
         // Move Up/Down: the top-level goals of the status on any host; a subgoal's on its host.

@@ -2,7 +2,7 @@ import SwiftUI
 import YmuxCore
 
 struct GoalProjectsSheet: View {
-    @ObservedHost var model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
     let goal: Goal
     @Environment(\.dismiss) private var dismiss

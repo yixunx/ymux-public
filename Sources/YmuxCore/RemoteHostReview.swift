@@ -236,7 +236,8 @@ extension RemoteHost: WorkspaceReviewSources {
     }
     /// A host before #320 refuses `renamed`, so the Mac offers Rename only on a host that lists it.
     public var reviewRenameUnavailable: String? {
-        hello?.supports(.reviewNames) == true ? nil : "Update ymux on \(config.name) to rename its reviews (Settings → Remote hosts)."
+        tracking.access(.host)
+        return hello?.supports(.reviewNames) == true ? nil : "Update ymux on \(config.name) to rename its reviews (Settings → Remote hosts)."
     }
     /// The host keeps the name; the sidebar shows it once the guide comes back changed.
     public func renameReviewGuide(_ guideID: String, to name: String?, now: Date) throws {
@@ -247,7 +248,8 @@ extension RemoteHost: WorkspaceReviewSources {
     }
     /// A host before #323 refuses `hidden`, so the Mac offers Hide only on a host that lists it.
     public var reviewHideUnavailable: String? {
-        hello?.supports(.reviewHide) == true ? nil : "Update ymux on \(config.name) to hide its reviews (Settings → Remote hosts)."
+        tracking.access(.host)
+        return hello?.supports(.reviewHide) == true ? nil : "Update ymux on \(config.name) to hide its reviews (Settings → Remote hosts)."
     }
     /// The host keeps it; the sidebar follows once the guide comes back changed. Showing a
     /// review again is refused too: an older host has none hidden.
@@ -260,6 +262,7 @@ extension RemoteHost: WorkspaceReviewSources {
     /// Posting and proofreading (#452) need a host that has them, and posting needs it online:
     /// unlike a comment, a post isn't queued to go out later.
     public var reviewPostUnavailable: String? {
+        tracking.access(.host)
         if hello?.supports(.reviewPost) != true { return "Update ymux on \(config.name) to post comments and ask for suggestions (Settings → Remote hosts)." }
         return link == .connected ? nil : "\(config.name) is offline."
     }
@@ -291,6 +294,7 @@ extension RemoteHost: WorkspaceReviewSources {
         }
     }
     public var reviewReorderUnavailable: String? {
+        tracking.access(.host)
         if hello?.supports(.reviewReorder) != true { return "Update ymux on \(config.name) to reorder its reviews (Settings → Remote hosts)." }
         return link == .connected ? nil : "\(config.name) is offline."
     }

@@ -79,8 +79,8 @@ public enum SidebarOrder {
         /// The goal's key in `SidebarOrder`, which drags and Move Up/Down use.
         public let key: String
         public let children: [Node]?
-        /// The goal's listed reviews (#309), rows under it (`OutlineItem`). Done, Background's
-        /// closed runs and search results list goals without them.
+        /// The goal's listed reviews (#309), rows under it (`OutlineItem`). Done and
+        /// Background's closed runs list goals without them.
         public var reviews: [SidebarReview] = []
     }
     /// One section of the status grouping: one of the user's groups (#373; `group`, with
@@ -307,15 +307,6 @@ public enum SidebarOrder {
             return scope(key, title, .project, section.nodes)
         }
         return options
-    }
-
-    /// Goals whose title or detail contains `query`, in sidebar order, without nesting.
-    public static func search(_ hosts: [Host], query: String) -> [Node] {
-        let ranked = Ranked(hosts)
-        return ranked.sorted(ranked.goals.enumerated().flatMap { index, goals in
-            goals.filter { $0.title.localizedCaseInsensitiveContains(query) || $0.detail.localizedCaseInsensitiveContains(query) }
-                .map { ranked.node(index, $0.id, children: nil) }
-        })
     }
 
     /// The goals that need you, in the order the merged sidebar shows them: the groups

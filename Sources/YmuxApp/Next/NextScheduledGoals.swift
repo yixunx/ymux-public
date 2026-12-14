@@ -82,7 +82,7 @@ struct NextScheduledGoalsPage: View {
                 HStack(spacing: 4) {
                     Text("Last run " + GoalRepeat.format(last, "EEE d MMM HH:mm") + (item.lastGoalID == nil ? "" : ":"))
                     if let id = item.lastGoalID {
-                        if let goal = workspaceView.state.goals?.first(where: { $0.id == id }) {
+                        if let goal = workspaceView.goal(id) {
                             Button(goal.title) { model.ui.openGoalDiscussion(id) }.buttonStyle(.link).lineLimit(1)
                         } else { Text("the goal it created was deleted") }
                     }
@@ -132,7 +132,7 @@ struct NextScheduledGoalsPage: View {
 
 /// The form for one scheduled goal; Save hands the edited copy back.
 struct ScheduledGoalEditor: View {
-    @ObservedHost var model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
     @Environment(\.workspaceTheme) private var theme
     @State var draft: ScheduledGoal

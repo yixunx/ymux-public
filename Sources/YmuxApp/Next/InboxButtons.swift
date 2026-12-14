@@ -193,7 +193,7 @@ struct InboxHandling: View {
 }
 
 @MainActor private func inboxSnoozeTarget(_ inbox: InboxController, _ item: InboxItem) -> (id: String, host: any WorkspaceHost)? {
-    guard let id = item.goalID, let host = inbox.host(item), host.view.state.goals?.first(where: { $0.id == id })?.status == "active" else { return nil }
+    guard let id = item.goalID, let host = inbox.host(item), host.view.goal(id)?.status == "active" else { return nil }
     return (id, host)
 }
 

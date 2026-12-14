@@ -13,9 +13,12 @@ import YmuxCore
 
     struct Source {
         let scope: Scope
-        let goal: Goal
+        var goal: Goal
         let guideID: String
         let listedOnly: Bool
+        /// Reads the goal again at mouse-down. The sidebar's review row isn't redrawn for
+        /// every change to its goal, and the order it shows is the host's current one.
+        var rereads = false
     }
 
     private struct WeakRegion { weak var view: ReviewDropRegion.Region? }
@@ -31,6 +34,8 @@ import YmuxCore
 
     func begin(_ source: Source) {
         cancel()
+        var source = source
+        if source.rereads, let goal = source.scope.host.view.goal(source.scope.goalID) { source.goal = goal }
         self.source = source
     }
 

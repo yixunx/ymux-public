@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import YmuxCore
+import YmuxMac
 
 /// Every menu bar action that targets the workspace. Items carry their command
 /// as the identifier, run through `runCommand(_:)` and enable themselves from
@@ -35,7 +36,7 @@ extension AppDelegate {
     private func key(_ scalar: Int) -> String { String(UnicodeScalar(UInt16(scalar)).map(Character.init) ?? " ") }
 
     func installMenu() {
-        let main = NSMenu(); NSApp.mainMenu = main
+        let main = MainMenu(); NSApp.mainMenu = main
         func top(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
             let parent = NSMenuItem(); main.addItem(parent)
             let menu = NSMenu(title: title); parent.submenu = menu
@@ -337,7 +338,7 @@ extension AppDelegate {
             return true
         case .inboxSnooze:
             guard let current = commands.inbox.current, !commands.inbox.isAway, let id = current.goalID, let host = commands.inbox.host(current) else { return false }
-            return host.view.state.goals?.first { $0.id == id }?.status == "active"
+            return host.view.goal(id)?.status == "active"
         case .back, .forward:
             return keyboard.history.canGo(forward: command == .forward) {
                 NextWorkspaceView.canShowHistoryPlace($0, local: model, inbox: commands.inbox)
@@ -462,7 +463,7 @@ extension AppDelegate {
     }
     @objc private func assignManager(_ sender: NSMenuItem) {
         guard let model, let agent = currentAgent, let id = sender.representedObject as? String,
-              let manager = model.view.state.sessions.first(where: { $0.id == id }) else { return }
+              let manager = model.view.session(id) else { return }
         AgentActions.assign(model, agent, to: manager)
     }
 }

@@ -232,6 +232,7 @@ struct InboxWait {
     /// Why ymux won't start a turn to deliver a session's unread mail right now,
     /// or nil when it will. The inbox shows it, so held mail is never silent (#172).
     public func idleMailHold(_ id: String, now: Date = Date()) -> String? {
+        tracking.access(.host)
         guard let session = state.sessions.first(where: { $0.id == id }), !session.archived, !session.isStandalone, !session.isHistoryOnly, !session.threadID.isEmpty else {
             return "ymux doesn't start turns for this session; it reads these when it next runs."
         }

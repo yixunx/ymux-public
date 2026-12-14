@@ -70,7 +70,7 @@ private final class QuickSwitcherPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 private struct QuickSwitcherContent: View {
-    @ObservedHost var model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
     let recent: [String]
     let current: String?

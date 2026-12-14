@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Observation
 import YmuxCore
 import YmuxMac
 
@@ -11,8 +12,10 @@ import YmuxMac
 /// data observes that host, so a streaming remote host never redraws the whole window.
 @MainActor final class RemoteHosts: ObservableObject {
     static let shared = RemoteHosts()
-    @Published private(set) var hosts: [RemoteHost] = []
+    @Published private(set) var hosts: [RemoteHost] = [] { didSet { updateCounts() } }
     private weak var local: Coordinator?
+    /// The sidebar's Inbox and Scheduled goals counts, over this Mac and every host.
+    let counts = SidebarCounts()
     private var connector: @Sendable (String) throws -> RemoteLink = RemoteHost.processConnector()
     /// Called for each host as it's added (notifications register here).
     var onAdd: ((RemoteHost) -> Void)?
@@ -32,6 +35,7 @@ import YmuxMac
     func start(local: Coordinator, connector: (@Sendable (String) throws -> RemoteLink)? = nil) {
         self.local = local
         if let connector { self.connector = connector }
+        local.projection.addRebuildHandler { [weak self] in self?.updateCounts() }
         // This Mac keeps the sidebar order of every host's goals (#278).
         local.remoteSidebarGoals = { [weak self] in
             self?.hosts.map { host in
@@ -61,6 +65,12 @@ import YmuxMac
         // (#305): its view carries them, and otherwise kept the old ones until the host changed.
         appearanceSync = local.$state.map(\.settings).removeDuplicates { $0.clientAppearance == $1.clientAppearance }
             .sink { [weak self] settings in self?.hosts.forEach { $0.localSettingsChanged(settings) } }
+        updateCounts()
+    }
+
+    private func updateCounts() {
+        guard let local else { return }
+        counts.update(local: local, hosts: hosts)
     }
 
     var cacheDirectory: URL? { local?.directory.appendingPathComponent("remote-hosts") }
@@ -77,6 +87,7 @@ import YmuxMac
         // Which of its goals are in this Mac's groups (#373).
         let hostID = host.config.id
         host.projection.groupedIDs = { [weak self] in self?.local?.groupedGoalIDs(host: hostID) ?? [] }
+        host.projection.addRebuildHandler { [weak self] in self?.updateCounts() }
         host.onEnteredNeedsYou = { [weak self] keys in self?.local?.sendToBottom(keys) }
         // A trusted goal's new request starts here before its line notifies (#362).
         localTasks?.watch(host)
@@ -147,8 +158,8 @@ import YmuxMac
     /// A copy that moved away or is still arriving (#307) counts only when no host has the goal itself;
     /// `live` asks for a host that has the goal itself.
     func host(forGoal id: String, live: Bool = false) -> RemoteHost? {
-        let having = hosts.filter { $0.view.state.goals?.contains { $0.id == id } == true }
-        let itself = having.first { $0.view.state.goals?.first { $0.id == id }?.move.map { $0.stage == .leaving } ?? true }
+        let having = hosts.filter { $0.view.hasGoal(id) }
+        let itself = having.first { $0.view.goal(id)?.move.map { $0.stage == .leaving } ?? true }
         return live ? itself : itself ?? having.first
     }
     func host(id: String) -> RemoteHost? { hosts.first { $0.config.id == id } }
@@ -190,4 +201,23 @@ import YmuxMac
 extension RemoteHost {
     var offlineReason: String? { if case .offline(let reason) = link { return reason }; return nil }
     var isConnected: Bool { link == .connected }
+}
+
+/// The sidebar's Inbox and Scheduled goals counts over this Mac and its remote hosts. Each
+/// host's projection keeps its own numbers; they're added up after any of them rebuilds and
+/// published only when a total changes, so the two rows redraw when their number does
+/// instead of listing every host's Inbox items at every change.
+@Observable @MainActor final class SidebarCounts {
+    /// Inbox mode's items that don't wait for their lead (`RemoteHosts.inboxItems`).
+    private(set) var inbox = 0
+    /// Triggers waiting for the user's approval.
+    private(set) var scheduled = 0
+
+    func update(local: Coordinator, hosts: [RemoteHost]) {
+        let owned = hosts.isEmpty ? [:] : HostNavigation.ownedGoalIDs(local: local.view, remotes: hosts.map { HostNavigation.Remote(hostID: $0.config.id, name: $0.config.name, view: $0.view) })
+        let inbox = InboxQueue.count(local: local.projection.inbox, remotes: hosts.map { (hostID: $0.config.id, tally: $0.projection.inbox) }, owned: owned)
+        let scheduled = local.projection.pendingTriggerCount + hosts.map(\.projection.pendingTriggerCount).reduce(0, +)
+        if inbox != self.inbox { self.inbox = inbox }
+        if scheduled != self.scheduled { self.scheduled = scheduled }
+    }
 }

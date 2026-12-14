@@ -245,7 +245,7 @@ struct NextArtifactsPage: View {
             switch result {
             case .success:
                 // Re-read the revision: the folder is gone even if the goal changed meanwhile.
-                let current = workspaceView.state.goals?.first { $0.id == goalID }?.revision ?? revision
+                let current = workspaceView.goal(goalID)?.revision ?? revision
                 run { try model.deleteGoalArtifact(goalID, artifactID: artifact.id, expectedRevision: current) }
             case .failure(let failure): error = "Couldn't delete the worktree: " + failure.localizedDescription
             }
@@ -412,7 +412,7 @@ private struct ArtifactEditor: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
                     do {
-                        let revision = workspaceView.state.goals?.first { $0.id == goalID }?.revision ?? -1
+                        let revision = workspaceView.goal(goalID)?.revision ?? -1
                         try model.editGoalArtifact(goalID, artifactID: artifact.id, title: title, link: link, detail: detail, expectedRevision: revision)
                         dismiss()
                     } catch { self.error = error.localizedDescription }

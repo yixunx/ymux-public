@@ -130,6 +130,7 @@ import Foundation
 }
 
 extension WorkspaceView {
-    public var quickChat: Session? { state.sessions.first { $0.isQuickChat && !$0.archived && !$0.isHistoryOnly } }
+    /// A body that reads it redraws when the quick chat's session changes, not when any does.
+    public var quickChat: Session? { derived("quickChat") { $0.state.sessions.first { $0.isQuickChat && !$0.archived && !$0.isHistoryOnly } } }
     public var quickChatProject: Project? { projects.first { $0.id == state.settings.quickChatProjectID } }
 }

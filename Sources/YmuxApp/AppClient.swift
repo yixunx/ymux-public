@@ -8,8 +8,6 @@ import YmuxCore
     static func ui(for host: any WorkspaceHost) -> WorkspaceUIState {
         if let ui = states[ObjectIdentifier(host)] { return ui }  // the app's one host lives as long as the app
         let ui = WorkspaceUIState(model: host)
-        // Views redraw for its changes on the same schedule as for the host's (#121).
-        host.viewRefresh.follow(ui)
         states[ObjectIdentifier(host)] = ui
         return ui
     }

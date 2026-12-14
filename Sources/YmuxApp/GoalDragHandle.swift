@@ -98,16 +98,21 @@ struct GoalDropRegion: NSViewRepresentable {
     var allowsUngroup = false
     /// The full sidebar overlay only accepts a drop in the blank space below its rows.
     var sidebarBlank = false
+    /// The goals it's placed among, kept up to date by the sidebar's outline; `visibleIDs` when nil.
+    var peers: SidebarPeers? = nil
     func makeNSView(context: Context) -> Region { let view = Region(); drag.register(view); return view }
     func updateNSView(_ view: Region, context: Context) {
-        view.goalID = goalID; view.visibleIDs = visibleIDs; view.model = model; view.only = only; view.group = group; view.header = header
+        view.goalID = goalID; view.fixedIDs = visibleIDs; view.peers = peers; view.model = model; view.only = only; view.group = group; view.header = header
         view.allowsUngroup = allowsUngroup; view.sidebarBlank = sidebarBlank
     }
     final class Region: NSView {
         /// `into`: highlight the destination when there is no specific insertion position.
         enum Edge { case before, after, into }
         weak var model: Coordinator?
-        var goalID = "", visibleIDs: [String] = []
+        var goalID = "", fixedIDs: [String] = []
+        var peers: SidebarPeers?
+        /// The goals a drop here is placed among, as they are now.
+        var visibleIDs: [String] { peers?.ids ?? fixedIDs }
         var only: Edge?
         var group: String?
         var header: String?
@@ -235,8 +240,9 @@ struct GroupHeaderHandle: NSViewRepresentable {
     let groupID: String
     let label: String
     let expanded: Bool
-    /// The menu's items; nil entries are separators.
-    let menu: [Item?]
+    /// The menu's items, made when it opens, so they follow the groups as they are then (a
+    /// header's row isn't redrawn when another group moves); nil entries are separators.
+    let menu: () -> [Item?]
     let onClick: () -> Void
     func makeNSView(context: Context) -> Handle { Handle() }
     func updateNSView(_ view: Handle, context: Context) {
@@ -249,7 +255,7 @@ struct GroupHeaderHandle: NSViewRepresentable {
         var drag: GoalSidebarDrag?
         var groupID = ""
         var onClick: () -> Void = {}
-        var items: [Item?] = []
+        var items: () -> [Item?] = { [] }
         private var origin: NSPoint?
         private var moved = false
         override init(frame: NSRect) {
@@ -285,7 +291,7 @@ struct GroupHeaderHandle: NSViewRepresentable {
         override func menu(for event: NSEvent) -> NSMenu? {
             let menu = NSMenu()
             menu.autoenablesItems = false
-            for item in items {
+            for item in items() {
                 guard let item else { menu.addItem(.separator()); continue }
                 let entry = NSMenuItem(title: item.title, action: #selector(MenuAction.run), keyEquivalent: "")
                 let target = MenuAction(item.action)

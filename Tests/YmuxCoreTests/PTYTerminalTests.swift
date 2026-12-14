@@ -54,8 +54,11 @@ final class PTYTerminalTests: XCTestCase {
     func testTheTerminalIsClosedOnceTheProgramHasEndedWhicheverEndsFirst() throws {
         let before = Self.openTerminals()
         for script in ["printf done; exit 0", "sleep 1 & exit 0"] {
-            let process = try PTYProcess(plan(script))
+            // The program waits for a line, so the terminal is still open when counted: in a
+            // serial run the count reads a thousand descriptors, longer than the program takes.
+            let process = try PTYProcess(plan("read go; " + script))
             XCTAssertEqual(Self.openTerminals(), before + 1, script)
+            process.write(Data("go\n".utf8))
             XCTAssertEqual(exit(of: process), .some(0), script)
             waitFor("the terminal of `\(script)` closed") { Self.openTerminals() == before }
         }

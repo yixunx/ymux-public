@@ -150,6 +150,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
     /// Why ymux doesn't hibernate this agent now, as far as that's known without asking it; empty
     /// for one it may hibernate, or that is hibernated.
     public func hibernationBlockers(_ id: String, manual: Bool = false, now: Date = Date()) -> [HibernationBlocker] {
+        tracking.access(.host)
         guard let s = state.sessions.first(where: { $0.id == id }), !s.isHibernated else { return [] }
         if hibernation.stopping[id] != nil { return [HibernationBlocker(.stopping, "It's being hibernated.")] }
         return HibernationPolicy.blockers(hibernationFacts(s, now: now), manual: manual)
