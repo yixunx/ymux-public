@@ -95,6 +95,28 @@ import XCTest
         XCTAssertEqual(parsed.id, "npm.release"); XCTAssertEqual(parsed.version, hash)
     }
 
+    func testEnvironmentNamesAreValidatedAndHashedWithoutChangingLegacyVersions() throws {
+        let (c, _, lead, _) = try world()
+        let script = "#!/bin/sh\necho ok\n"
+        let base: Object = ["id": "env.test", "title": "Test", "description": "Test", "script": script]
+        func manifest(_ env: Any) throws -> TriggerManifest { try Coordinator.parseManifest(base.merging(["env": env]) { $1 }) }
+        for invalid in ["HOME", "USER", "LANG", "PATH", "YMUX_ARGS", "YMUX_FUTURE", "YMUXD_DATA", "", "9NAME", "A.B", " A", "B ", "C\n",
+                        "D\u{0}", "A-B", "变量", "X=not-a-name", String(repeating: "X", count: 129)] {
+            XCTAssertThrowsError(try manifest([invalid])) { XCTAssertFalse($0.localizedDescription.contains("not-a-name")) }
+        }
+        let malformed: [Any] = [NSNull(), "A", [1], ["A": "B"], ["A", "A"], (1...21).map { "K\($0)" }]
+        for invalid in malformed { XCTAssertThrowsError(try manifest(invalid)) }
+        let old = try Coordinator.parseManifest(base)
+        XCTAssertEqual(try manifest([]), old)
+        XCTAssertEqual(TriggerVersion.hash(old, script: script), "c8d39183da6f5a5652a835a6907bd2c6f3526498ab2136ab55d301a507380b7f", "0.322.0 hash")
+        let named = try manifest(["_a", "KEY2"])
+        XCTAssertEqual(try JSONDecoder().decode(TriggerManifest.self, from: JSONEncoder().encode(named)), named)
+        XCTAssertNotEqual(TriggerVersion.hash(named, script: script), try TriggerVersion.hash(manifest(["KEY2", "_a"]), script: script))
+        XCTAssertThrowsError(try c.proposeTrigger(lead, args: base.merging(["future_env": ["A"]]) { $1 })) {
+            XCTAssertTrue($0.localizedDescription.contains("doesn't take future_env"), "Unknown fields must not silently change what the script receives")
+        }
+    }
+
     // MARK: Proposals and decisions
 
     func testAProposalWaitsForApprovalThenRunsAndTheActionGoes() async throws {
@@ -340,6 +362,21 @@ import XCTest
     }
 
     // MARK: The runner
+
+    func testMissingEnvironmentFailsBeforeTheScriptStartsAndEmptyCountsAsSet() async throws {
+        let (c, root, lead, _) = try world()
+        let name = "MISSING_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let file = root.appendingPathComponent("ran")
+        var proposal = proposal(file: file, extra: "echo started > '\(file.path)'\n")
+        proposal["env"] = [name]
+        let version = string(try c.proposeTrigger(lead, args: proposal)["version"])
+        let failure = await c.runTriggerOnce(id: "file.lines", version: version, args: [:])
+        XCTAssertThrowsError(try failure.get()) { XCTAssertEqual($0.localizedDescription, "Host environment variable \(name) is not set") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        setenv(name, "", 1); defer { unsetenv(name) }
+        let success = await c.runTriggerOnce(id: "file.lines", version: version, args: [:])
+        XCTAssertEqual(try success.get(), ["started"])
+    }
 
     func testTheScriptGetsArgsOnStdinAFixedEnvironmentAndItsStateFolder() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ymux-trigger-run-" + UUID().uuidString); roots.append(root)

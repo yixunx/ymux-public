@@ -181,20 +181,22 @@ public enum ReviewPage {
                                        sources: "img-src \(ReviewMedia.scheme): ymux-asset:; media-src \(ReviewMedia.scheme):")
     }
     static func content(_ p: ReviewPresentation, view: ReviewView, expansion: ReviewExpansion, drafts d: Drafts) -> String {
-        var body: String
-        if let error = p.source.error {
-            body = "<div class=\"error\">ymux couldn't read this checkout: \(esc(error))</div>"
-            if case .summary = view { body += summary(p, d, expansion) } else if case .comments = view { body += comments(p, d, expansion) }
-        } else {
-            switch view {
-            case .summary: body = summary(p, d, expansion)
-            case .step(let id): body = p.stepState(id).map { step($0, p, expansion, d) } ?? "<p class=\"muted\">This step isn't in version \(p.version.number).</p>"
-            case .unassigned: body = unassigned(p, expansion, d)
-            case .all: body = allFiles(p, expansion, d)
-            case .comments: body = comments(p, d, expansion)
-            }
+        let error = checkoutError(p)
+        switch view {
+        case .summary: return error + summary(p, d, expansion)
+        case .step(let id): return p.stepState(id).map { step($0, p, expansion, d) } ?? "<p class=\"muted\">This step isn't in version \(p.version.number).</p>"
+        case .unassigned:
+            return p.hasDiff ? unassigned(p, expansion, d) : "<h2>Unassigned changes</h2>" + (p.readingCheckout ? readingDiff : error)
+        case .all:
+            return p.hasDiff ? allFiles(p, expansion, d) : "<h2>All files</h2>" + (p.readingCheckout ? readingDiff : error)
+        case .comments: return error + comments(p, d, expansion)
         }
-        return body
+    }
+
+    private static let readingDiff = "<p class=\"muted checking\" role=\"status\">Reading diff…</p>"
+
+    private static func checkoutError(_ p: ReviewPresentation) -> String {
+        p.source.error.map { "<div class=\"error\">ymux couldn't read this checkout: \(esc($0))</div>" } ?? ""
     }
 
     // MARK: Links to code
@@ -217,6 +219,7 @@ public enum ReviewPage {
     /// or a path that leaves the checkout. A bare file name matches a changed
     /// file of that name when only one has it.
     public static func codeTarget(_ text: String, _ p: ReviewPresentation, needsLine: Bool) -> (path: String, start: Int, end: Int)? {
+        guard p.hasDiff else { return nil }
         let text = text.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty, text.count <= 1024, !text.contains("://"), !text.hasPrefix("-"), !text.hasPrefix("~"),
               !text.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else { return nil }
@@ -256,7 +259,8 @@ public enum ReviewPage {
         var html = "<h2>Summary</h2>"
         html += "<div class=\"meta\">Guide version \(v.number) by " + esc(p.author(v.authorID, stored: v.authorName)) + " · " + esc(v.createdAt.formatted(date: .abbreviated, time: .shortened))
         html += "<br>base <code>\(short(v.base))</code>" + (v.baseRef.map { " (" + esc($0) + ")" } ?? "") + " … head <code>\(short(v.head))</code>" + (v.branch.map { " (" + esc($0) + ")" } ?? "")
-        if p.source.error == nil { html += " · \(p.source.diff.files.count) files, " + lineCounts(p) }
+        if p.hasDiff { html += " · \(p.source.diff.files.count) files, " + lineCounts(p) }
+        if p.readingCheckout { html += " · <span role=\"status\">Reading diff…</span>" }
         html += "</div>"
         html += viewedControl(id: "summary", viewed: p.summaryViewed, next: p.steps.first?.step.id)
         html += "<div class=\"md\">" + LedgerMarkdown.render(v.summary) + "</div>"
@@ -273,7 +277,9 @@ public enum ReviewPage {
         html += "<h3>Steps</h3><ol class=\"steps\">"
         for s in p.steps {
             // A content step (#417) has no lines of code.
-            var badges: [String] = [s.step.isContent ? "text" : "\(s.lineCount) lines"]
+            var badges: [String] = []
+            if s.step.isContent { badges.append("text") }
+            else if p.hasDiff { badges.append("\(s.lineCount) lines") }
             if s.viewed { badges.append("viewed") } else if s.changed { badges.append("changed since viewed") }
             if s.openComments > 0 { badges.append("\(s.openComments) open comment\(s.openComments == 1 ? "" : "s")") }
             html += "<li><a href=\"\(link("view", ["step": s.step.id]))\">" + esc(s.step.title) + "</a> <span class=\"muted\">" + badges.joined(separator: " · ") + "</span></li>"
@@ -331,6 +337,8 @@ public enum ReviewPage {
             html += "<details class=\"outdated\" id=\"outdated-\(esc(s.step.id))\"><summary>Outdated comments (\(outdated.count))</summary>"
             html += "<p class=\"muted\">The lines these comments were on changed, so they no longer have a place in the code.</p>" + outdated.map { thread($0, p, location: true, drafts, expansion: expansion) }.joined() + "</details>"
         }
+        if !s.step.isContent && p.readingCheckout { html += readingDiff }
+        html += checkoutError(p)
         // Threads and comment boxes of the step's context excerpts show there, not in the diff (#205).
         let excerpts = p.contextPlacements(step: s.step.id)
         var diffDrafts = drafts
@@ -356,7 +364,9 @@ public enum ReviewPage {
                                    excerpt: k, step: s.step.id, comments: p.comments.filter { excerpts[$0.comment.id] == k }, drafts: drafts, expansion: expansion)
         }
         let next = index + 1 < p.steps.count ? p.steps[index + 1].step.id : nil
-        html += "<div class=\"footer\">" + viewedControl(id: s.step.id, viewed: s.viewed, next: next) + "</div>"
+        if s.canMarkViewed {
+            html += "<div class=\"footer\">" + viewedControl(id: s.step.id, viewed: s.viewed, next: next) + "</div>"
+        }
         return html
     }
 
@@ -791,7 +801,7 @@ public enum ReviewPage {
     /// One diff row; `html` is its highlighted code, else the text is escaped plain.
     /// `excerpt` is the step's context excerpt the row is in (#205): its line links say so.
     static func row(_ row: ReviewRow, path: String, committed: Bool, focus: Bool, tag: (text: String, link: String?, dim: Bool)?, html: String? = nil, nav: (id: String, line: Int?)? = nil,
-                    excerpt: Int? = nil, edit: String = "") -> String {
+                    excerpt: Int? = nil, edit: String = "", id: String? = nil) -> String {
         let kind = row.kind == .added ? "add" : row.kind == .removed ? "del" : "ctx"
         let dim = tag?.dim == true && !focus ? " dim" : ""
         let old = row.oldLine.map(String.init) ?? "", new = row.kind == .removed ? "" : row.newLine.map(String.init) ?? ""
@@ -802,7 +812,8 @@ public enum ReviewPage {
         let sign = row.kind == .added ? "+" : row.kind == .removed ? "−" : " "
         let label = tag.map { t in t.link.map { "<a href=\"\($0)\">\(esc(t.text))</a>" } ?? esc(t.text) } ?? ""
         let navigation = nav.map { " data-nav=\"\(esc($0.id))\"" + ($0.line.map { " data-at=\"\($0)\"" } ?? "") } ?? ""
-        return "<tr class=\"r \(kind)\(dim)\" data-p=\"\(esc(path))\" data-k=\"\(committed ? "c" : "u")\" data-o=\"\(row.kind == .removed ? old : "")\" data-n=\"\(new)\"\(navigation)" + (excerpt.map { " data-x=\"\($0)\"" } ?? "") + ">"
+        let identifier = id.map { " id=\"\(esc($0))\"" } ?? ""
+        return "<tr\(identifier) class=\"r \(kind)\(dim)\" data-p=\"\(esc(path))\" data-k=\"\(committed ? "c" : "u")\" data-o=\"\(row.kind == .removed ? old : "")\" data-n=\"\(new)\"\(navigation)" + (excerpt.map { " data-x=\"\($0)\"" } ?? "") + ">"
             + "<td class=\"ln\">\(number(old))</td><td class=\"ln\">\(number(new))</td><td class=\"sg\">\(sign)</td><td class=\"cd\"\(wrapIndent(row.text))>\(html ?? code(row.text))</td><td class=\"tg\">\(edit)\(label)</td></tr>"
     }
 
@@ -891,13 +902,15 @@ public enum ReviewPage {
             html += editorLinks(p, path: context.file, line: start)
         }
         html += "</span></div>"
-        if start == 0 { html += "<div class=\"filenote\">This code changed after the guide was written; here it is as the guide quoted it.</div>" }
+        if !p.hasDiff { html += "<div class=\"filenote\">As quoted in the guide.</div>" }
+        else if start == 0 { html += "<div class=\"filenote\">This code changed after the guide was written; here it is as the guide quoted it.</div>" }
         html += "<table class=\"diff\">"
         let boxes = excerpt.flatMap { k in step.map { drafts.context(k, step: $0) } } ?? []
         for (k, text) in context.lines.enumerated() {
             let line = start > 0 ? start + k : nil
             let code = highlighted.flatMap { $0.indices.contains(k) ? $0[k] : nil }
-            html += row(ReviewRow(kind: .context, oldLine: nil, newLine: line, text: text, unit: nil, unitLine: nil), path: context.file, committed: line != nil, focus: true, tag: nil, html: code, excerpt: excerpt)
+            html += row(ReviewRow(kind: .context, oldLine: nil, newLine: line, text: text, unit: nil, unitLine: nil), path: context.file, committed: line != nil, focus: true,
+                        tag: nil, html: code, excerpt: excerpt, id: excerpt.map { "context-\($0)-line-\(k)" })
             // Threads and comment boxes sit under their last line, as in a diff.
             guard let line else { continue }
             for draft in boxes { if case .lines(_, _, _, let end) = draft.target, end == line { html += "<tr class=\"threadrow\"><td colspan=\"5\">" + composer(draft, drafts) + "</td></tr>" } }
@@ -927,7 +940,10 @@ public enum ReviewPage {
                 let lines = placed.range.map { $0.lowerBound == $0.upperBound ? "line \($0.lowerBound)" : "lines \($0.lowerBound)–\($0.upperBound)" }
                 // On a content step's text (#417): its Markdown source lines.
                 if anchor.isText { parts.append(placed.outdated ? esc(anchor.lineLabel.prefix(1).uppercased() + anchor.lineLabel.dropFirst()) + " (outdated)" : "Text " + (lines ?? "")) }
-                else { parts.append(esc(placed.path ?? anchor.file) + " " + (placed.outdated ? esc(anchor.lineLabel) + " (outdated)" : (anchor.side == "old" ? "removed " : "") + (lines ?? ""))) }
+                else {
+                    let label = placed.outdated ? anchor.lineLabel + " (outdated)" : (anchor.side == "old" ? "removed " : "") + (lines ?? anchor.lineLabel)
+                    parts.append(esc(placed.path ?? anchor.file) + " " + esc(label))
+                }
             }
             var place = parts.joined(separator: " · ")
             // The place opens the thread where it sits in the code (#247), unless only this list shows it.

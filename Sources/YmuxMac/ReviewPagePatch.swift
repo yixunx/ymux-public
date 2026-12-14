@@ -142,6 +142,35 @@ import YmuxCore
         x: editor.scrollLeft, y: editor.scrollTop
     };
 
+    // Updating a saved paragraph can turn an inline code span into a link.
+    // Keep its text selection even if WebKit had to replace an endpoint node.
+    function textPosition(node, offset) {
+        const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+        const block = element?.closest('p, li, h1, h2, h3, h4, td.cd, pre');
+        if (!block || !main.contains(block)) return null;
+        const prefix = new Range();
+        prefix.setStart(block, 0);
+        prefix.setEnd(node, offset);
+        return {block, offset: prefix.toString().length};
+    }
+    function textEndpoint(position) {
+        if (!position?.block.isConnected) return null;
+        const walker = document.createTreeWalker(position.block, NodeFilter.SHOW_TEXT);
+        let offset = position.offset;
+        while (walker.nextNode()) {
+            const node = walker.currentNode;
+            if (offset <= node.length) return [node, offset];
+            offset -= node.length;
+        }
+        return null;
+    }
+    const pageSelection = !editor && window.getSelection();
+    const selectedRange = pageSelection && !pageSelection.isCollapsed ? pageSelection.getRangeAt(0) : null;
+    const selectedText = selectedRange?.toString();
+    const selectedStart = selectedRange && textPosition(selectedRange.startContainer, selectedRange.startOffset);
+    const selectedEnd = selectedRange && textPosition(selectedRange.endContainer, selectedRange.endOffset);
+    const backwards = selectedRange && (pageSelection.anchorNode !== selectedRange.startContainer || pageSelection.anchorOffset !== selectedRange.startOffset);
+
     function attributes(node, next) {
         const current = node.classList.contains('cur');
         const keep = name => (name === 'open' && node.tagName === 'DETAILS')
@@ -212,6 +241,16 @@ import YmuxCore
             next.setSelectionRange(selection.start, selection.end, selection.direction);
             next.scrollLeft = selection.x;
             next.scrollTop = selection.y;
+        }
+    }
+    if (selectedText && (!pageSelection.rangeCount || pageSelection.getRangeAt(0).toString() !== selectedText)) {
+        const start = textEndpoint(selectedStart);
+        const end = textEndpoint(selectedEnd);
+        if (start && end) {
+            const next = new Range();
+            next.setStart(...start);
+            next.setEnd(...end);
+            if (next.toString() === selectedText) pageSelection.setBaseAndExtent(...(backwards ? end : start), ...(backwards ? start : end));
         }
     }
     const revealed = options.reveal ? reveal(options.reveal) : null;

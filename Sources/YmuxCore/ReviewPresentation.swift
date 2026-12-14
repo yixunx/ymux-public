@@ -246,6 +246,7 @@ public struct ReviewPresentation {
         public var step: ReviewStep
         public var fingerprint: String
         public var viewed: Bool
+        public var canMarkViewed: Bool
         /// Marked viewed before, but its content changed since.
         public var changed: Bool
         public var lineCount: Int
@@ -263,6 +264,11 @@ public struct ReviewPresentation {
     public var guide: ReviewGuide
     public var version: ReviewGuideVersion
     public var source: ReviewSource
+    /// The saved guide is visible while its first checkout read runs.
+    public let readingCheckout: Bool
+    /// An actual diff was read. An empty diff can still be a successful read.
+    public var hasDiff: Bool { !readingCheckout && source.error == nil }
+
     public var assignment: ReviewGuides.Assignment
     public var steps: [StepState]
     public var summaryFingerprint: String
@@ -382,17 +388,33 @@ public struct ReviewPresentation {
 
     public var viewedCount: Int { steps.filter(\.viewed).count }
 
+    /// Builds the first page entirely from persisted guide data. A missing or
+    /// unreadable checkout is reported by the separate source read.
+    public init?(guide: ReviewGuide, version number: Int?) {
+        guard let version = guide.version(number) else { return nil }
+        let source = ReviewSource(guideID: guide.id, version: version.number, isLatest: version.number == guide.latest?.number,
+                                  worktree: guide.worktree, head: version.head)
+        self.init(guide: guide, source: source, readingCheckout: true)
+    }
+
     public init(guide: ReviewGuide, source: ReviewSource) {
+        self.init(guide: guide, source: source, readingCheckout: false)
+    }
+
+    private init(guide: ReviewGuide, source: ReviewSource, readingCheckout: Bool) {
         self.guide = guide
         let version = guide.version(source.version) ?? guide.latest!
-        self.version = version; self.source = source
-        assignment = ReviewGuides.assign(version, to: source.diff, head: source.head, lines: { source.contents[$0] })
+        self.version = version; self.source = source; self.readingCheckout = readingCheckout
+        let diff = source.diff
+        let hasDiff = !readingCheckout && source.error == nil
+        assignment = hasDiff ? ReviewGuides.assign(version, to: diff, head: source.head, lines: { source.contents[$0] }) : ReviewGuides.Assignment()
         summaryFingerprint = ReviewGuides.summaryFingerprint(version)
         summaryViewed = guide.viewed["summary"] == summaryFingerprint
         summaryOpenComments = guide.comments.filter { $0.isOnSummary && $0.isOpenThread }.count
-        let diff = source.diff
-        let marks = ReviewTestCode.resolve(version.testMarks, diff: diff, carried: assignment.carried)
-        lineSplit = ReviewTestCode.split(diff, contents: { source.contents[$0] }, units: marks.units, files: marks.files)
+        if hasDiff {
+            let marks = ReviewTestCode.resolve(version.testMarks, diff: diff, carried: assignment.carried)
+            lineSplit = ReviewTestCode.split(diff, contents: { source.contents[$0] }, units: marks.units, files: marks.files)
+        }
         comments = guide.comments.map { comment in
             guard let anchor = comment.anchor else { return PlacedComment(comment: comment, path: nil, range: nil, outdated: false) }
             // On a content step's text (#417): its lines in the shown version's step.
@@ -401,6 +423,7 @@ public struct ReviewPresentation {
                 return PlacedComment(comment: comment, path: nil, range: range, outdated: range == nil)
             }
             if source.error != nil { return PlacedComment(comment: comment, path: anchor.file, range: nil, outdated: true) }
+            if readingCheckout { return PlacedComment(comment: comment, path: anchor.file, range: nil, outdated: false) }
             let range = ReviewGuides.reanchor(anchor, diff: diff, headLines: { source.contents[$0] })
             return PlacedComment(comment: comment, path: ReviewGuides.anchorPath(anchor, diff: diff), range: range, outdated: range == nil)
         }
@@ -419,11 +442,12 @@ public struct ReviewPresentation {
         steps = version.steps.enumerated().map { index, step in
             let fingerprint = ReviewGuides.fingerprint(step, diff: diff, carried: assignment.carried)
             let mark = guide.viewed[step.id]
-            let lines = ReviewGuides.stepLines(step, diff: diff, carried: assignment.carried).values.reduce(0, +)
+            let lines = hasDiff ? ReviewGuides.stepLines(step, diff: diff, carried: assignment.carried).values.reduce(0, +) : 0
             let open = comments.filter { $0.comment.stepID == step.id && $0.comment.isOpenThread }.count
-            let viewed = ReviewGuides.isViewed(mark, step, diff: diff, carried: assignment.carried)
-            return StepState(number: index + 1, step: step, fingerprint: fingerprint, viewed: viewed, changed: mark != nil && !viewed,
-                             lineCount: lines, lost: assignment.lost[index], openComments: open)
+            let canMarkViewed = hasDiff || step.isContent
+            let viewed = canMarkViewed && ReviewGuides.isViewed(mark, step, diff: diff, carried: assignment.carried)
+            return StepState(number: index + 1, step: step, fingerprint: fingerprint, viewed: viewed, canMarkViewed: canMarkViewed,
+                             changed: canMarkViewed && mark != nil && !viewed, lineCount: lines, lost: hasDiff ? assignment.lost[index] : 0, openComments: open)
         }
     }
 
@@ -505,6 +529,7 @@ public struct ReviewPresentation {
             return "Text " + (range.lowerBound == range.upperBound ? "line \(range.lowerBound)" : "lines \(range.lowerBound)–\(range.upperBound)")
         }
         let name = ((thread.path ?? anchor.file) as NSString).lastPathComponent
+        if readingCheckout { return name + " " + anchor.lineLabel }
         guard !thread.outdated, let range = thread.range else { return name + " (outdated)" }
         return name + ":" + (range.lowerBound == range.upperBound ? "\(range.lowerBound)" : "\(range.lowerBound)–\(range.upperBound)") + (anchor.side == "old" ? " (removed)" : "")
     }

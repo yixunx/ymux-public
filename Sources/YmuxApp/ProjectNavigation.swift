@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import YmuxCore
+import YmuxMac
 
 /// A separate key window keeps the workspace's field editor/terminal focus intact.
 /// Unlike a sheet, ordering this panel has no presentation or dismissal transition.
@@ -14,8 +15,9 @@ import YmuxCore
     /// first. Choosing a result leaves focus to `open` (it moves into the result);
     /// cancelling restores the previous focus.
     func show(parent: NSWindow, model: any WorkspaceHost, recent: [String] = [], current: String? = nil, open: @escaping (NavigationTarget) -> Void) {
-        if let panel { panel.makeKeyAndOrderFront(nil); return }
-        if !parent.isVisible { parent.makeKeyAndOrderFront(nil) }
+        let presentation: WindowPresentation = NSApp.isActive ? .userInitiated : .automatic
+        if let panel { presentation.show(panel); return }
+        if !parent.isVisible { presentation.show(parent) }
         self.parent = parent
         previousResponder = parent.firstResponder
         if let editor = previousResponder as? NSTextView, editor.isFieldEditor {
@@ -38,10 +40,10 @@ import YmuxCore
         panel.setFrameOrigin(NSPoint(x: frame.midX - panel.frame.width / 2, y: frame.midY - panel.frame.height / 2))
         self.panel = panel
         parent.addChildWindow(panel, ordered: .above)
-        panel.makeKeyAndOrderFront(nil)
+        presentation.show(panel)
         host.layoutSubtreeIfNeeded()
         // Set native focus synchronously, before the next keyboard event can arrive.
-        if let field = editableField(in: host) { panel.makeFirstResponder(field) }
+        if presentation.allowsKeyWindow(), let field = editableField(in: host) { panel.makeFirstResponder(field) }
     }
     func close(restoreFocus restore: Bool = true) {
         guard let panel else { return }
@@ -66,7 +68,7 @@ import YmuxCore
     }
 }
 private final class QuickSwitcherPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { WindowPresentation.allowsAuxiliaryFocus }
     override var canBecomeMain: Bool { false }
 }
 private struct QuickSwitcherContent: View {

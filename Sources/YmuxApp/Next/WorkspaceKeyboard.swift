@@ -4,6 +4,7 @@ import Combine
 import WebKit
 import YmuxCore
 import YmuxCanvas
+import YmuxMac
 
 /// The five focus regions (⌘1–⌘5) plus the reply box (⌘R).
 enum FocusRegion: String, CaseIterable { case sidebar, discussion, canvas, artifacts, review, agent, reply }
@@ -297,6 +298,10 @@ struct NavigationPlace: Equatable {
 
     func bringForward() {
         guard let window else { return }
+        guard WindowPresentation.automatic.allowsKeyWindow() else {
+            if !window.isVisible { window.orderBack(nil) }
+            return
+        }
         if !window.isVisible || !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
         if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
     }

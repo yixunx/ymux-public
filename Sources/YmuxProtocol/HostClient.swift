@@ -24,7 +24,7 @@ public actor HostClient {
         case setBackground(HostAPI.GoalBackground)
         /// Send it only to a host that supports .goalBackgroundDismiss.
         case dismissBackgroundProblem(HostAPI.BackgroundProblemDismissal)
-        /// Send it only to a host that supports `.goalFreshLead`.
+        /// Requires .goalFreshLead and, for threshold edits, .goalFreshLeadThreshold.
         case setFreshLead(HostAPI.GoalFreshLead)
         /// Send it only to a host that supports `.goalGroups` (#373).
         case setGroup(HostAPI.GoalGroupChange)
@@ -408,6 +408,12 @@ public actor HostClient {
         guard supports(.modelSettings) else { return false }
         let _: HostAPI.CommandResult = try await call(.settingsSetModels, settings)
         return true
+    }
+
+    /// Older hosts keep their own default and never see this method.
+    public func setFreshLeadDefault(_ threshold: Int) async throws {
+        guard supports(.goalFreshLead), supports(.goalFreshLeadThreshold), protocolVersion >= 2 else { return }
+        let _: HostAPI.CommandResult = try await call(.settingsSetFreshLeadThreshold, HostAPI.FreshLeadDefault(threshold: threshold))
     }
 
     /// Supplies the viewing Mac's terminal background (#337). Old hosts receive nothing.

@@ -1,6 +1,7 @@
 import AppKit
 import WebKit
 import YmuxCore
+import YmuxMac
 import YmuxProtocol
 import YmuxInlineApps
 
@@ -207,6 +208,7 @@ import YmuxInlineApps
     // MARK: Dialogs
 
     static func present(_ alert: NSAlert, in window: NSWindow?) async -> NSApplication.ModalResponse {
+        guard !WindowPresentation.staysBehind else { return .cancel }
         guard let window else { return alert.runModal() }
         return await withCheckedContinuation { continuation in alert.beginSheetModal(for: window) { continuation.resume(returning: $0) } }
     }

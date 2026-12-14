@@ -26,6 +26,29 @@ def katex_fixture(root):
 
 
 class DistributionTests(unittest.TestCase):
+    def test_dev_launch_stays_foreground_unless_background_is_requested(self):
+        target = Path('/fixture/ymux Dev.app')
+        background = ('open', '-g', '--env', 'YMUX_STAY_BEHIND=1')
+        for flags, environment, open_args in [
+            ([], {}, ('open', target)),
+            (['--background'], {}, (*background, target)),
+            (['--background'], {'YMUX_DATA_DIR': '/fixture/Dev data'},
+             (*background, '--env', 'YMUX_DATA_DIR=/fixture/Dev data', target)),
+        ]:
+            with self.subTest(flags=flags, environment=environment), patch.dict(os.environ, environment, clear=True), \
+                 patch.object(sys, 'argv', ['distribute.py', 'dev', '--launch', *flags]), \
+                 patch.object(d, 'install', return_value=target), patch.object(d, 'output', return_value=''), \
+                 patch.object(d, 'run') as run:
+                d.main()
+                run.assert_called_once_with(*open_args)
+
+    def test_dev_background_requires_launch(self):
+        with patch.object(sys, 'argv', ['distribute.py', 'dev', '--background']), \
+             patch.object(d, 'install') as install, patch('sys.stderr'), self.assertRaises(SystemExit) as caught:
+            d.main()
+        self.assertEqual(caught.exception.code, 2)
+        install.assert_not_called()
+
     def test_requirement_must_be_present(self):
         result = subprocess.CompletedProcess([], 0, '', 'Executable=/tmp/test.app\n')
         with patch.object(d, 'run', return_value=result), self.assertRaisesRegex(RuntimeError, 'Cannot determine'):

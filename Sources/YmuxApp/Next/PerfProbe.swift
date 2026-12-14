@@ -32,8 +32,16 @@ import YmuxMac
         }
         defer { finish() }
         NSApp.windows.first { $0.frame.width > 600 }?.setContentSize(NSSize(width: 1440, height: 900))
-        if env["YMUX_PERF_SWITCH"] != nil { await switching(model: model, open: open, log: log); return }
-        if let rounds = env["YMUX_PERF_GOALSWITCH"].flatMap(Int.init) { await goalSwitching(model: model, rounds: rounds, log: log); return }
+        let switchesWithKeys = env["YMUX_PERF_SWITCH"] != nil
+        if !switchesWithKeys, let rounds = env["YMUX_PERF_GOALSWITCH"].flatMap(Int.init) {
+            await goalSwitching(model: model, rounds: rounds, log: log); return
+        }
+        // These two modes send events through AppKit's key window. Keep their
+        // timings comparable by skipping them when the harness stays behind.
+        guard WindowPresentation.automatic.allowsKeyWindow() else {
+            log("SKIP keyboard probe requires a key window (YMUX_STAY_BEHIND=1)"); return
+        }
+        if switchesWithKeys { await switching(model: model, open: open, log: log); return }
         guard let goal = (model.state.goals ?? []).max(by: { ($0.ledgerEntries?.count ?? 0) < ($1.ledgerEntries?.count ?? 0) }) else { log("FAIL no goal"); return }
         open(goal.id)
         // Workers on the large goal run turns for the whole probe.
@@ -122,7 +130,7 @@ import YmuxMac
                 } else {
                     view = try EmbeddedTerminalView(command: "/bin/sh -c " + CodexHost.quote(PerfProbe.terminalScript), cwd: NSHomeDirectory(), provider: .claude)
                 }
-                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+                let window = AuxiliaryWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 window.contentView = view
                 if let s = (NSScreen.main)?.visibleFrame { window.setFrameOrigin(NSPoint(x: s.maxX - 24, y: s.minY - window.frame.height + 24)) }
@@ -380,7 +388,7 @@ import YmuxMac
     /// Sidebar arrow keys (#138): how long each ↓/↑ waits behind the main thread
     /// while stepping through goals, how soon the last goal's discussion shows
     /// after a burst, and how long a single step takes to show its goal.
-    static func switching(model: Coordinator, open: (String) -> Void, log: (String) -> Void) async {
+    private static func switching(model: Coordinator, open: (String) -> Void, log: (String) -> Void) async {
         func views(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap(views) }
         let window = NSApp.windows.first { $0.frame.width > 600 }
         guard let window, let outline = window.contentView.map(views)?.compactMap({ $0 as? NSOutlineView }).first else { log("FAIL no sidebar"); return }
@@ -487,8 +495,10 @@ extension PerfProbe {
         func views(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap(views) }
         let env = ProcessInfo.processInfo.environment
         guard let window = NSApp.windows.first(where: { $0.frame.width > 600 }), let select = sidebarSelect else { log("FAIL no window"); return }
-        // On screen (WebKit paints only visible pages) but without taking focus.
-        window.orderFrontRegardless()
+        // WebKit needs an unoccluded window for paint timings. Keep the
+        // owner's foreground windows above Dev when the harness stays behind.
+        if WindowPresentation.staysBehind { window.orderBack(nil) }
+        else { window.orderFrontRegardless() }
         let goals = model.state.goals ?? []
         let rich = goals.filter { $0.title.hasPrefix("Switch goal") }
         let padding = goals.filter { $0.title.hasPrefix("Padding goal") }.prefix(2)

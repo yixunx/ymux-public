@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import GhosttyKit
 import YmuxCore
+import YmuxMac
 import YmuxCanvas
 
 /// The text/plain entry of Ghostty clipboard contents (binary-safe, not NUL-terminated).
@@ -112,7 +113,7 @@ final class TerminalRuntime {
             guard let raw else { return }
             let view = Unmanaged<EmbeddedTerminalView>.fromOpaque(raw).takeUnretainedValue()
             guard let surface = view.surface else { return }
-            guard let confirm else { ghostty_surface_deny_clipboard_request(surface, state); return }
+            guard let confirm, !WindowPresentation.staysBehind else { ghostty_surface_deny_clipboard_request(surface, state); return }
             let text = plainText(confirm.pointee.contents, confirm.pointee.contents_len)
             let available = (0..<confirm.pointee.available_len).compactMap { confirm.pointee.available?[$0].map { String(cString: $0) } }
             let alert = NSAlert(); alert.messageText = "Allow this terminal to read the clipboard?"
@@ -123,6 +124,7 @@ final class TerminalRuntime {
         runtime.write_clipboard_cb = { _, _, content, count, confirm in
             guard let text = plainText(content, count) else { return }
             if confirm {
+                guard !WindowPresentation.staysBehind else { return }
                 let alert = NSAlert(); alert.messageText = "Allow this terminal to replace the clipboard?"
                 alert.addButton(withTitle: "Allow"); alert.addButton(withTitle: "Cancel")
                 guard alert.runModal() == .alertFirstButtonReturn else { return }

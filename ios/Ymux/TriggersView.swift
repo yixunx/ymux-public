@@ -152,6 +152,13 @@ struct TriggerApprovalView: View {
             Section("Runs") {
                 Text(version.settingsSummary).font(.caption.monospaced())
                 if !version.isBuiltin { Text(version.shebang).font(.caption.monospaced()) }
+                if let env = version.env {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Host environment passed to the script").font(.caption.weight(.semibold))
+                        Text(env.joined(separator: ", ")).font(.subheadline.monospaced()).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 if !trigger.waits.isEmpty {
                     ForEach(trigger.waits) { wait in
                         NavigationLink(value: wait.goalID) {

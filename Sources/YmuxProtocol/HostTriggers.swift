@@ -48,6 +48,8 @@ extension HostAPI {
         public var title: String
         public var description: String
         public var params: [TriggerParam]
+        /// Requested host variable names. Values never travel over the host API.
+        public var env: [String]?
         public var everySeconds: Int
         public var minEverySeconds: Int
         /// settled or immediate.
@@ -63,8 +65,8 @@ extension HostAPI {
         /// Why the user rejected or revoked it, or what replaced it.
         public var reason: String?
         public init(version: String, status: String, title: String, description: String, params: [TriggerParam], everySeconds: Int, minEverySeconds: Int, wake: String, removalsWake: Bool, timeoutSeconds: Int,
-                    script: String? = nil, proposedAt: Date? = nil, proposedByGoalID: String? = nil, proposedByGoalTitle: String? = nil, decidedAt: Date? = nil, reason: String? = nil) {
-            self.version = version; self.status = status; self.title = title; self.description = description; self.params = params
+                    env: [String]? = nil, script: String? = nil, proposedAt: Date? = nil, proposedByGoalID: String? = nil, proposedByGoalTitle: String? = nil, decidedAt: Date? = nil, reason: String? = nil) {
+            self.version = version; self.status = status; self.title = title; self.description = description; self.params = params; self.env = env
             self.everySeconds = everySeconds; self.minEverySeconds = minEverySeconds; self.wake = wake; self.removalsWake = removalsWake; self.timeoutSeconds = timeoutSeconds
             self.script = script; self.proposedAt = proposedAt; self.proposedByGoalID = proposedByGoalID; self.proposedByGoalTitle = proposedByGoalTitle
             self.decidedAt = decidedAt; self.reason = reason
@@ -155,6 +157,8 @@ extension HostAPI {
         public var decision: String
         public var reason: String?
         public var requestID: String
+        /// An older client can decode the version but can't show its requested variables.
+        public var understandsEnv: Bool?
         public init(id: String, version: String, decision: String, reason: String? = nil, requestID: String) {
             self.id = id; self.version = version; self.decision = decision; self.reason = reason; self.requestID = requestID
         }
@@ -169,6 +173,7 @@ extension HostAPI {
         public var args: [String: JSONValue]?
         public var goalID: String?
         public var checkID: String?
+        public var understandsEnv: Bool?
         public init(id: String, version: String, args: [String: JSONValue]? = nil, goalID: String? = nil, checkID: String? = nil) {
             self.id = id; self.version = version; self.args = args; self.goalID = goalID; self.checkID = checkID
         }
@@ -202,6 +207,7 @@ extension HostAPI.TriggerVersion {
         var lines = ["title: " + title]
         lines += description.split(separator: "\n", omittingEmptySubsequences: false).enumerated().map { ($0.offset == 0 ? "description: " : "  ") + $0.element }
         lines += ["every_seconds: \(everySeconds)", "min_every_seconds: \(minEverySeconds)", "wake: " + wake, "removals_wake: \(removalsWake)", "timeout_seconds: \(timeoutSeconds)"]
+        if let env { lines.append("env: " + env.joined(separator: ", ")) }
         lines += params.map { "param " + $0.summary + ($0.description.isEmpty ? "" : ": " + $0.description) }
         lines.append("script:")
         lines += (script ?? "").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -245,11 +251,15 @@ extension HostClient {
     /// The user's decision on exactly `version`. A repeat with the same `requestID` is answered `duplicate`.
     public func decideTrigger(id: String, version: String, decision: String, reason: String? = nil, requestID: String = UUID().uuidString) async throws -> HostAPI.CommandResult {
         guard supports(.triggers) else { throw HostAPI.Failure(.unknownMethod, "Update ymux on your Mac to approve triggers from here") }
-        return try await call(.triggerDecide, HostAPI.TriggerDecision(id: id, version: version, decision: decision, reason: reason, requestID: requestID))
+        var request = HostAPI.TriggerDecision(id: id, version: version, decision: decision, reason: reason, requestID: requestID)
+        if supports(.triggerEnv) { request.understandsEnv = true }
+        return try await call(.triggerDecide, request)
     }
     /// Runs a version once; the host waits for the script (at most 300 s).
     public func runTriggerOnce(_ run: HostAPI.TriggerRunOnce) async throws -> HostAPI.TriggerRunResult {
         guard supports(.triggers) else { throw HostAPI.Failure(.unknownMethod, "Update ymux on your Mac to run triggers from here") }
-        return try await call(.triggerRunOnce, run, timeout: 330)
+        var request = run
+        if supports(.triggerEnv) { request.understandsEnv = true }
+        return try await call(.triggerRunOnce, request, timeout: 330)
     }
 }

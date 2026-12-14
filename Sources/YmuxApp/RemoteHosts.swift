@@ -21,6 +21,7 @@ import YmuxMac
     var onAdd: ((RemoteHost) -> Void)?
     /// Sends Settings → Models to the hosts when they change (#273).
     private var modelSync: AnyCancellable?
+    private var freshLeadSync: AnyCancellable?
     /// Gives the hosts' views this Mac's appearance settings when they change (#305).
     private var appearanceSync: AnyCancellable?
     /// Rebuilds the hosts' projections when this Mac's groups change (#373).
@@ -61,6 +62,12 @@ import YmuxMac
         modelSync = local.$state.map(\.settings).removeDuplicates { $0.modelsForRemoteHosts == $1.modelsForRemoteHosts && $0.remotePiModels == $1.remotePiModels }
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] settings in self?.hosts.forEach { $0.syncModelSettings(settings.modelsForRemoteHost($0.config.id)) } }
+        freshLeadSync = local.$state.map(\.settings.newBackgroundGoalThreshold).removeDuplicates().dropFirst()
+            .sink { [weak self] threshold in
+                for host in self?.hosts ?? [] where host.link == .connected {
+                    Task { await host.syncFreshLeadDefault(threshold) }
+                }
+            }
         // A remote goal's pages follow this Mac's theme and text sizes at once, as local ones do
         // (#305): its view carries them, and otherwise kept the old ones until the host changed.
         appearanceSync = local.$state.map(\.settings).removeDuplicates { $0.clientAppearance == $1.clientAppearance }

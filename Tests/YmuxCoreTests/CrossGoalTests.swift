@@ -41,6 +41,40 @@ final class CrossGoalTests: XCTestCase {
     }
     @MainActor private func close(_ w: World) { w.c.client.disconnect(); withExtendedLifetime(w.peer) {}; try? FileManager.default.removeItem(at: w.root) }
 
+    @MainActor func testFreshLeadEditsAreScopedAndDoNotConsumeAnotherLeadsPendingEvents() async throws {
+        let w = try await world(); defer { close(w) }
+        let a = try lead(w, w.a), b = try lead(w, w.b)
+        let goal = try XCTUnwrap(w.c.view.goal(w.a.id))
+        let edit: Object = ["goal_id": goal.id, "expected_revision": goal.revision, "fresh_lead": true, "fresh_lead_threshold": 150_000]
+        let other = await call(w, b, "ymux_update_goal", edit)
+        XCTAssertFalse(other.ok)
+        let own = await call(w, a, "ymux_update_goal", edit)
+        XCTAssertTrue(own.ok, own.text)
+        XCTAssertEqual(own.value["fresh_lead"] as? Bool, true)
+        XCTAssertEqual(own.value["fresh_lead_threshold"] as? Int, 150_000)
+        w.c.queueGoalReview(goal.id, reason: "Pending for the lead")
+        let before = try XCTUnwrap(w.c.view.goal(goal.id))
+        XCTAssertEqual(before.reviewState, "pending")
+        let stale = await call(w, w.front, "ymux_update_goal", edit)
+        XCTAssertFalse(stale.ok)
+        var update: Object = ["goal_id": goal.id, "expected_revision": before.revision, "fresh_lead_threshold": 100_000]
+        update["ledger_message"] = "Posting for the lead"
+        let mixed = await call(w, w.front, "ymux_update_goal", update)
+        XCTAssertFalse(mixed.ok)
+        update["ledger_message"] = nil
+        let manager = await call(w, w.front, "ymux_update_goal", update)
+        XCTAssertTrue(manager.ok, manager.text)
+        let after = try XCTUnwrap(w.c.view.goal(goal.id))
+        XCTAssertEqual(after.freshLead, true)
+        XCTAssertEqual(after.freshLeadThreshold, 100_000)
+        XCTAssertEqual(after.reviewState, "pending")
+        XCTAssertEqual(after.reviewEvents, before.reviewEvents)
+        XCTAssertEqual(after.ledgerEntries, before.ledgerEntries)
+        XCTAssertEqual(after.revision, before.revision + 1)
+        let read = await call(w, a, "ymux_read_goal", ["goal_id": goal.id])
+        XCTAssertEqual(read.value["fresh_lead_threshold"] as? Int, 100_000)
+    }
+
     // MARK: #440
 
     @MainActor func testALeadReadsEveryGoalOnThisMacButChangesOnlyItsOwn() async throws {

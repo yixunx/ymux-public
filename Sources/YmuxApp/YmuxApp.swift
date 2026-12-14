@@ -108,7 +108,9 @@ enum AppVersion {
         do { model = try Coordinator(directory: base, ymuxVersion: AppVersion.version) }
         catch {
             let alert = NSAlert(); alert.messageText = "Cannot open ymux"; alert.informativeText = error.localizedDescription
-            alert.runModal(); NSApp.terminate(nil); return
+            if WindowPresentation.staysBehind { NSLog("%@: %@", alert.messageText, alert.informativeText) }
+            else { alert.runModal() }
+            NSApp.terminate(nil); return
         }
         #if DEBUG || YMUX_PROBE
         // Restore-timing checks compare concurrency levels (docs/development.md).
@@ -207,7 +209,7 @@ enum AppVersion {
         let workspace = openWorkspace(primary: false)
         if let frame, let w = workspace.window { w.setFrame(frame, display: false); w.setFrameTopLeftPoint(w.cascadeTopLeft(from: NSPoint(x: frame.minX, y: frame.maxY))) }
         else { workspace.window?.center() }
-        workspace.window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        WindowPresentation.automatic.show(workspace.window, activateApp: true)
     }
     private func activate(_ workspace: WorkspaceWindow) {
         guard let model, activeWorkspace !== workspace, workspaces.contains(where: { $0 === workspace }) else { return }
@@ -247,7 +249,7 @@ enum AppVersion {
     }
     /// The highlight helpers stop with the app, even mid-job (#188 RV23-3).
     func applicationWillTerminate(_ notification: Notification) { ReviewHighlight.shutdown(); control?.stop() }
-    @objc func showWorkspace() { window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+    @objc func showWorkspace() { WindowPresentation.automatic.show(window, activateApp: true) }
     /// The global hotkey (#139): from another app it brings ymux forward; with
     /// ymux in front and its window showing, it hides ymux, as xmux does.
     func toggleFromHotkey() {
@@ -256,10 +258,11 @@ enum AppVersion {
             NSApp.unhide(nil); window?.deminiaturize(nil)
             // As in xmux: activating the app itself, which works from a background hotkey.
             NSRunningApplication.current.activate(options: [.activateAllWindows])
-            showWorkspace()
+            WindowPresentation.userInitiated.show(window, activateApp: true)
         }
     }
     @objc func showAbout() {
+        guard !WindowPresentation.staysBehind || NSApp.isActive else { return }
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationIcon: NSApp.applicationIconImage as Any,
             .applicationName: AppVersion.name,
@@ -269,7 +272,8 @@ enum AppVersion {
         ])
     }
     @objc func showSettings() {
-        if let model { NextSettingsWindow.shared.show(model: model) }
+        let presentation: WindowPresentation = NSApp.isActive ? .userInitiated : .automatic
+        if let model { NextSettingsWindow.shared.show(model: model, presentation: presentation) }
     }
     @objc func showQuickSwitcher() {
         guard let window, let model else { return }
@@ -307,7 +311,16 @@ enum AppVersion {
         default: return true
         }
     }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showWorkspace(); return true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // A Dock click activates ymux through macOS. A background `open -g` can
+        // also send a reopen event, so keep an inactive instance behind.
+        if WindowPresentation.staysBehind {
+            if sender.isActive { WindowPresentation.userInitiated.show(window) }
+            else if !flag { WindowPresentation.automatic.show(window) }
+            return false
+        }
+        showWorkspace(); return true
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
@@ -321,7 +334,11 @@ enum AppVersion {
         // A restart from the phone asked there (#289); it quits as the question's quit
         // button would, with no question on the Mac that nobody may be there to answer.
         let remote = restart.isRemote
-        if let question = plan.question, !remote {
+        let confirm = WindowPresentation.shouldConfirmQuit(remote: remote)
+        if let question = plan.question, WindowPresentation.staysBehind {
+            NSLog("ymux background quit: %@. Proceeding without prompting.", question.title)
+        }
+        if let question = plan.question, confirm {
             let alert = NSAlert()
             alert.messageText = question.title
             alert.informativeText = question.text
@@ -344,7 +361,8 @@ enum AppVersion {
                 let alert = NSAlert(); alert.messageText = "Shutdown could not be confirmed"
                 alert.informativeText = "\(error.localizedDescription)\n\nYou can still quit ymux. Work may continue if its service cannot be stopped. Quitting does not delete conversations. Reconnect and inspect uncertain outcomes before resending work."
                 alert.addButton(withTitle: "Keep running"); alert.addButton(withTitle: "Quit anyway")
-                guard remote || alert.runModal() == .alertSecondButtonReturn else {
+                if WindowPresentation.staysBehind { NSLog("ymux background quit: shutdown unconfirmed. Saving and quitting anyway.") }
+                guard !confirm || alert.runModal() == .alertSecondButtonReturn else {
                     self.restart.cancel()
                     self.terminals?.closeAbandoned()
                     self.quitting = false; model.startMaintenance(); sender.reply(toApplicationShouldTerminate: false); return

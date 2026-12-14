@@ -11,7 +11,7 @@ import XCTest
     private struct World { let c: Coordinator; let root: URL; let lead: Session; let goalID: String; let calls: URL; let runs: URL }
 
     /// A goal with a pull request watch, an issue watch and an approved script trigger, each at 60 s.
-    private func world(script: String = "echo same", timeout: Int? = nil, prPoll: String? = nil) throws -> World {
+    private func world(script: String = "echo same", env: [String] = [], timeout: Int? = nil, prPoll: String? = nil) throws -> World {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ymux-watch-schedule-" + UUID().uuidString)
         roots.append(root)
         let project = root.appendingPathComponent("projects/work")
@@ -46,6 +46,7 @@ import XCTest
         let runs = root.appendingPathComponent("runs.log")
         var proposal: Object = ["id": "count.runs", "title": "Counts runs", "description": "Prints one line; counts its runs.",
                                 "script": "#!/bin/sh\necho run >> '\(runs.path)'\n\(script)\n", "params": [] as [Object]]
+        if !env.isEmpty { proposal["env"] = env }
         if let timeout { proposal["timeout_seconds"] = timeout }
         let proposed = try c.proposeTrigger(lead, args: proposal)
         try c.decideTrigger(id: "count.runs", version: string(proposed["version"]), decision: .approve)
@@ -172,6 +173,38 @@ import XCTest
         w.c.applyTriggerPoll(key, version: entry.version.version, result: .success(["same"]), startedAt: now, now: now)
         w.c.applyTriggerPoll(key, version: entry.version.version, result: .success(["same", "new line"]), startedAt: now, now: now)
         try await acceptWake(w, matching: "+ new line")
+    }
+
+    func testTriggerEnvironmentStaysOutOfTheWakePromptAndStoredData() async throws {
+        let name = "FIXTURE_469_MARKER", marker = UUID().uuidString
+        setenv(name, marker, 1); defer { unsetenv(name) }
+        let w = try world(script: """
+        test "${#FIXTURE_469_MARKER}" = 36 || exit 1
+        if test -e seen; then echo ready; else touch seen; echo waiting; fi
+        """, env: [name])
+        let c = w.c
+        await prepareIdleLead(w)
+        c.scriptTriggerTick()
+        try await waitUntil { c.pullRequestPollsRunning.isEmpty }
+        let check = try XCTUnwrap(c.state.goals?[0].checks.last)
+        XCTAssertEqual(check.trigger?.watch.baseline, ["waiting"])
+        c.pollPullRequestWatchNow(goalID: w.goalID, checkID: check.id)
+        try await waitUntil { c.claudeCommands[w.lead.id]?.first != nil }
+        let prompt = try XCTUnwrap(c.claudeCommands[w.lead.id]?.first?["text"] as? String)
+        XCTAssertFalse(prompt.contains(marker))
+        try await acceptWake(w, matching: "+ ready")
+        try c.persist("test.triggerEnvironment")
+        c.flushSaves()
+        let needle = Data(marker.utf8)
+        XCTAssertNil(try JSONEncoder().encode(c.triggerList()).range(of: needle))
+        XCTAssertNil(try JSONSerialization.data(withJSONObject: c.triggerTool("ymux_list_triggers", session: w.lead, args: ["include_script": true])).range(of: needle))
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: w.root, includingPropertiesForKeys: [.isRegularFileKey]))
+        var scanned = Set<String>()
+        for case let file as URL in files.allObjects where try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
+            scanned.insert(file.lastPathComponent)
+            XCTAssertNil(try Data(contentsOf: file).range(of: needle), file.lastPathComponent)
+        }
+        XCTAssertTrue(scanned.isSuperset(of: ["ymux.sqlite", "ymux.sqlite-wal", "runs.log"]))
     }
 
     func testPollNowRetriesTheSameWakeWithoutDuplicatingDelivery() async throws {

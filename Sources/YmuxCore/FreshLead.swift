@@ -30,6 +30,13 @@ extension Goal {
     public static let freshLeadDefaultThreshold = 200_000
     /// What `ymux_update_goal` accepts: near a fresh lead's own size, every idle would replace it.
     static let freshLeadThresholdRange = 100_000...2_000_000
+
+    static func validatedFreshLeadThreshold(_ value: Any) throws -> Int {
+        guard let tokens = value as? Int, freshLeadThresholdRange.contains(tokens) else {
+            throw YmuxError.message("fresh_lead_threshold is a number of tokens from \(freshLeadThresholdRange.lowerBound) to \(freshLeadThresholdRange.upperBound)")
+        }
+        return tokens
+    }
 }
 
 extension WorkspaceView {
@@ -53,15 +60,34 @@ enum ClaudeContextReading: Equatable { case tokens(Int), compacted }
     /// can start another turn by itself right after one ends (a queued message, the Stop hook).
     nonisolated static let freshLeadQuietPeriod: TimeInterval = 10
 
-    /// Start a Fresh Lead When Idle, from the goal menu (#314). Only the user's setting changes:
-    /// the lead isn't told, and the goal's revision stays.
-    public func setGoalFreshLead(_ id: String, _ on: Bool) throws {
-        guard let i = state.goals?.firstIndex(where: { $0.id == id }), let goal = state.goals?[i] else { throw YmuxError.message("Unknown goal") }
+    public func setBackgroundFreshLeadThreshold(_ tokens: Int) throws {
+        let before = state
+        state.settings.backgroundFreshLeadThreshold = try Goal.validatedFreshLeadThreshold(tokens)
+        do { try persist("settings.background_fresh_lead_threshold") } catch { state = before; throw error }
+    }
+
+    public var canSetGoalFreshLead: Bool { true }
+    public var canSetGoalFreshLeadThreshold: Bool { true }
+
+    /// Each menu action changes only the field the user picked. In particular, editing a
+    /// threshold must not pin the default on/off choice to today's background status.
+    public func setGoalFreshLead(_ id: String, _ on: Bool?, threshold: Int?) throws {
+        guard let goal = view.goal(id) else { throw YmuxError.message("Unknown goal") }
         try ensureGoalNotMoving(id)
         guard goal.automaticOwner == true else { throw YmuxError.message("Only a goal with its own lead agent can get a fresh lead") }
-        guard goal.freshLead != on else { return }
+        guard on != nil || threshold != nil else { throw YmuxError.message("Choose a fresh lead setting or threshold") }
+        var changed = goal
+        if let on { changed.freshLead = on }
+        if let threshold { changed.freshLeadThreshold = try Goal.validatedFreshLeadThreshold(threshold) }
+        guard changed.freshLead != goal.freshLead || changed.freshLeadThreshold != goal.freshLeadThreshold else { return }
+        try saveFreshLeadSettings(changed)
+    }
+
+    /// A manager changing a delegated goal's settings must leave its lead's inbox and events alone.
+    func saveFreshLeadSettings(_ changed: Goal) throws {
+        guard let i = state.goals?.firstIndex(where: { $0.id == changed.id }) else { throw YmuxError.message("Unknown goal") }
         let before = state
-        state.goals?[i].freshLead = on
+        state.goals?[i] = changed
         do { try persist("goal.fresh_lead_changed") } catch { state = before; throw error }
     }
 

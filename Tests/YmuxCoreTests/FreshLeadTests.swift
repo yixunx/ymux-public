@@ -161,6 +161,84 @@ final class FreshLeadTests: XCTestCase {
 
     // MARK: Setting
 
+    @MainActor func testNewThresholdAppliesAtNextIdleWithoutRestart() async throws {
+        let (c, root, peer, id, lead) = try await idleLead(tokens: 150_000)
+        defer { withExtendedLifetime(peer) {}; c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: later), [])
+        let revision = c.state.goals![0].revision
+        try c.setGoalFreshLead(id, nil, threshold: 150_000)
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: later), [], "context must strictly exceed the threshold")
+        try c.setGoalFreshLead(id, nil, threshold: 100_000)
+        let saved = try XCTUnwrap(Store.readOnlySnapshot(c.directory.appendingPathComponent("ymux.sqlite")).goals?.first)
+        XCTAssertNil(saved.freshLead, "editing the threshold leaves the inherited toggle alone")
+        XCTAssertEqual(saved.freshLeadThreshold, 100_000)
+        XCTAssertEqual(saved.revision, revision)
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: lead.updatedAt), [], "the quiet period still applies")
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: later), [id])
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: later), [])
+        await c.goalWorkTasks[id]?.value
+        XCTAssertNotEqual(try XCTUnwrap(c.goalOwner(c.state.goals![0])).id, lead.id)
+    }
+
+    @MainActor func testLeadCanEnableItsNewThresholdForTheNextIdleCheck() async throws {
+        let (c, root, peer, id, lead) = try await idleLead(tokens: 150_001)
+        defer { withExtendedLifetime(peer) {}; c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
+        let disabled = try c.updateGoal(managerID: lead.id, args: ["goal_id": id, "expected_revision": c.state.goals![0].revision,
+                                                                  "fresh_lead": false, "fresh_lead_threshold": 150_000])
+        await c.goalWorkTasks[id]?.value
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: later), [])
+        let enabled = try c.updateGoal(managerID: lead.id, args: ["goal_id": id, "expected_revision": disabled.revision, "fresh_lead": true])
+        XCTAssertEqual(enabled.freshLeadThreshold, 150_000)
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: later), [], "a pending goal update is still work")
+        await c.goalWorkTasks[id]?.value
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: later), [id])
+        await c.goalWorkTasks[id]?.value
+    }
+
+    @MainActor func testBackgroundDefaultIsCapturedAtCreationIncludingScheduledRuns() throws {
+        let (c, root, project) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let manager = Session(projectID: project.id, title: "Manager", workspace: project.path, manager: true)
+        c.state.sessions.append(manager)
+        let old = try c.updateGoal(managerID: manager.id, args: ["title": "Old", "background": true], automaticOwner: true)
+        XCTAssertEqual(c.view.freshLeadThreshold(old), 200_000)
+        c.state.goals?[0].freshLeadThreshold = nil // A snapshot from before the setting existed.
+        var item = ScheduledGoal(schedule: GoalRepeat(kind: .daily, start: Date().addingTimeInterval(3600)))
+        item.title = "Nightly"; item.projectIDs = [project.id]; item.background = true
+        let schedule = try c.saveScheduledGoal(item, expectedRevision: nil)
+        try c.setBackgroundFreshLeadThreshold(100_000)
+        let run = try c.runScheduledGoalNow(schedule.id)
+        let monitor = try c.updateGoal(managerID: manager.id, args: ["title": "Monitor", "background": true], automaticOwner: true)
+        let child = try c.updateGoal(managerID: manager.id, args: ["title": "Child", "parent_goal_id": monitor.id], automaticOwner: true)
+        let custom = try c.updateGoal(managerID: manager.id, args: ["title": "Custom", "background": true, "fresh_lead_threshold": 225_321], automaticOwner: true)
+        let plain = try c.createGoal(title: "Foreground", detail: "", projectIDs: [project.id])
+        try c.setBackgroundFreshLeadThreshold(300_000)
+        let next = try c.runScheduledGoalNow(schedule.id)
+        let snapshot = try Store.readOnlySnapshot(c.directory.appendingPathComponent("ymux.sqlite"))
+        let view = WorkspaceView(state: .init(snapshot))
+        XCTAssertEqual(snapshot.settings.newBackgroundGoalThreshold, 300_000)
+        for (goal, expected) in [(old, 200_000), (run, 100_000), (monitor, 100_000), (child, 100_000), (custom, 225_321), (plain, 200_000), (next, 300_000)] {
+            XCTAssertEqual(view.freshLeadThreshold(try XCTUnwrap(view.goal(goal.id))), expected, goal.title)
+        }
+    }
+
+    @MainActor func testInvalidThresholdRejectsEntireChangeFromAnyEntryPoint() throws {
+        let (c, root, project) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let manager = Session(projectID: project.id, title: "Manager", workspace: project.path, manager: true)
+        c.state.sessions.append(manager)
+        let goal = try c.updateGoal(managerID: manager.id, args: ["title": "Monitor", "background": true], automaticOwner: true)
+        let service = HostService(model: c, hostName: "test", ymuxVersion: "1")
+        for bad in [99_999, 2_000_001] {
+            XCTAssertThrowsError(try c.setBackgroundFreshLeadThreshold(bad))
+            XCTAssertThrowsError(try c.updateGoal(managerID: manager.id, args: ["title": "Bad", "fresh_lead_threshold": bad], automaticOwner: true))
+            XCTAssertThrowsError(try c.updateGoal(managerID: manager.id, args: ["goal_id": goal.id, "expected_revision": goal.revision, "fresh_lead": false, "fresh_lead_threshold": bad]))
+            XCTAssertThrowsError(try c.setGoalFreshLead(goal.id, false, threshold: bad))
+            XCTAssertThrowsError(try service.setFreshLead(.init(goalID: goal.id, on: false, threshold: bad, requestID: UUID().uuidString)))
+        }
+        XCTAssertThrowsError(try service.setFreshLead(.init(goalID: goal.id, requestID: UUID().uuidString)))
+        XCTAssertEqual(c.state.goals, [goal])
+        XCTAssertEqual(c.state.settings.newBackgroundGoalThreshold, 200_000)
+    }
+
     @MainActor func testTheGoalManagerSetsItAtCreationAndTheUserLater() throws {
         let (c, root, alpha) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
         var manager = Session(projectID: alpha.id, title: "Goal manager", workspace: alpha.path, manager: true); manager.threadID = "front"
@@ -178,14 +256,15 @@ final class FreshLeadTests: XCTestCase {
         XCTAssertFalse(c.view.startsFreshLead(plain))
         XCTAssertThrowsError(try c.updateGoal(managerID: manager.id, args: ["title": "Low", "fresh_lead_threshold": 5_000], automaticOwner: true))
         XCTAssertThrowsError(try c.updateGoal(managerID: manager.id, args: ["title": "Bad", "fresh_lead": "yes"], automaticOwner: true))
-        XCTAssertThrowsError(try c.updateGoal(managerID: manager.id, args: ["goal_id": plain.id, "expected_revision": plain.revision, "fresh_lead": true])) {
-            XCTAssertTrue($0.localizedDescription.contains("Only the user"), $0.localizedDescription)
-        }
+        let changed = try c.updateGoal(managerID: manager.id, args: ["goal_id": plain.id, "expected_revision": plain.revision, "fresh_lead": false, "fresh_lead_threshold": 2_000_000])
+        XCTAssertEqual(changed.freshLead, false)
+        XCTAssertEqual(changed.freshLeadThreshold, 2_000_000)
         // The user's menu: no new revision, nothing for the lead.
         let revision = c.state.goals!.first { $0.id == plain.id }!.revision
         try c.setGoalFreshLead(plain.id, true)
         let saved = c.state.goals!.first { $0.id == plain.id }!
         XCTAssertEqual(saved.freshLead, true); XCTAssertEqual(saved.revision, revision); XCTAssertTrue(c.view.startsFreshLead(saved))
+        XCTAssertEqual(saved.freshLeadThreshold, 2_000_000)
         XCTAssertThrowsError(try c.setGoalFreshLead("missing", true))
         var manual = Goal(managerID: manager.id, title: "No lead"); manual.automaticOwner = false
         c.state.goals?.append(manual)
@@ -236,7 +315,13 @@ final class FreshLeadTests: XCTestCase {
         let service = HostService(model: c, hostName: "test-host", ymuxVersion: "9.9.9")
         XCTAssertTrue(service.features.contains("goal.freshLead"))
         XCTAssertEqual(HostAPI.Method.goalSetFreshLead.version, 1)
-        let off = try service.setFreshLead(HostAPI.GoalFreshLead(goalID: goal.id, on: false, requestID: UUID().uuidString))
+        // Decode the original wire shape without a threshold, and send that exact shape to a legacy host.
+        let original = ["goalID": goal.id, "on": false, "requestID": UUID().uuidString] as Object
+        let toggle = try JSONDecoder().decode(HostAPI.GoalFreshLead.self, from: JSONSerialization.data(withJSONObject: original))
+        XCTAssertNil(toggle.threshold)
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(toggle)) as? Object)
+        XCTAssertEqual(Set(encoded.keys), Set(original.keys))
+        let off = try service.setFreshLead(toggle)
         XCTAssertFalse(off.duplicate); XCTAssertEqual(c.state.goals!.first { $0.id == goal.id }?.freshLead, false)
         XCTAssertTrue(try service.setFreshLead(HostAPI.GoalFreshLead(goalID: goal.id, on: false, requestID: UUID().uuidString)).duplicate)
         XCTAssertThrowsError(try service.setFreshLead(HostAPI.GoalFreshLead(goalID: "missing", on: true, requestID: UUID().uuidString)))

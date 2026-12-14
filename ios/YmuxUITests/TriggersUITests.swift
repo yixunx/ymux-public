@@ -59,6 +59,8 @@ final class TriggersUITests: FixtureUITestCase {
         rain.tap()
         XCTAssertTrue(text(containing: "New trigger").waitForExistence(timeout: 10))
         XCTAssertFalse(element("triggerDiff").exists, "a new trigger has nothing to diff")
+        XCTAssertTrue(text(containing: "Host environment passed to the script").exists)
+        XCTAssertTrue(text(containing: "WEATHER_API_KEY, WEATHER_REGION").exists)
         shot("t06_new_card")
         app.swipeUp()
         app.buttons["rejectTrigger"].tap()

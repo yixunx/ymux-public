@@ -214,6 +214,9 @@ public struct Settings: Codable, Equatable {
     /// turned off; already hibernated agents still wake as usual then.
     public var hibernateIdleAgents: Bool?
     public var hibernatesIdleAgents: Bool { hibernateIdleAgents ?? true }
+    /// Copied into new background goals only. Older settings and goals default to 200k.
+    public internal(set) var backgroundFreshLeadThreshold: Int?
+    public var newBackgroundGoalThreshold: Int { backgroundFreshLeadThreshold ?? Goal.freshLeadDefaultThreshold }
     /// The system-wide shortcut that brings ymux forward (#139). Off unless turned on.
     public var globalHotkey: GlobalHotkey?
     public var hotkey: GlobalHotkey { globalHotkey ?? .default }

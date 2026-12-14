@@ -50,7 +50,7 @@ struct TriggersPane: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("A trigger is something ymux polls for a goal's check, so the lead agent wakes only when it changes. Pull requests and issues are built in. Lead agents can propose a script trigger for anything else; it runs only after you approve that exact version, on this Mac, with your user's access.")
+                    Text("A trigger is something ymux polls for a goal's check, so the lead agent wakes only when it changes. Pull requests and issues are built in. Lead agents can propose a script trigger for anything else; it runs only after you approve that exact version, on the selected host, with your user's access.")
                         .foregroundStyle(theme.secondaryTextColor).frame(maxWidth: 620, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     if !remotes.hosts.isEmpty {
                         Picker("Host", selection: $hostID) {
@@ -116,6 +116,18 @@ struct TriggersPane: View {
     }
 }
 
+private struct TriggerEnvironment: View {
+    let names: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Host environment passed to the script").font(.caption.weight(.semibold))
+            Text(names.joined(separator: ", ")).font(.body.monospaced()).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// A pending version: what it runs, what changed since the approved version, and the decision.
 struct TriggerApprovalCard: View {
     let trigger: HostAPI.Trigger
@@ -145,6 +157,7 @@ struct TriggerApprovalCard: View {
             Text(version.description).foregroundStyle(theme.secondaryTextColor).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             proposer
             Text(version.settingsSummary + " · " + version.shebang).font(.caption.monospaced()).foregroundStyle(theme.secondaryTextColor)
+            if let env = version.env { TriggerEnvironment(names: env) }
             if !version.params.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Params").font(.caption.weight(.semibold))
@@ -244,6 +257,7 @@ struct TriggerRow: View {
                 Text(current.title).fontWeight(.medium)
                 Text(current.description).font(.callout).foregroundStyle(theme.secondaryTextColor).lineLimit(3).textSelection(.enabled)
                 Text(current.settingsSummary + (current.params.isEmpty ? "" : " · params: " + current.params.map(\.name).joined(separator: ", "))).font(.caption.monospaced()).foregroundStyle(theme.secondaryTextColor)
+                if let env = current.env { TriggerEnvironment(names: env) }
                 if let reason = current.reason, trigger.isClosed { Text("Reason: " + reason).font(.caption).foregroundStyle(theme.secondaryTextColor) }
                 if !trigger.builtin {
                     DisclosureGroup(isExpanded: $showScript) { TriggerScriptView(script: current.script ?? "") } label: { Text("Script · " + current.shebang).font(.caption) }

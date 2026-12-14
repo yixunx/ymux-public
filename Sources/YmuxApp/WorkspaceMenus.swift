@@ -489,13 +489,14 @@ extension AppDelegate {
     ]
     /// `appearance` is the workspace theme's, so the list matches the window (#213).
     func show(appearance: NSAppearance?) {
-        if let panel { panel.appearance = appearance; panel.makeKeyAndOrderFront(nil); return }
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 640), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let presentation: WindowPresentation = NSApp.isActive ? .userInitiated : .automatic
+        if let panel { panel.appearance = appearance; presentation.show(panel); return }
+        let panel = AuxiliaryPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 640), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         panel.title = "Keyboard Shortcuts"; panel.isReleasedWhenClosed = false
         panel.appearance = appearance
         panel.contentView = NSHostingView(rootView: KeyboardShortcutsList { [weak panel] in panel?.close() })
         panel.center(); self.panel = panel
-        panel.makeKeyAndOrderFront(nil)
+        presentation.show(panel)
     }
 }
 private struct KeyboardShortcutsList: View {

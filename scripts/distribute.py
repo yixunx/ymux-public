@@ -638,7 +638,10 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     no_phone = dict(action="store_true", help="leave out phone access (#310); YMUX_NO_PHONE=1 does the same")
     p = sub.add_parser("build"); p.add_argument("--dev", action="store_true"); p.add_argument("--no-phone", **no_phone)
-    p = sub.add_parser("dev"); p.add_argument("--launch", action="store_true"); p.add_argument("--no-phone", **no_phone)
+    p = sub.add_parser("dev")
+    p.add_argument("--launch", action="store_true")
+    p.add_argument("--background", action="store_true", help="launch Dev without taking keyboard focus (requires --launch)")
+    p.add_argument("--no-phone", **no_phone)
     p = sub.add_parser("preview")
     p = sub.add_parser("install"); p.add_argument("--app", type=Path)
     p = sub.add_parser("release"); p.add_argument("tag"); p.add_argument("--notarization-timeout", type=int, default=900)
@@ -648,6 +651,8 @@ def main():
     if args.command == "build":
         build_app(args.dev, phone=phone_requested(args.no_phone))
     elif args.command == "dev":
+        if args.background and not args.launch:
+            parser.error("--background requires --launch")
         target = install(dev=True, phone=phone_requested(args.no_phone))
         print("Development data: ~/Library/Application Support/ymux-dev")
         if args.launch:
@@ -655,7 +660,13 @@ def main():
             running = output("ps", "-axo", "comm=")
             if str(target / "Contents/MacOS/ymux") in (line.strip() for line in running.splitlines()):
                 fail("ymux Dev is still running. Quit it normally, then rerun --launch to use the new build.")
-            run("open", target)
+            if args.background:
+                options = ["-g", "--env", "YMUX_STAY_BEHIND=1"]
+                if data_dir := os.environ.get("YMUX_DATA_DIR"):
+                    options += ["--env", f"YMUX_DATA_DIR={data_dir}"]
+                run("open", *options, target)
+            else:
+                run("open", target)
     elif args.command == "preview":
         install_preview()
         print("Preview data: ~/Library/Application Support/ymux-preview")

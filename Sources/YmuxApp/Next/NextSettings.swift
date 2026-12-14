@@ -47,6 +47,15 @@ struct NextSettingsView: View {
                 LabeledContent("Goal manager's home") { ProjectChoiceButton(model: model, selection: $model.state.settings.metaProject, noneTitle: "None") }
             } footer: { Text("The project the goal manager works from. It can still reach every project.").frame(maxWidth: .infinity, alignment: .leading) }
             Section {
+                FreshLeadThresholdPicker(selection: Binding(get: { model.state.settings.newBackgroundGoalThreshold }, set: { tokens in
+                    do { try model.setBackgroundFreshLeadThreshold(tokens) }
+                    catch { model.ui.errorMessage = error.localizedDescription }
+                }))
+            } header: { Text("Background goals") } footer: {
+                Text("For new background goals, start a fresh lead when idle above this many context tokens. Existing goals keep their thresholds.")
+                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section {
                 Toggle("Goal notifications", isOn: Binding(get: { model.state.settings.notifiesAgentPosts }, set: { model.state.settings.notifyAgentPosts = $0; model.saveUI() }))
                 Toggle("Only notify me about requests and problems", isOn: Binding(get: { model.state.settings.notifiesOnlyRequests }, set: { model.state.settings.notifyOnlyRequests = $0; model.saveUI() }))
                     .disabled(!model.state.settings.notifiesAgentPosts)
@@ -311,10 +320,10 @@ struct SettingsPane: Identifiable {
     private var window: NSWindow?
     private let selection = SettingsSelection()
     /// Shows Settings, on `tab` when given (the Remote hosts popover opens Remote hosts, #290).
-    func show(model: Coordinator, tab: SettingsTab? = nil) {
+    func show(model: Coordinator, tab: SettingsTab? = nil, presentation: WindowPresentation = .automatic) {
         if let tab { selection.tab = tab }
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 680), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            let w = AuxiliaryWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 680), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
             w.title = "Settings"; w.isReleasedWhenClosed = false; w.delegate = self
             w.contentView = nil
             w.contentMinSize = NSSize(width: 640, height: 520)
@@ -326,7 +335,7 @@ struct SettingsPane: Identifiable {
             content.sizingOptions = [.minSize]
             window.contentView = content
         }
-        window?.makeKeyAndOrderFront(nil)
+        presentation.show(window)
     }
     func windowWillClose(_ notification: Notification) {
         // Keep the frame and selection, but drop every SwiftUI observer. A retained,

@@ -61,6 +61,8 @@ public enum HostAPI {
         case reviewPresence = "review.presence", reviewAvailability = "review.availability"
         /// The client's model settings, which the host follows (feature `modelSettings`, #273; `ModelSettings`).
         case settingsSetModels = "settings.setModels"
+        /// A Mac's default for new background goals (feature goal.freshLeadThreshold).
+        case settingsSetFreshLeadThreshold = "settings.setFreshLeadThreshold"
         /// The viewing Mac's terminal appearance (#337; `TerminalAppearance`).
         case terminalSetAppearance = "terminal.setAppearance"
         /// Moving a goal between hosts (feature `goal.move`, #307; HostMove.swift).
@@ -76,7 +78,7 @@ public enum HostAPI {
             case .workspaceGet, .attentionAnswer, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach: 2
             case .reviewSource, .reviewPullRequest, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit, .reviewReorder: 2
             case .reviewPostPlan, .reviewPost, .reviewProofread, .reviewPresence: 2
-            case .settingsSetModels, .terminalSetAppearance: 2
+            case .settingsSetModels, .settingsSetFreshLeadThreshold, .terminalSetAppearance: 2
             case .goalPinArtifact, .goalRemoveArtifact, .goalUndoArtifactRemoval: 2
             case .movePreflight, .moveProbe, .moveBegin, .moveStatus, .moveDecide, .moveRead, .moveCommit, .moveOffer, .moveWrite, .moveImport, .moveActivate, .moveCancel: 2
             case .localTaskList, .localTaskClaim, .localTaskComplete, .localTaskDecline, .localTaskCancel: 2
@@ -169,6 +171,8 @@ public enum HostAPI {
         /// Fresh leads at idle (#314): `goal.setFreshLead`, `freshLead`/`freshLeadThreshold` on
         /// workspace goals, and `contextTokens`/`replacedReason` on workspace sessions.
         case goalFreshLead = "goal.freshLead"
+        /// Also accepts a threshold in goal.setFreshLead and allows on to be omitted.
+        case goalFreshLeadThreshold = "goal.freshLeadThreshold"
         /// Protocol 2: review names (#320). `review.set` `renamed` sets the reviewer's name for a
         /// review (`name`; none resets it), and a guide carries the lead's `title` and the
         /// reviewer's `userTitle`. An older host refuses `renamed`.
@@ -204,6 +208,8 @@ public enum HostAPI {
         /// or delete exactly the version shown) and `trigger.runOnce`. A client of an older host
         /// shows no Triggers section; `WorkspaceCheck.trigger` is nil there.
         case triggers
+        /// Approval cards show the host variable names a script requests.
+        case triggerEnv = "trigger.env"
         /// Protocol 2 (#452): `review.postPlan` and `review.post` post a review's comments to its pull
         /// request with the host's `gh` login, and `review.proofread` asks the lead to check them.
         /// A guide's comments carry `proofreadAt`, and the reviewer can reply under a comment kept to

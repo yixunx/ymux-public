@@ -90,7 +90,9 @@ import Combine
     var canDismissBackgroundProblems: Bool { get }
     @discardableResult func dismissBackgroundProblem(_ rootID: String, key: String) throws -> Bool
     /// Start a Fresh Lead When Idle (#314).
-    func setGoalFreshLead(_ id: String, _ on: Bool) throws
+    var canSetGoalFreshLead: Bool { get }
+    var canSetGoalFreshLeadThreshold: Bool { get }
+    func setGoalFreshLead(_ id: String, _ on: Bool?, threshold: Int?) throws
     func renameGoal(_ id: String, title: String, expectedRevision: Int) throws
     func setGoalProjects(_ id: String, projectIDs: [String], expectedRevision: Int) throws
     func setGoalParent(_ id: String, parentID: String?, expectedRevision: Int, caller: String) throws
@@ -125,6 +127,7 @@ public extension WorkspaceGoalActions {
     @discardableResult func markGoalDone(_ id: String, stopAgents: Bool) throws -> [String] { try markGoalDone(id, stopAgents: stopAgents, now: Date()) }
     func delegateGoal(_ id: String, expectedRevision: Int, caller: String = "human") async throws -> String { try await delegateGoal(id, expectedRevision: expectedRevision, caller: caller, modelChoice: nil) }
     func setGoalParent(_ id: String, parentID: String?, expectedRevision: Int) throws { try setGoalParent(id, parentID: parentID, expectedRevision: expectedRevision, caller: "human") }
+    func setGoalFreshLead(_ id: String, _ on: Bool) throws { try setGoalFreshLead(id, on, threshold: nil) }
     func setGoalBackground(_ id: String, _ background: Bool) throws { try setGoalBackground(id, background, now: Date()) }
     @discardableResult func createGoal(title: String, detail: String, projectIDs: [String], workState: GoalWorkState = .agent, humanAction: String = "", modelChoice: ModelChoice? = nil, newProject: Bool = false, consumingDraft: NewGoalDraft? = nil) throws -> Goal { try createGoal(title: title, detail: detail, projectIDs: projectIDs, workState: workState, humanAction: humanAction, modelChoice: modelChoice, newProject: newProject, consumingDraft: consumingDraft, id: nil) }
 }

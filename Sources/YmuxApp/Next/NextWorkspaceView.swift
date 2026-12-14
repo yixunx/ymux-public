@@ -371,7 +371,7 @@ struct NextWorkspaceView: View {
         }
         .sheet(item: Binding(get: { commands.createRole.map { CreationRole(value: $0) } }, set: { commands.createRole = $0?.value })) { role in if let local = model as? Coordinator { NewSessionView(model: local, manager: role.value == "manager") } }  // a host-local tool (its project folder)
         // Read here, in the body, so a new error redraws the window.
-        .alert("ymux", isPresented: Binding(get: { [shown = windowError != nil] in shown }, set: { if !$0 { clearErrors() } })) { Button("OK") { clearErrors() } } message: { Text(windowError ?? "") }
+        .alert("ymux", isPresented: Binding(get: { [shown = !WindowPresentation.staysBehind && windowError != nil] in shown }, set: { if !$0 { clearErrors() } })) { Button("OK") { clearErrors() } } message: { Text(windowError ?? "") }
         #if DEBUG || YMUX_PROBE
         .task { if CaptureHarness.out != nil { await captureRun() } }
         #endif
@@ -778,6 +778,7 @@ struct NextWorkspaceView: View {
             return shows === host ? (host, guide) : nil
         }.first
         guard let (host, guide) = found else {
+            guard !WindowPresentation.staysBehind else { NSLog("ymux: review unavailable"); return }
             let alert = NSAlert()
             alert.alertStyle = .informational
             alert.messageText = "Review unavailable"
@@ -1357,12 +1358,8 @@ struct NextGoalMenu: View {
                     else { Button("Move to Background") { GoalActions.setBackground(model, goal.id, true) } }
                 }
                 // A new conversation for the lead when the goal goes idle with a large context (#314); on by default in the background.
-                if goal.automaticOwner {
-                    // Menu content can outlive the Goal value that built it (#335). Read the
-                    // current host state each time; observing it also refreshes the checkmark.
-                    Toggle("Start a Fresh Lead When Idle", isOn: Binding(get: {
-                        GoalActions.goal(model, goal.id).map { model.view.startsFreshLead($0) } ?? false
-                    }, set: { GoalActions.setFreshLead(model, goal.id, $0) }))
+                if goal.automaticOwner && model.canSetGoalFreshLead {
+                    FreshLeadMenuItems(model: model, goalID: goal.id)
                 }
                 // A remote goal's requests may start on this Mac without asking (#362).
                 LocalTaskTrustMenuItem(model: model, goal: goal)
@@ -1842,7 +1839,7 @@ extension NextWorkspaceView {
         check(remote(auto)?.state == .done && remote(auto)?.by == "agent", "its result reached the remote lead")
         await back(); state("result back"); await H.shot("trust_06_result_back_dark")
         // 6. The ⋯ menu's items (rendered as controls in a window of their own: a menu can't be captured here).
-        let menuWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
+        let menuWindow = AuxiliaryWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
         menuWindow.title = "Goal menu items"; menuWindow.isReleasedWhenClosed = false
         func showMenu(_ name: String) async {
             host.projection.applyIfStale()
@@ -2317,7 +2314,7 @@ extension NextWorkspaceView {
             return labels
         }
         // Let the toolbar finish attaching before reading its accessibility tree.
-        window.makeKey()
+        if WindowPresentation.automatic.allowsKeyWindow() { window.makeKey() }
         await H.wait(4)
         var n = 0
         func check(_ label: String, sidebarHidden: Bool) async {
@@ -2877,7 +2874,10 @@ extension NextWorkspaceView {
             try? "done".write(to: out.appendingPathComponent("DONE"), atomically: true, encoding: .utf8)
             // YMUX_CAPTURE_LIVE_QUIT quits normally, stopping the private Codex
             // service, without touching another instance with the same bundle ID.
-            if ProcessInfo.processInfo.environment["YMUX_CAPTURE_LIVE_QUIT"] != nil { NSApp.terminate(nil) }
+            if ProcessInfo.processInfo.environment["YMUX_CAPTURE_LIVE_QUIT"] != nil {
+                // AppKit's termination loop must be free to run the main-actor quit task.
+                NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+            }
             return
         }
         if ProcessInfo.processInfo.environment["YMUX_CAPTURE_REAL"] != nil {

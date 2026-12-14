@@ -317,7 +317,7 @@ struct NextReviewPage: View {
                           expanded: Set(page.expansion.expanded.compactMap { $0.hasPrefix("file:") ? String($0.dropFirst(5)) : $0.hasPrefix("ufile:") ? String($0.dropFirst(6)) : nil }),
                           commits: Set(page.expansion.expanded.compactMap { $0.hasPrefix("commit:") ? String($0.dropFirst(7)) : nil }),
                           online: model.canReadReviewSource, editing: inlineEdit.map { $0.version == (page.version ?? guide.latest?.number) } ?? false)
-        let presentation = shownSource(guide).map { ReviewPresentation(guide: guide, source: $0.source) }
+        let presentation = presentation(for: guide)
         VStack(spacing: 0) {
             header(guide, presentation)
             Divider()
@@ -350,7 +350,8 @@ struct NextReviewPage: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
                 }
             } else {
-                ProgressView("Reading the checkout…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView("Review unavailable", systemImage: "list.bullet.rectangle", description: Text("This guide has no versions."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         // Over the whole tab, not inside the split view, whose panes would be rebuilt.
@@ -361,8 +362,9 @@ struct NextReviewPage: View {
             guard !key.editing else { loading = false; return }
             // Keep the version shown (#194); this changes the key, so the load runs once with it.
             if page.version == nil, let latest = guide.latest?.number { update { $0.version = latest }; return }
+            guard let number = guide.version(page.version)?.number else { return }
             loading = true
-            let number = page.version, load = page.loadPaths, expanded = key.expanded, commits = key.commits
+            let load = page.loadPaths, expanded = key.expanded, commits = key.commits
             // The last read of this version, from an earlier visit, shows until this one's (#291).
             if let shown = shownSource(guide), shown.earlier { source = shown.source; earlierRead = Self.readKey(shown.source) }
             // The host reads its checkout: this Mac's disk, or a remote host's through the host API.
@@ -370,19 +372,25 @@ struct NextReviewPage: View {
             let loaded = await model.loadReviewSource(guide, version: number, load: load, expanded: expanded, commits: commits) { commitSide in
                 if !Task.isCancelled { source = ReviewSource.showing(commitSide, over: source) }
             }
-            if !Task.isCancelled { source = loaded; earlierRead = nil }
+            guard !Task.isCancelled else { return }
+            source = loaded
+            earlierRead = nil
             loading = false
         }
     }
 
     /// The source the page shows for a guide: its own read of the version shown, else the
-    /// read kept from an earlier visit (#291), which the banner says is earlier, else its own
-    /// read of another version while that one loads.
+    /// read kept from an earlier visit (#291), which the banner says is earlier.
     private func shownSource(_ guide: ReviewGuide) -> (source: ReviewSource, earlier: Bool)? {
         let own = source.flatMap { $0.guideID == guide.id ? $0 : nil }
-        let number = page.version ?? guide.latest?.number
+        let number = guide.version(page.version)?.number
         if own?.version != number, let cached = model.cachedReviewSource(guide, version: number) { return (cached, true) }
-        return own.map { ($0, earlierRead == Self.readKey($0)) }
+        guard let own, own.version == number else { return nil }
+        return (own, earlierRead == Self.readKey(own))
+    }
+    private func presentation(for guide: ReviewGuide) -> ReviewPresentation? {
+        if let shown = shownSource(guide) { return ReviewPresentation(guide: guide, source: shown.source) }
+        return ReviewPresentation(guide: guide, version: page.version)
     }
     private static func readKey(_ source: ReviewSource) -> String { source.guideID + "|\(source.version)" }
 
@@ -403,7 +411,7 @@ struct NextReviewPage: View {
         p.authors = authors(p.guide)
         let split = showsSideBySide
         let inline = inlineEdit.flatMap { $0.view == view && $0.version == p.version.number ? $0.markup : nil }
-        return cache.html(for: .init(guide: p.guide, loadedAt: p.source.loadedAt, version: p.version.number, view: view, expansion: page.expansion, drafts: drafts,
+        return cache.html(for: .init(guide: p.guide, loadedAt: p.readingCheckout ? nil : p.source.loadedAt, version: p.version.number, view: view, expansion: page.expansion, drafts: drafts,
                                      theme: settings.workspaceTheme, fontSize: settings.discussionTextSize, authors: p.authors, sideBySide: split, inlineEdit: inline, editedPaths: editedPaths)) {
             var inline = inline
             if let id = inline?.id, let text = memory.texts[id] { inline?.text = text }
@@ -496,9 +504,9 @@ struct NextReviewPage: View {
                     .tint(theme.usesDimLightControls ? theme.linkColor : theme.accentColor)
                     .fixedSize().help("Earlier versions of this guide")
                 // Code and test lines apart (#448), the total and the method on hover.
-                Text(ReviewGuide.checkout(worktree: guide.worktree, branch: p.version.branch) + " · base \(p.version.base.prefix(7)) … head \(p.source.head.prefix(7))" + (p.source.error == nil ? " · " + p.lineSplit.text : ""))
+                Text(ReviewGuide.checkout(worktree: guide.worktree, branch: p.version.branch) + " · base \(p.version.base.prefix(7)) … head \(p.source.head.prefix(7))" + (p.hasDiff ? " · " + p.lineSplit.text : ""))
                     .font(.callout.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    .help("The guide's diff runs from \(p.version.base) to \(p.source.head), in \(guide.worktree)" + (p.source.error == nil ? ".\n" + p.lineSplit.detail + "\n" + ReviewLineSplit.method : ""))
+                    .help("The guide's diff runs from \(p.version.base) to \(p.source.head), in \(guide.worktree)" + (p.hasDiff ? ".\n" + p.lineSplit.detail + "\n" + ReviewLineSplit.method : ""))
             }
             if let pr = guide.pullRequest, let url = LedgerMarkdown.linkURL(pr.url) {
                 // Someone else's PR (#195): the lead reviews it and doesn't change its code.
@@ -507,7 +515,7 @@ struct NextReviewPage: View {
                     .help("Reviewing someone else's pull request: \(pr.url). The lead comments and doesn't change its code.")
             }
             Spacer()
-            if loading { ProgressView().controlSize(.small) }
+            if loading, p?.readingCheckout != true { ProgressView().controlSize(.small) }
             Button { showKeys.toggle() } label: { Label("Keys", systemImage: "keyboard") }
                 .help("Keyboard shortcuts for reviewing (?)")
             Button { memory.pullRequestChecks[checkout(guide)] = nil; refresh += 1 } label: { Label("Refresh", systemImage: "arrow.clockwise") }
@@ -620,7 +628,7 @@ struct NextReviewPage: View {
     private func stepList(_ p: ReviewPresentation) -> some View {
         let checkout = checkout(p.guide)
         let head = p.source.checkoutHead ?? p.source.head
-        let canCheck = model.supportsReviewPullRequest && model.canReadReviewSource && p.guide.pullRequest == nil
+        let canCheck = p.hasDiff && model.supportsReviewPullRequest && model.canReadReviewSource && p.guide.pullRequest == nil
         return VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -632,15 +640,17 @@ struct NextReviewPage: View {
                             toggle: { setViewed(p.guide, "summary", p.summaryViewed ? nil : p.summaryFingerprint) }) { show(.summary) }
                     ForEach(p.steps, id: \.step.id) { step in
                         listRow(selected: view == .step(step.step.id), title: step.step.title, number: step.number, viewed: step.viewed, changed: step.changed || step.lost > 0,
-                                comments: step.openComments, toggle: { setViewed(p.guide, step.step.id, step.viewed ? nil : step.fingerprint) }) { show(.step(step.step.id)) }
+                                comments: step.openComments, toggle: step.canMarkViewed ? { setViewed(p.guide, step.step.id, step.viewed ? nil : step.fingerprint) } : nil) { show(.step(step.step.id)) }
                     }
                     let unassigned = p.assignment.unassigned.count + p.uncommittedFileCount
-                    if unassigned > 0 {
-                        listRow(selected: view == .unassigned, title: "Unassigned (\(unassigned))", number: nil, viewed: nil, changed: true, comments: 0, toggle: nil) { show(.unassigned) }
+                    if unassigned > 0 || view == .unassigned {
+                        listRow(selected: view == .unassigned, title: unassigned > 0 ? "Unassigned (\(unassigned))" : "Unassigned",
+                                number: nil, viewed: nil, changed: unassigned > 0, comments: 0, toggle: nil) { show(.unassigned) }
                     }
                     threadList(p)
                     Divider().padding(.vertical, 8)
-                    listRow(selected: view == .all, title: "All files (\(p.source.diff.files.count))", number: nil, viewed: nil, changed: false, comments: 0, toggle: nil) { show(.all) }
+                    listRow(selected: view == .all, title: p.hasDiff ? "All files (\(p.source.diff.files.count))" : "All files",
+                            number: nil, viewed: nil, changed: false, comments: 0, toggle: nil) { show(.all) }
                     let inferred = model.supportsReviewPullRequest ? memory.pullRequests[checkout] : nil
                     if let pr = p.guide.pullRequest ?? inferred, let url = LedgerMarkdown.linkURL(pr.url) {
                         Button { LocalLinks.open(url) } label: {
@@ -653,7 +663,9 @@ struct NextReviewPage: View {
                         .help(pr.url)
                         .accessibilityAddTraits(.isLink)
                     }
-                    Text("Viewed \(p.viewedCount) of \(p.steps.count) steps").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 10)
+                    if p.hasDiff {
+                        Text("Viewed \(p.viewedCount) of \(p.steps.count) steps").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 10)
+                    }
                     Text("Press ? for keys").font(.caption).foregroundStyle(.tertiary).padding(.horizontal, 10)
                 }
                 .padding(8)
@@ -832,8 +844,7 @@ struct NextReviewPage: View {
     // MARK: Keys
 
     private var presentation: ReviewPresentation? {
-        guard let guide, let shown = shownSource(guide) else { return nil }
-        return ReviewPresentation(guide: guide, source: shown.source)
+        guide.flatMap { presentation(for: $0) }
     }
     /// A key the page didn't take: ], [, v, s, ? or Esc.
     private func pressKey(_ key: String) {
@@ -855,7 +866,7 @@ struct NextReviewPage: View {
             switch view {
             case .summary: if !p.summaryViewed { setViewed(p.guide, "summary", p.summaryFingerprint) }
             case .step(let id):
-                guard let step = p.stepState(id) else { NSSound.beep(); return }
+                guard let step = p.stepState(id), step.canMarkViewed else { NSSound.beep(); return }
                 if !step.viewed { setViewed(p.guide, id, step.fingerprint) }
             default: NSSound.beep(); return
             }
@@ -998,7 +1009,9 @@ struct NextReviewPage: View {
             else { show(["unassigned": .unassigned, "all": .all, "comments": .comments][values["name"] ?? ""] ?? .summary) }
         case "viewed":
             guard let id = values["step"] else { return }
-            let fingerprint = id == "summary" ? p.summaryFingerprint : p.stepState(id)?.fingerprint
+            let step = p.stepState(id)
+            guard id == "summary" || step?.canMarkViewed == true else { return }
+            let fingerprint = id == "summary" ? p.summaryFingerprint : step?.fingerprint
             setViewed(guide, id, values["on"] == "1" ? fingerprint : nil)
             if let next = values["next"] { show(.step(next)) }
         case "version":
@@ -1400,7 +1413,7 @@ struct ReviewReveal: Equatable {
 /// The last rendered page, so unrelated workspace updates don't rebuild it.
 final class ReviewRenderCache {
     struct Key: Equatable {
-        var guide: ReviewGuide, loadedAt: Date, version: Int, view: ReviewView, expansion: ReviewExpansion, drafts: [ReviewDraft], theme: WorkspaceTheme, fontSize: Double
+        var guide: ReviewGuide, loadedAt: Date?, version: Int, view: ReviewView, expansion: ReviewExpansion, drafts: [ReviewDraft], theme: WorkspaceTheme, fontSize: Double
         var authors: [String: String]
         var sideBySide: Bool
         var inlineEdit: ReviewPage.InlineEdit?

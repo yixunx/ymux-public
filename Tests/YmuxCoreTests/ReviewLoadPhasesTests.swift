@@ -33,6 +33,73 @@ import YmuxProtocol
         return Setup(c: c, repo: repo, head: head, guideID: saved["guide_id"] as! String)
     }
 
+    func testSavedGuideRendersBeforeTheCheckoutAndSurvivesItsDisappearance() async throws {
+        let s = try await fixture()
+        var guide = s.guide
+        var pr = ReviewStep(title: "PR description", explanation: "Saved PR text.", refs: [])
+        pr.isPullRequestDescription = true
+        guide.versions[0].steps.insert(pr, at: 0)
+        guide.versions[0].diagram = ReviewDiagram(nodes: [.init(id: "store", label: "Draft store", kind: "changed")])
+        let step = guide.versions[0].steps[1]
+        guide.versions[0].steps[1].context = [.init(file: "Sources/Store.swift", start: 1, end: 1, lines: ["store 1"])]
+        guide.viewed[step.id] = "a saved mark"
+        let anchor = ReviewAnchor(file: "Sources/Store.swift", side: "new", start: 1, end: 1, head: s.head, lines: ["store 1"])
+        let codeThread = ReviewComment(version: 1, stepID: step.id, anchor: anchor, authorID: "human", body: "A saved code thread")
+        let stepThread = ReviewComment(version: 1, stepID: step.id, anchor: nil, authorID: "human", body: "A whole step thread")
+        guide.comments = [codeThread, stepThread]
+        func html(_ page: ReviewPresentation, _ view: ReviewView) -> String { ReviewPage.html(page, view: view, expansion: ReviewExpansion()) }
+
+        let pending = try XCTUnwrap(ReviewPresentation(guide: guide, version: 1))
+        XCTAssertTrue(pending.readingCheckout)
+        XCTAssertFalse(pending.hasDiff)
+        XCTAssertNil(ReviewPage.codeTarget("Sources/Store.swift:1", pending, needsLine: true), "a path on disk doesn't get checked yet")
+        let summary = html(pending, .summary)
+        for text in ["Drafts", "Draft store", "Reading diff…", "PR description", "Mark viewed"] {
+            XCTAssertTrue(summary.contains(text), text)
+        }
+        XCTAssertFalse(summary.contains("0 files"))
+        XCTAssertFalse(summary.contains("0 lines"))
+        let savedStep = html(pending, .step(step.id))
+        for text in ["The store.", "A whole step thread", "Reading diff…", "As quoted in the guide.", "store 1"] {
+            XCTAssertTrue(savedStep.contains(text), text)
+        }
+        XCTAssertFalse(savedStep.contains("changed since you viewed it"))
+        XCTAssertFalse(savedStep.contains("Mark viewed"))
+        XCTAssertFalse(savedStep.contains("Comment on this line"))
+        let savedPR = html(pending, .step(pr.id))
+        XCTAssertTrue(savedPR.contains("Saved PR text.") && savedPR.contains("Mark viewed"))
+        XCTAssertFalse(savedPR.contains("Reading diff…"))
+        let comments = html(pending, .comments)
+        XCTAssertTrue(comments.contains("A saved code thread"))
+        XCTAssertFalse(comments.contains("line 1 (outdated)"))
+        XCTAssertNil(pending.comments.first?.range)
+        for view in [ReviewView.all, .unassigned] {
+            let diff = html(pending, view)
+            XCTAssertTrue(diff.contains("Reading diff…"))
+            XCTAssertFalse(diff.contains("No committed changes") || diff.contains("Nothing is unassigned"))
+        }
+
+        let loaded = ReviewPresentation(guide: guide, source: ReviewSource.load(guide, version: 1))
+        XCTAssertEqual(loaded.version.number, pending.version.number)
+        XCTAssertTrue(loaded.hasDiff)
+        XCTAssertEqual(loaded.comments.first?.range, 1...1)
+        let renderedStep = html(loaded, .step(step.id))
+        XCTAssertTrue(renderedStep.contains("Comment on this line") && renderedStep.contains("Mark viewed"))
+        XCTAssertFalse(renderedStep.contains("Reading diff…"))
+        XCTAssertTrue(html(loaded, .all).contains("Sources/Store.swift"))
+
+        let moved = s.repo.root.appendingPathExtension("moved")
+        try FileManager.default.moveItem(at: s.repo.root, to: moved); roots.append(moved)
+        let failed = ReviewPresentation(guide: guide, source: ReviewSource.load(guide, version: 1))
+        XCTAssertFalse(failed.readingCheckout)
+        XCTAssertFalse(failed.hasDiff)
+        let failedStep = html(failed, .step(step.id))
+        XCTAssertTrue(failedStep.contains("does not exist") && failedStep.contains("The store.") && failedStep.contains("A whole step thread"))
+        XCTAssertFalse(failedStep.contains("Reading diff…"))
+        XCTAssertTrue(html(failed, .step(pr.id)).contains("Saved PR text."))
+        XCTAssertTrue(html(failed, .comments).contains("A saved code thread"))
+    }
+
     // MARK: Two phases
 
     func testTheCommitSideComesFirstAndTheScanFinishesIt() async throws {

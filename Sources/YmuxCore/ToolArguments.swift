@@ -24,7 +24,8 @@ extension Coordinator {
     /// to the dispatch, which refuses it by name.
     static func unknownArgumentsError(tool: String, args: Object) -> String? {
         guard let known = toolArgumentNames[tool] ?? argumentNames(in: probeExtraTools)[tool] else { return nil }
-        let unknown = args.keys.filter { !known.contains($0) }.sorted()
+        // #467: existing Codex threads keep the old signature. Accept detail without advertising it.
+        let unknown = args.keys.filter { !known.contains($0) && !(tool == "ymux_update_goal" && $0 == "detail") }.sorted()
         guard !unknown.isEmpty else { return nil }
         let takes = known.isEmpty ? "It takes no arguments." : "It takes: " + known.sorted().joined(separator: ", ") + "."
         let named = (unknown.count == 1 ? "argument named " : "arguments named ") + unknown.joined(separator: ", ")

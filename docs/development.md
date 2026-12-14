@@ -3,11 +3,14 @@
 ## Daily changes
 
 ```sh
-./scripts/dev.sh              # build, sign, and update the fixed Dev app
-./scripts/dev.sh --launch     # same, then open it (quit the previous Dev process first)
+./scripts/dev.sh                       # build, sign, and update the fixed Dev app
+./scripts/dev.sh --launch              # same, then open Dev for manual use
+./scripts/dev.sh --launch --background # launch without taking focus (default for agent checks)
 ```
 
 Use `~/Applications/ymux Dev.app` for all UI development. Its fixed bundle ID is `dev.yixunx.ymux.dev`; production is `dev.yixunx.ymux` at `/Applications/ymux.app`. Both use Developer ID Application team `4ZD796937Q`. Dev data lives in `~/Library/Application Support/ymux-dev`; production retains `~/Library/Application Support/ymux`. Both use the existing Codex login. Do not create per-task app identities, reset TCC, or ad-hoc sign rebuilds.
+
+Quit the previous Dev process before launching. `--background` uses `open -g --env YMUX_STAY_BEHIND=1`. If set, the launcher passes `YMUX_DATA_DIR` to the new process for fixture isolation. When launching the signed Dev executable directly, set `YMUX_STAY_BEHIND=1` alongside `YMUX_DATA_DIR`. Automatic window presentation keeps Dev behind with no key window request. While Dev is inactive, Settings, capture windows and auxiliary panels cannot become key. For captures, use an `AuxiliaryWindow`. A plain `.nonactivatingPanel` can still take the keyboard without activating the app. Background Dev suppresses workspace error alerts, refuses clipboard and inline app requests that need confirmation, and treats a quit or restart request as confirmed even with working agents. Use isolated test data. From a main-actor capture task schedule termination with `NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)` so the shutdown task can run. In this mode the windows can still be captured by window ID or in-process with `cacheDisplay`. Click the Dock icon or use the global hotkey to bring Dev forward deliberately. Typing and keyboard sidebar PerfProbe modes report a skip in this mode. The non-keyboard goal-switching probe keeps its window behind, where occlusion may prevent WebKit from painting. Run foreground checks only when they require real key-window focus and explain each exception in the verification report.
 
 macOS privacy grants follow the code's designated requirement. The installer verifies that requirement stays unchanged when replacing a signed app, and refuses the wrong team or bundle ID. Each identity may need its initial folder approval; migrating the old ad-hoc production app to Developer ID can also need one initial approval. Rebuilding/reinstalling preserves the identity afterward. New protected folders can still require their own access. See Apple's [code signing requirements](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
 

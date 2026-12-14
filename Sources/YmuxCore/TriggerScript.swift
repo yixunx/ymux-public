@@ -8,7 +8,7 @@ import Musl
 #endif
 
 /// Runs an approved script trigger version. The script gets its arguments on stdin
-/// (and in `YMUX_ARGS`), never on a command line, a fixed environment and its own state
+/// (and in `YMUX_ARGS`), never on a command line, the approved environment and its own state
 /// folder as the working directory. Exit 0 with its lines on stdout is a successful poll;
 /// anything else is a failure, shown with the end of its stderr.
 enum TriggerScript {
@@ -55,8 +55,14 @@ enum TriggerScript {
         String(key.map { $0.isASCII && ($0.isLetter || $0.isNumber || "._-@".contains($0)) ? $0 : "_" })
     }
 
-    static func environment(_ version: TriggerVersion, args: TriggerArgs, state: URL) -> [String: String] {
+    static func environment(_ version: TriggerVersion, args: TriggerArgs, state: URL) throws -> [String: String] {
         var environment = GitHubCLI.environment()
+        // Resolve only the requested names, on the host that actually spawns the script.
+        for name in version.manifest.env ?? [] {
+            guard let value = getenv(name) else { throw YmuxError.message("Host environment variable \(name) is not set") }
+            guard let text = String(validatingCString: value) else { throw YmuxError.message("Host environment variable \(name) isn't UTF-8") }
+            environment[name] = text
+        }
         environment["YMUX_TRIGGER"] = version.triggerID
         environment["YMUX_TRIGGER_VERSION"] = version.version
         environment["YMUX_ARGS"] = args.canonicalJSON

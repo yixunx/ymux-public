@@ -298,12 +298,15 @@ public struct RemoteLink: Sendable {
                 // The host follows this Mac's Settings → Models (#273); each connection sends them once.
                 sentModels = nil
                 sentTerminalAppearance = initialAppearance
-                // A theme changed during the handshake must reach the host before a
+                // Settings changed during the handshake must reach the host before a
                 // connection observer creates new work. Re-read after each suspension.
                 while running {
                     let settings = baseSettings()
                     await syncTerminalAppearance(settings)
-                    if settings.workspaceTheme.terminal == baseSettings().workspaceTheme.terminal { break }
+                    await syncFreshLeadDefault(settings.newBackgroundGoalThreshold)
+                    let current = baseSettings()
+                    if settings.workspaceTheme.terminal == current.workspaceTheme.terminal,
+                       settings.newBackgroundGoalThreshold == current.newBackgroundGoalThreshold { break }
                 }
                 setLink(.connected)
                 syncReviewPresence()
@@ -347,6 +350,12 @@ public struct RemoteLink: Sendable {
             catch { if self?.sentModels == models { self?.sentModels = nil } }
         }
     }
+    /// Send the current default only. Never replay old preferences from an offline queue.
+    public func syncFreshLeadDefault(_ threshold: Int) async {
+        do { try await client.setFreshLeadDefault(threshold) }
+        catch { NSLog("ymux: failed to sync the fresh lead default, will retry on reconnect") }
+    }
+
     /// Ephemeral state, sent on every connection and theme change. No offline queue can
     /// replay an obsolete theme; a reconnect reads this Mac's current settings instead.
     private func syncTerminalAppearance(_ settings: Settings) async {
@@ -660,7 +669,9 @@ public struct RemoteLink: Sendable {
         case .setStarred(let p): (p.goalID, p.starred ? "Star" : "Unstar", "")
         case .setBackground(let p): (p.goalID, p.background ? "Move to Background" : "Move out of Background", "")
         case .dismissBackgroundProblem(let p): (p.goalID, "Dismiss background problem", "")
-        case .setFreshLead(let p): (p.goalID, p.on ? "Start a fresh lead when idle" : "Keep the lead when idle", "")
+        case .setFreshLead(let p):
+            if let threshold = p.threshold { (p.goalID, "Fresh lead threshold", ContextUsage.label(threshold)) }
+            else { (p.goalID, p.on == true ? "Start a fresh lead when idle" : "Keep the lead when idle", "") }
         case .setGroup(let p): (p.goalID, p.groupID == nil ? "Remove from Group" : "Move to Group", "")
         case .review(let p): describeReview(p)
         case .messageManager(let p): (nil, "Message the goal manager", p.text)
@@ -772,9 +783,13 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         enqueue(.dismissBackgroundProblem(HostAPI.BackgroundProblemDismissal(goalID: rootID, key: key, requestID: UUID().uuidString)))
         return true
     }
-    public func setGoalFreshLead(_ id: String, _ on: Bool) throws {
-        guard hello?.supports(.goalFreshLead) == true else { throw YmuxError.message("Update ymux on \(config.name) to choose when its goals get a fresh lead. Nothing was changed.") }
-        enqueue(.setFreshLead(HostAPI.GoalFreshLead(goalID: id, on: on, requestID: UUID().uuidString)))
+    public var canSetGoalFreshLead: Bool { hello?.supports(.goalFreshLead) == true }
+    public var canSetGoalFreshLeadThreshold: Bool { canSetGoalFreshLead && hello?.supports(.goalFreshLeadThreshold) == true }
+    public func setGoalFreshLead(_ id: String, _ on: Bool?, threshold: Int?) throws {
+        guard canSetGoalFreshLead, threshold == nil || canSetGoalFreshLeadThreshold else { throw YmuxError.message("Update ymux on \(config.name) to choose when its goals get a fresh lead. Nothing was changed.") }
+        guard on != nil || threshold != nil else { throw YmuxError.message("Choose a fresh lead setting or threshold") }
+        if let threshold { _ = try Goal.validatedFreshLeadThreshold(threshold) }
+        enqueue(.setFreshLead(HostAPI.GoalFreshLead(goalID: id, on: on, threshold: threshold, requestID: UUID().uuidString)))
     }
     public func markGoalUpdatesSeen(_ id: String) {
         guard view.state.goals?.first(where: { $0.id == id })?.unseenUpdateAt != nil else { return }

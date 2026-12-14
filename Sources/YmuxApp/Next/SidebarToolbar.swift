@@ -1,6 +1,7 @@
 import SwiftUI
 import Combine
 import YmuxCore
+import YmuxMac
 
 /// The sidebar's grouping (`@AppStorage`), also set from View → Group Goals By (#290).
 enum SidebarGrouping: String, CaseIterable {
@@ -75,7 +76,10 @@ struct RemoteHostsPopover: View {
             Divider()
             Button("Remote Host Settings…") {
                 close()
-                if let model = RemoteHosts.shared.localModel { NextSettingsWindow.shared.show(model: model, tab: .remoteHosts) }
+                let presentation: WindowPresentation = NSApp.isActive ? .userInitiated : .automatic
+                if let model = RemoteHosts.shared.localModel {
+                    NextSettingsWindow.shared.show(model: model, tab: .remoteHosts, presentation: presentation)
+                }
             }
             .buttonStyle(.link)
             .help("Add, edit or remove remote hosts in Settings")

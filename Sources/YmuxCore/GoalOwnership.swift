@@ -62,7 +62,10 @@ public enum GoalWorkState: String, CaseIterable {
         goal.detail = LedgerMarkdown.linkingLocalPaths(detail); goal.projectIDs = projects; goal.parentLinkSource = "explicit"
         if newProject && projects.isEmpty { goal.newProjectRequested = true }
         goal.automaticOwner = true; goal.originManagerID = topManager?.id; goal.requiresHumanCompletion = true
-        if background { goal.background = true }
+        if background {
+            goal.background = true
+            goal.freshLeadThreshold = state.settings.newBackgroundGoalThreshold
+        }
         if workState == .human { goal.humanActions = [LedgerMarkdown.linkingLocalPaths(humanAction.trimmingCharacters(in: .whitespacesAndNewlines))].filter { !$0.isEmpty } }
         try applyGoalWorkState(&goal, args: ["work_state": workState.rawValue])
         initializeLedger(&goal)

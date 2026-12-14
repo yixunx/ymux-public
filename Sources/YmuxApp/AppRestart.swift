@@ -71,7 +71,7 @@ import YmuxMac
         guard let source = requestedBy else { return }
         let environment = AppRelauncher.carriedEnvironment(ProcessInfo.processInfo.environment, dropping: [Self.restartedBy])
             .merging([Self.restartedBy: source]) { _, new in new }
-        let command = AppRelauncher.openCommand(bundle: bundle, environment: environment, background: isRemote)
+        let command = AppRelauncher.openCommand(bundle: bundle, environment: environment, background: isRemote || WindowPresentation.staysBehind)
         do {
             let pid = try AppRelauncher.start(log: log, command: command)
             RestartLog.append("quit finished; relauncher \(pid) will open \(bundle.path)", to: log)

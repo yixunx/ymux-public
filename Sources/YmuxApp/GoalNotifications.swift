@@ -1,6 +1,7 @@
 import AppKit
 import UserNotifications
 import YmuxCore
+import YmuxMac
 
 /// Posts macOS notifications for goal updates and requests from all hosts.
 @MainActor final class GoalNotifier: NSObject, UNUserNotificationCenterDelegate {
@@ -55,7 +56,8 @@ import YmuxCore
 
     /// Asks once per launch, while notifications are on; macOS shows its prompt only the first time.
     func requestAuthorizationIfEnabled() {
-        guard let center, !requested, model?.view.state.settings.notifiesAgentPosts == true else { return }
+        guard let center, !requested, !WindowPresentation.staysBehind,
+              model?.view.state.settings.notifiesAgentPosts == true else { return }
         requested = true
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
@@ -117,7 +119,7 @@ import YmuxCore
     private func open(_ goalID: String, entryID: String?) {
         guard ([model].compactMap { $0 } + hosts).contains(where: { $0.view.hasGoal(goalID) }) else { return }
         let (commands, window) = workspace()
-        window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        WindowPresentation.automatic.show(window, activateApp: true)
         commands?.send(.openNotification(goalID: goalID, entryID: entryID))
     }
 }

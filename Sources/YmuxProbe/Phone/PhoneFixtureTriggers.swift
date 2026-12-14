@@ -34,7 +34,7 @@ import YmuxCore
         _ = try c.proposeTrigger(lead, args: ["id": "seed.prices", "title": "Seed prices and stock", "description": "One line per crop: its seed price and how many packets the shop has.",
                                               "params": params, "every_seconds": 3600, "script": pricesV2])
         _ = try c.proposeTrigger(lead, args: ["id": "garden.rain", "title": "Rain tomorrow", "description": "A line when rain is forecast for tomorrow, so the lead can skip watering.",
-                                              "every_seconds": 1800, "script": rain])
+                                              "every_seconds": 1800, "env": ["WEATHER_API_KEY", "WEATHER_REGION"], "script": rain])
         try c.persist()
     }
 

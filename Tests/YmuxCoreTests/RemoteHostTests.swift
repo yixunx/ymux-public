@@ -128,6 +128,61 @@ import Combine
         XCTAssertEqual(link.connects, 1)
     }
 
+    func testFreshLeadDefaultSyncsForNewRemoteGoalsOnly() async throws {
+        let s = try fixture()
+        var mac = Settings(); mac.backgroundFreshLeadThreshold = 100_000
+        let host = remote(s, Link(), settings: { mac })
+        host.start(); defer { host.stop() }
+        await eventually("connected") { host.link == .connected }
+        let first = try s.c.createGoal(title: "First", detail: "", projectIDs: [s.lead.projectID], background: true)
+        XCTAssertEqual(first.freshLeadThreshold, 100_000)
+        mac.backgroundFreshLeadThreshold = 300_000
+        await host.syncFreshLeadDefault(mac.newBackgroundGoalThreshold)
+        let next = try s.c.createGoal(title: "Next", detail: "", projectIDs: [s.lead.projectID], background: true)
+        XCTAssertEqual(next.freshLeadThreshold, 300_000)
+        XCTAssertEqual(s.c.view.goal(first.id)?.freshLeadThreshold, 100_000)
+        let legacy = try fixture()
+        legacy.service.withheldFeatures = [HostAPI.Feature.goalFreshLeadThreshold.rawValue]
+        let old = remote(legacy, Link(), settings: { mac })
+        old.start(); defer { old.stop() }
+        await eventually("old host connected") { old.link == .connected }
+        XCTAssertEqual(legacy.c.state.settings.newBackgroundGoalThreshold, 200_000)
+    }
+
+    func testFreshLeadThresholdRoundTripsWithoutFreezingToggleAndNeedsNewFeature() async throws {
+        let s = try fixture()
+        s.c.state.goals?[0].automaticOwner = true
+        s.c.state.goals?[0].background = true
+        s.c.state.sessions[0].coordinatorGoalID = s.goal.id
+        s.c.state.sessions[0].context = ContextUsage(threadID: s.lead.threadID, tokens: 137_250)
+        try s.c.persist()
+        let host = remote(s, Link())
+        host.start(); defer { host.stop() }
+        await eventually("supports threshold") { host.link == .connected && host.canSetGoalFreshLeadThreshold }
+        let initial = try XCTUnwrap(host.view.goal(s.goal.id))
+        XCTAssertEqual(host.view.goalOwner(initial)?.contextTokens, 137_250)
+        XCTAssertThrowsError(try host.setGoalFreshLead(initial.id, nil, threshold: 99_999))
+        try host.setGoalFreshLead(initial.id, nil, threshold: 150_000)
+        await eventually("host and client show threshold") {
+            s.c.view.goal(initial.id)?.freshLeadThreshold == 150_000 && host.view.goal(initial.id)?.freshLeadThreshold == 150_000
+        }
+        XCTAssertNil(host.view.goal(initial.id)?.freshLead)
+        XCTAssertTrue(try s.service.setFreshLead(.init(goalID: initial.id, threshold: 150_000, requestID: UUID().uuidString)).duplicate)
+        let legacy = try fixture()
+        legacy.c.state.goals?[0].automaticOwner = true
+        legacy.service.withheldFeatures = [HostAPI.Feature.goalFreshLeadThreshold.rawValue]
+        let toggleOnly = remote(legacy, Link())
+        toggleOnly.start(); defer { toggleOnly.stop() }
+        await eventually("toggle-only host") { toggleOnly.link == .connected }
+        XCTAssertTrue(toggleOnly.canSetGoalFreshLead)
+        XCTAssertFalse(toggleOnly.canSetGoalFreshLeadThreshold)
+        XCTAssertThrowsError(try toggleOnly.setGoalFreshLead(legacy.goal.id, true, threshold: 100_000))
+        XCTAssertNil(legacy.c.view.goal(legacy.goal.id)?.freshLead)
+        try toggleOnly.setGoalFreshLead(legacy.goal.id, false)
+        await eventually("old host still receives toggle") { legacy.c.view.goal(legacy.goal.id)?.freshLead == false }
+        XCTAssertNil(legacy.c.view.goal(legacy.goal.id)?.freshLeadThreshold)
+    }
+
     /// #335: the same menu action round-trips through a host, including the background
     /// default and its explicit false override. A pre-#314 host must reject it before queuing.
     func testFreshLeadToggleRoundTripsAndRejectsAnOlderHost() async throws {

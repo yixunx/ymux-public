@@ -52,6 +52,7 @@ import YmuxMac
     }
 
     private static func fileAlert(host: String, path: String, reason: String, window: NSWindow?, openInVSCode: (() -> Void)? = nil) {
+        guard !WindowPresentation.staysBehind else { NSLog("ymux: can't open linked file"); return }
         let alert = NSAlert()
         alert.messageText = "Can’t open file from \(host)"
         alert.informativeText = reason + "\n\n" + path
@@ -77,6 +78,7 @@ import YmuxMac
         case .unchanged: return NSWorkspace.shared.open(url)
         case .found(let local): return NSWorkspace.shared.open(local)
         case .missing(let vault, let expected):
+            guard !WindowPresentation.staysBehind else { NSLog("ymux: linked note unavailable"); return true }
             let alert = NSAlert()
             alert.messageText = "This note isn't in your Obsidian vault yet"
             alert.informativeText = "The link is to the vault “\(vault)”, which this Mac doesn't have, so ymux looked for the same note in your vault and expected \(expected). If it comes from a remote host, try again once your vault sync brings it over."

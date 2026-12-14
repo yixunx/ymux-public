@@ -31,8 +31,8 @@ import YmuxCanvas
         run(model) { try model.setGoalBackground(id, background) }
     }
     /// Start a Fresh Lead When Idle (#314).
-    static func setFreshLead(_ model: any WorkspaceHost, _ id: String, _ on: Bool) {
-        run(model) { try model.setGoalFreshLead(id, on) }
+    static func setFreshLead(_ model: any WorkspaceHost, _ id: String, on: Bool? = nil, threshold: Int? = nil) {
+        run(model) { try model.setGoalFreshLead(id, on, threshold: threshold) }
     }
     /// A common time from the Snooze submenu (#331), snoozed at once. The time is worked out again
     /// when chosen, in case the menu was built a while ago (In 1 Hour then still means an hour).

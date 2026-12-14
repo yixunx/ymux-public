@@ -34,6 +34,8 @@ ymuxd starts Claude Code and Codex on the workspace with its own logins there. D
 
 ## 4. Put the proxy and gateway settings in the login profile
 
+For a script trigger requesting a variable in `env`, set it in the workspace environment inherited by the process that starts `ymuxd`. The running server and its supervisor keep that environment. Restart them from the updated workspace to pick up changes. The script runner reads requested names directly from the server process, independently of agent shell setup. The Mac does not forward values.
+
 ymuxd gives agents the login shell's environment (`$SHELL -ilc env`), as the Mac app does. A variable an agent needs, such as a proxy or a company gateway, goes in the workspace's login profile, not only in an interactive shell's rc file: `~/.profile`, or `~/.bash_profile` / `~/.zprofile` for that shell. For example:
 
 ```sh

@@ -390,11 +390,20 @@ extension HostAPI {
         public var goalID: String; public var key: String; public var requestID: String
         public init(goalID: String, key: String, requestID: String) { self.goalID = goalID; self.key = key; self.requestID = requestID }
     }
+    /// Protocol 2. The default for background goals created after this update.
+    public struct FreshLeadDefault: Codable, Sendable {
+        public var threshold: Int
+        public init(threshold: Int) { self.threshold = threshold }
+    }
+
     /// `goal.setFreshLead` (feature `goal.freshLead`, #314): the goal menu's Start a Fresh Lead When
     /// Idle. `updated`, or `duplicate` when the goal already has that setting.
     public struct GoalFreshLead: Codable, Sendable, Equatable {
-        public var goalID: String; public var on: Bool; public var requestID: String
-        public init(goalID: String, on: Bool, requestID: String) { self.goalID = goalID; self.on = on; self.requestID = requestID }
+        /// Older hosts require on. Send threshold only with feature goal.freshLeadThreshold.
+        public var goalID: String; public var on: Bool?; public var threshold: Int?; public var requestID: String
+        public init(goalID: String, on: Bool? = nil, threshold: Int? = nil, requestID: String) {
+            self.goalID = goalID; self.on = on; self.threshold = threshold; self.requestID = requestID
+        }
     }
     /// `goal.setGroup` (feature `goal.groups`, #373): `groupID` a `GoalGroupInfo.id`, or nil
     /// for none. `updated`, or `duplicate` when the goal is already there; `not_found` for a

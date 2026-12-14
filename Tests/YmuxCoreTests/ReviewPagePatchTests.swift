@@ -142,6 +142,53 @@ import YmuxMac
         XCTAssertEqual(undone, "")
     }
 
+    func testCheckoutArrivalKeepsDraftFocusSelectionAndScroll() async throws {
+        let (repo, _, base, head) = try ReviewFixture.feature()
+        defer { try? FileManager.default.removeItem(at: repo.root) }
+        var guide = ReviewGuide(goalID: "fixture", worktree: repo.root.path)
+        let beforeCode = "Look at `Sources/Store.swift:1` while reading."
+        let paragraphs = (1...60).map { "Paragraph \($0) of the saved summary." }.joined(separator: "\n\n")
+        guide.versions = [.init(number: 1, base: base, head: head, summary: beforeCode + "\n\n" + paragraphs,
+                                leastCertain: "", notVerified: "", steps: [], authorID: "lead")]
+        let pending = try XCTUnwrap(ReviewPresentation(guide: guide, version: 1))
+        let loaded = ReviewPresentation(guide: guide, source: ReviewSource.load(guide, version: 1))
+        let draft = ReviewDraft(guideID: guide.id, target: .summary, version: 1, title: "Comment on the summary", excerpt: "")
+        func html(_ page: ReviewPresentation) -> String { ReviewPage.html(page, view: .summary, expansion: ReviewExpansion(), drafts: [draft]) }
+        let view = try await load(html(pending))
+        _ = try await view.evaluateJavaScript("""
+        window.draft = document.querySelector('textarea');
+        draft.focus();
+        draft.value = 'draft typed before Git returned';
+        draft.setSelectionRange(2, 7, 'backward');
+        window.marker = 466;
+        """)
+        let viewport = try await number(view, "draft.getBoundingClientRect().top")
+        try await patch(view, with: html(loaded))
+        let state = try await string(view, """
+        [marker, draft===document.activeElement, draft.value, draft.selectionStart, draft.selectionEnd, draft.selectionDirection,
+        !!document.querySelector('.linecounts')].join('|')
+        """)
+        XCTAssertEqual(state, "466|true|draft typed before Git returned|2|7|backward|true")
+        let after = try await number(view, "draft.getBoundingClientRect().top")
+        XCTAssertEqual(after, viewport, accuracy: 1)
+
+        // The selected code span is replaced by a link when the checkout is known.
+        let reading = try await load(html(pending))
+        let selected = try await string(reading, """
+        (() => { const node=document.querySelector('.md p code').firstChild;
+        getSelection().setBaseAndExtent(node, 7, node, 0); return getSelection().toString(); })()
+        """)
+        XCTAssertEqual(selected, "Sources")
+        try await patch(reading, with: html(loaded))
+        let linked = try await string(reading, """
+        (()=>{const selection=getSelection(), range=selection.getRangeAt(0);
+        const backward=selection.anchorNode===range.endContainer && selection.anchorOffset===range.endOffset;
+        return [selection.toString(),backward,!!document.querySelector('.md p a[href^="ymux-review://goto"]')].join('|');})()
+
+        """)
+        XCTAssertEqual(linked, "Sources|true|true")
+    }
+
     func testNativeMarkedTextSurvivesAReplyAndCanBeCommitted() async throws {
         let view = try await load(page(editor: composer()))
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)

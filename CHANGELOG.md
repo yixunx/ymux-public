@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.323.0
+
+- **Change a goal's fresh-lead threshold after it starts** ([#468](https://github.com/yixunx/ymux/issues/468)). The goal menu's Start a Fresh Lead When Idle now has a threshold choice (100k–300k) next to the lead's last measured context, and the goal's lead or the goal manager can change it with `ymux_update_goal`. A new Settings default (200k) applies to new background goals.
+- **Script triggers can use named host environment variables** ([#469](https://github.com/yixunx/ymux/issues/469)). A proposal lists the variable names it needs, for example an API token; the approval card shows the names, a changed list needs approval again, and the values stay on the host, out of logs, the database and prompts.
+- **A background ymux Dev no longer takes focus when it quits or opens Settings.** In `YMUX_STAY_BEHIND` mode, automatic quit confirmations are logged instead of shown, and Settings and helper panels can't become the key window.
+
+## 0.322.0
+
+- **Guided reviews open at once** ([#466](https://github.com/yixunx/ymux/issues/466)). The saved summary, steps, diagrams and comments show while the checkout is read, and the diff fills in without moving your scroll position, comment draft or selection. On a large checkout the first content went from about 3.0 s to about 0.5 s.
+- **Clearer goal description edits for agents** ([#467](https://github.com/yixunx/ymux/issues/467)). `ymux_update_goal` now names the edit `replace_description`, so a Codex lead can tell from the signature that it replaces the goal's request; `detail` still works for existing sessions.
+- **ymux Dev can launch in the background.** `./scripts/dev.sh --launch --background` (or `YMUX_STAY_BEHIND=1`) keeps Dev's windows behind and off the keyboard, so agent checks don't take your focus.
+
 ## 0.321.0
 
 - **Faster typing in the reply and goal context boxes, also in long drafts.** These boxes now use TextKit 1. A typed key takes about half the work (about 3.9 → 1.7 ms), and long drafts no longer stall: in a long Chinese or emoji draft a key went from about 200 ms to about 8 ms. Apple's Writing Tools now open in their own panel in these boxes instead of rewriting inline.

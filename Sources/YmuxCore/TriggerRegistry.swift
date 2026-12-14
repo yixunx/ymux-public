@@ -109,7 +109,7 @@ public struct TriggerWaiter: Equatable {
             goalID = string(args["goal_id"])
             if !goalID.isEmpty { _ = try readableGoal(goalID, managerID: session.id) }
         }
-        let unknown = Set(args.keys).subtracting(["id", "title", "description", "params", "every_seconds", "min_every_seconds", "wake", "removals_wake", "timeout_seconds", "script", "goal_id"])
+        let unknown = Set(args.keys).subtracting(["id", "title", "description", "params", "env", "every_seconds", "min_every_seconds", "wake", "removals_wake", "timeout_seconds", "script", "goal_id"])
         guard unknown.isEmpty else { throw YmuxError.message("ymux_propose_trigger doesn't take " + unknown.sorted().joined(separator: ", ")) }
         let manifest = try Self.parseManifest(args)
         let script = string(args["script"])
@@ -194,6 +194,20 @@ public struct TriggerWaiter: Equatable {
         let params = try rawParams.map(TriggerParam.parse)
         guard Set(params.map(\.name)).count == params.count else { throw YmuxError.message("params names must be distinct") }
         var manifest = TriggerManifest(id: id, title: title, description: description, params: params)
+        if let value = args["env"] {
+            guard let names = value as? [String], names.count <= 20, Set(names).count == names.count else {
+                throw YmuxError.message("env must be a list of up to 20 distinct host variable names")
+            }
+            for name in names {
+                guard name.range(of: #"\A[A-Za-z_][A-Za-z0-9_]{0,127}\z"#, options: .regularExpression) != nil else {
+                    throw YmuxError.message("env needs names only: 1–128 ASCII letters, digits or underscores, starting with a letter or underscore")
+                }
+                guard !["HOME", "USER", "LANG", "PATH"].contains(name), !name.hasPrefix("YMUX_"), !name.hasPrefix("YMUXD_") else {
+                    throw YmuxError.message("env can't request reserved name \(name)")
+                }
+            }
+            if !names.isEmpty { manifest.env = names }
+        }
         if let value = args["min_every_seconds"] {
             guard let seconds = value as? Int, TriggerManifest.intervalRange.contains(seconds) else { throw YmuxError.message("min_every_seconds must be a whole number from 60 to 86400") }
             manifest.minEverySeconds = seconds
@@ -346,7 +360,7 @@ public struct TriggerWaiter: Equatable {
                                        params: v.manifest.params.map { HostAPI.TriggerParam(name: $0.name, type: $0.type, required: $0.required, defaultText: $0.defaultValue?.text, description: $0.description,
                                                                                             pattern: $0.pattern, maxLength: $0.maxLength, values: $0.values, min: $0.min, max: $0.max) },
                                        everySeconds: v.manifest.everySeconds, minEverySeconds: v.manifest.minEverySeconds, wake: v.manifest.wake, removalsWake: v.manifest.removalsWake,
-                                       timeoutSeconds: v.manifest.timeoutSeconds, script: v.isBuiltin ? nil : v.script, proposedAt: v.isBuiltin ? nil : v.proposedAt,
+                                       timeoutSeconds: v.manifest.timeoutSeconds, env: v.manifest.env, script: v.isBuiltin ? nil : v.script, proposedAt: v.isBuiltin ? nil : v.proposedAt,
                                        proposedByGoalID: v.proposedByGoal, proposedByGoalTitle: v.proposedByGoal.flatMap { titles[$0] }, decidedAt: v.decidedAt, reason: v.reason)
             }, waits: triggerWaiters(id).map { waiter in
                 let resolution = resolve(waiter.wait)

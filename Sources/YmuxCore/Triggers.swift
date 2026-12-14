@@ -210,6 +210,8 @@ public struct TriggerManifest: Codable, Equatable, Sendable {
     public var title: String
     public var description: String
     public var params: [TriggerParam]
+    /// Host variable names only. Omitting an empty list preserves pre-env versions' hashes.
+    public var env: [String]?
     /// The default interval of a wait.
     public var everySeconds: Int
     /// The shortest interval a wait may ask for (at least 60).
@@ -221,7 +223,7 @@ public struct TriggerManifest: Codable, Equatable, Sendable {
     public var removalsWake: Bool
     public var timeoutSeconds: Int
 
-    enum CodingKeys: String, CodingKey { case id, title, description, params, everySeconds = "every_seconds", minEverySeconds = "min_every_seconds", wake, removalsWake = "removals_wake", timeoutSeconds = "timeout_seconds" }
+    enum CodingKeys: String, CodingKey { case id, title, description, params, env, everySeconds = "every_seconds", minEverySeconds = "min_every_seconds", wake, removalsWake = "removals_wake", timeoutSeconds = "timeout_seconds" }
 
     public init(id: String, title: String, description: String, params: [TriggerParam], everySeconds: Int = defaultInterval, minEverySeconds: Int = 60,
                 wake: String = "immediate", removalsWake: Bool = true, timeoutSeconds: Int = defaultTimeout) {
@@ -257,7 +259,7 @@ public struct TriggerManifest: Codable, Equatable, Sendable {
     }
 
     var info: Object {
-        ["id": id, "title": title, "description": description, "params": params.map(\.info), "every_seconds": everySeconds, "min_every_seconds": minEverySeconds,
+        ["id": id, "title": title, "description": description, "params": params.map(\.info), "env": env ?? [], "every_seconds": everySeconds, "min_every_seconds": minEverySeconds,
          "wake": wake, "removals_wake": removalsWake, "timeout_seconds": timeoutSeconds]
     }
 }

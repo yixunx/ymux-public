@@ -158,6 +158,7 @@ public struct HostCaller: Sendable, Equatable {
         case review(HostReviewRequest)
         case reviewPresence(HostAPI.ReviewPresence), reviewAvailability(HostAPI.ReviewAvailabilityQuery)
         case setModels(HostAPI.ModelSettings)
+        case setFreshLeadDefault(HostAPI.FreshLeadDefault)
         case terminalAppearance(HostAPI.TerminalAppearance)
         case move(HostMoveRequest)
         case localTask(HostLocalTaskRequest)
@@ -214,6 +215,7 @@ public struct HostCaller: Sendable, Equatable {
             case .reviewPresence: request = .reviewPresence(try params(HostAPI.ReviewPresence.self))
             case .reviewAvailability: request = .reviewAvailability(try params(HostAPI.ReviewAvailabilityQuery.self))
             case .settingsSetModels: request = .setModels(try params(HostAPI.ModelSettings.self))
+            case .settingsSetFreshLeadThreshold: request = .setFreshLeadDefault(try params(HostAPI.FreshLeadDefault.self))
             case .terminalSetAppearance: request = .terminalAppearance(try params(HostAPI.TerminalAppearance.self))
             case .managerGet: request = .manager
             case .managerDiscussion: request = .managerDiscussion((try? params(HostAPI.ManagerDiscussionQuery.self)) ?? HostAPI.ManagerDiscussionQuery())
@@ -358,6 +360,10 @@ public struct HostCaller: Sendable, Equatable {
             return HostAPI.TerminalRef(terminalID: p.terminalID)
         case .review(let r): return try await review(r)
         case .setModels(let p): return try setModels(p)
+        case .setFreshLeadDefault(let p):
+            let duplicate = model.state.settings.newBackgroundGoalThreshold == p.threshold
+            if !duplicate { try model.setBackgroundFreshLeadThreshold(p.threshold) }
+            return HostAPI.CommandResult(outcome: "updated", duplicate: duplicate)
         case .terminalAppearance(let p):
             guard features.contains(HostAPI.Feature.terminalAppearance.rawValue), let backend = ptyBackend else {
                 throw HostAPI.Failure(.rejected, "This host does not accept terminal appearance")
@@ -753,8 +759,8 @@ public struct HostCaller: Sendable, Equatable {
     func setFreshLead(_ p: HostAPI.GoalFreshLead) throws -> HostAPI.CommandResult {
         _ = try requestID(p.requestID)
         let goal = try goal(p.goalID)
-        let duplicate = goal.freshLead == p.on
-        if !duplicate { try model.setGoalFreshLead(p.goalID, p.on) }
+        let duplicate = (p.on == nil || goal.freshLead == p.on) && (p.threshold == nil || goal.freshLeadThreshold == p.threshold)
+        try model.setGoalFreshLead(p.goalID, p.on, threshold: p.threshold)
         return HostAPI.CommandResult(outcome: "updated", duplicate: duplicate, goalID: p.goalID)
     }
 
@@ -832,6 +838,9 @@ public struct HostCaller: Sendable, Equatable {
         let outcome = ["approve": "approved", "reject": "rejected", "revoke": "revoked", "delete": "deleted"][p.decision]!
         guard p.version.count == 64 else { throw HostAPI.Failure(.badRequest, "version must be the full version the user saw") }
         guard let version = model.triggerVersions.first(where: { $0.triggerID == p.id && $0.version == p.version }) else { throw HostAPI.Failure(.notFound, "No trigger \(p.id) version \(p.version.prefix(8))") }
+        if decision == .approve, version.manifest.env != nil, p.understandsEnv != true {
+            throw HostAPI.Failure(.rejected, "Update this client to review the host variables before approving this trigger")
+        }
         let done = decision == .delete ? version.deleted == true : version.deleted != true && version.status.rawValue == outcome
         if done { return HostAPI.CommandResult(outcome: outcome, duplicate: true) }
         do { try model.decideTrigger(id: p.id, version: version.version, decision: decision, reason: p.reason) }
@@ -841,6 +850,9 @@ public struct HostCaller: Sendable, Equatable {
 
     /// `trigger.runOnce`: the card's Run once. It waits for the script, at most its timeout.
     func runTriggerOnce(_ p: HostAPI.TriggerRunOnce) async throws -> HostAPI.TriggerRunResult {
+        if p.understandsEnv != true, model.triggerVersion(id: p.id, version: p.version)?.manifest.env != nil {
+            throw HostAPI.Failure(.rejected, "Update this client to review the host variables before running this trigger")
+        }
         do { return try await model.runTriggerOnce(p) } catch { throw HostAPI.Failure(.badRequest, error.localizedDescription) }
     }
 

@@ -14,6 +14,7 @@ Native macOS workspace for Codex orchestration. Work directly on this repository
 ## Development and distribution
 
 - Use `./scripts/dev.sh` and the fixed `~/Applications/ymux Dev.app` identity for all UI tests. Quit Dev normally before `--launch` to load the new binary. Keep Dev data separate; never use task-specific bundle IDs or ad-hoc signing.
+- For agent Dev verification, use `./scripts/dev.sh --launch --background` or set `YMUX_STAY_BEHIND=1` when launching the signed Dev executable with fixture data. Use foreground mode only for checks that require real key-window focus, and explain the exception in the report.
 - Developer ID team `4ZD796937Q` signs both fixed identities; preserve designated requirements and stable install paths. Do not reset privacy permissions or change global Codex approvals.
 - Run `python3 -m unittest discover -s scripts/tests -v` for distribution changes, plus Swift tests. No Python packages are required.
 - Use `scripts/install.sh`, `bump-version.sh`, and `release.sh`; read `docs/development.md`. Releases require notarization acceptance and verified downloaded assets. Never overwrite a published release.

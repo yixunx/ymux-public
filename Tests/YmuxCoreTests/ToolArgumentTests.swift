@@ -115,6 +115,62 @@ import YmuxProtocol
         XCTAssertEqual(s.c.goalLedger(goal.id).first?.body, "Older callers send detail.")
     }
 
+    // MARK: description edits (#467)
+
+    func testUpdateSignatureNamesTheReplacementEvenWithoutParameterDocs() throws {
+        for tools in [Coordinator.leadTools, Coordinator.tools] {
+            let update = try XCTUnwrap(tools.first { string($0["name"]) == "ymux_update_goal" })
+            let fields = object(object(update["inputSchema"])["properties"])
+            for name in ["description", "replace_description", "ledger_message"] {
+                XCTAssertEqual(object(fields[name])["type"] as? String, "string", name)
+            }
+            XCTAssertNil(fields["detail"])
+        }
+        XCTAssertNotNil(Coordinator.unknownArgumentsError(tool: "ymux_read_goal", args: ["detail": "unexpected"]))
+    }
+
+    func testProgressKeepsTheRequestAndBothEditNamesReplaceIt() async throws {
+        let s = try fixture()
+        let goal = try s.c.updateGoal(managerID: s.manager.id, args: ["title": "Report", "description": Self.description])
+        let request = try XCTUnwrap(s.c.goalLedger(goal.id).first)
+        func update(_ fields: Object) async throws -> Goal {
+            var args = fields
+            args["goal_id"] = goal.id
+            args["expected_revision"] = s.c.state.goals?.first?.revision
+            let result = await call(s.c, s.manager, "ymux_update_goal", args)
+            XCTAssertTrue(result.ok, result.text)
+            return try XCTUnwrap(s.c.state.goals?.first)
+        }
+        for progress in ["Collected data.", "Checked totals.", "Report ready."] {
+            let saved = try await update(["ledger_message": progress])
+            XCTAssertEqual(saved.detail, Self.description)
+            XCTAssertEqual(s.c.goalLedger(goal.id).first, request)
+            XCTAssertEqual(s.c.goalLedger(goal.id).last?.body, progress)
+        }
+        for key in ["replace_description", "detail"] {
+            let replacement = "Revised via " + key
+            let saved = try await update([key: replacement])
+            XCTAssertEqual(saved.detail, replacement)
+            XCTAssertEqual(s.c.goalLedger(goal.id).first?.body, replacement)
+        }
+    }
+
+    func testReplacementNeedsAnExistingGoalAndOneText() async throws {
+        let s = try fixture()
+        let create = await call(s.c, s.manager, "ymux_update_goal", ["title": "New", "replace_description": "Text"])
+        XCTAssertFalse(create.ok)
+        XCTAssertTrue(s.c.state.goals?.isEmpty ?? true)
+        let goal = try s.c.updateGoal(managerID: s.manager.id, args: ["title": "Existing", "description": "Original"])
+        for fields: Object in [["replace_description": "New", "detail": "Old"], ["replace_description": 42]] {
+            var args = fields
+            args["goal_id"] = goal.id
+            args["expected_revision"] = goal.revision
+            let result = await call(s.c, s.manager, "ymux_update_goal", args)
+            XCTAssertFalse(result.ok)
+            XCTAssertEqual(s.c.state.goals?.first, goal)
+        }
+    }
+
     // MARK: unknown arguments
 
     /// Before #423 this call answered "Saved" and dropped `descriptoin`.
@@ -123,7 +179,7 @@ import YmuxProtocol
         let refused = await call(s.c, s.manager, "ymux_update_goal", ["title": "Typo", "descriptoin": "Lost text", "project_ids": [s.alpha.id], "work_state": "agent"])
         XCTAssertFalse(refused.ok, refused.text)
         XCTAssertTrue(refused.text.hasPrefix("ymux_update_goal has no argument named descriptoin, so nothing was done."), refused.text)
-        for name in ["title", "description", "detail", "project_ids", "goal_id", "expected_revision", "ledger_message"] {
+        for name in ["title", "description", "replace_description", "project_ids", "goal_id", "expected_revision", "ledger_message"] {
             XCTAssertTrue(refused.text.contains(name), "The error lists \(name): \(refused.text)")
         }
         XCTAssertEqual(s.c.state.goals ?? [], [], "Nothing was created")
