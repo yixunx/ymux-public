@@ -397,6 +397,7 @@ import Combine
         relabelClaudeDeliveries()
         recoverUncertainDeliveries()
         identifyLegacyCheckFailures()
+        recoverResolvedTriggerActions()
         backgroundReconcileSubscription = objectWillChange.sink { [weak self] _ in self?.queueBackgroundReconcile() }
         queueBackgroundReconcile()
         client.onNotification = { [weak self] method, params in self?.observe(method, params) }

@@ -121,6 +121,7 @@ import XCTest
 
     func testAProposalWaitsForApprovalThenRunsAndTheActionGoes() async throws {
         let (c, root, lead, id) = try world()
+        c.state.goals![0].background = true
         let file = root.appendingPathComponent("lines.txt"); try "a\nb\n".write(to: file, atomically: true, encoding: .utf8)
         let proposed = try c.proposeTrigger(lead, args: proposal(file: file))
         let version = string(proposed["version"])
@@ -131,7 +132,13 @@ import XCTest
         XCTAssertEqual(c.pendingTriggerVersions.map(\.version), [version])
 
         // A check can name it at once; it waits for approval and doesn't run.
-        _ = try update(c, id, lead, [["condition": "The file changes", "check_method": "cat it", "next_check_at": later(), "trigger": ["name": "file.lines", "every_seconds": 60]]])
+        // With the approval still open, saving a check infers work_state=human (#471).
+        let check: Object = ["condition": "The file changes", "check_method": "cat it", "next_check_at": later(), "trigger": ["name": "file.lines", "every_seconds": 60]]
+        let pending = try c.updateGoal(managerID: lead.id, args: ["goal_id": id, "expected_revision": goal(c, id).revision, "external_checks": [check]])
+        await c.goalWorkTasks[id]?.value
+        XCTAssertEqual(pending.workState, "human")
+        XCTAssertEqual(c.phase(of: pending), .needsYou)
+        XCTAssertEqual(c.needsYouCount(pending), 1)
         let wait = try XCTUnwrap(goal(c, id).checks.first?.trigger)
         XCTAssertNil(wait.version)
         XCTAssertEqual(c.resolve(wait).word, "waiting_for_approval")
@@ -146,6 +153,14 @@ import XCTest
         try c.decideTrigger(id: "file.lines", version: version, decision: .approve)
         XCTAssertEqual(c.approvedTriggerVersion("file.lines")?.version, version)
         XCTAssertEqual(goal(c, id).humanActions, [], "the decision removes the action")
+        XCTAssertEqual(goal(c, id).workState, "external")
+        XCTAssertEqual(goal(c, id).checks.first?.nextCheck, pending.checks.first?.nextCheck)
+        XCTAssertEqual(c.phase(of: goal(c, id)), .waiting)
+        XCTAssertEqual(c.needsYouCount(goal(c, id)), 0)
+        c.projection.applyIfStale()
+        XCTAssertTrue(c.projection.inBackground(id))
+        XCTAssertEqual(c.projection.goals[id]?.sidebarMarks.status, .clock)
+        XCTAssertNil(c.goalWorkTasks[id])
         XCTAssertTrue(goal(c, id).ledgerEntries?.contains { $0.body.hasPrefix("Approved trigger [file.lines v\(version.prefix(8))]") } == true)
         XCTAssertTrue(goal(c, id).reviewEvents?.isEmpty ?? true, "approval doesn't wake the lead")
         try await waitForRuns(c)
@@ -153,6 +168,33 @@ import XCTest
         XCTAssertEqual(running.version, version)
         XCTAssertEqual(running.watch.baseline, ["a", "b"])
         XCTAssertEqual(goal(c, id).checks[0].polledWatch?.kind, .script)
+    }
+
+    func testOnlyTheLastTriggerRequestEndsAHumanWait() async throws {
+        let (c, root, lead, id) = try world()
+        let other = string(try c.proposeTrigger(lead, args: proposal("other", file: root))["version"])
+        let first = try c.proposeTrigger(lead, args: proposal(file: root))
+        _ = try c.updateGoal(managerID: lead.id, args: ["goal_id": id, "expected_revision": goal(c, id).revision, "work_state": "human"])
+        await c.goalWorkTasks[id]?.value
+        try c.decideTrigger(id: "other", version: other, decision: .approve)
+        XCTAssertEqual(goal(c, id).humanActions, [string(first["human_action"])])
+        XCTAssertEqual(goal(c, id).workState, "human")
+
+        let edit = try c.proposeTrigger(lead, args: proposal(file: root, extra: "echo edit\n"))
+        XCTAssertEqual(goal(c, id).humanActions, [string(edit["human_action"])])
+        XCTAssertEqual(goal(c, id).workState, "human", "the replacement still needs approval")
+        XCTAssertEqual(goal(c, id).reviewState, "none")
+        XCTAssertNil(c.goalWorkTasks[id])
+
+        // A replacement proposed elsewhere takes the approval off this goal.
+        let manager = Session(projectID: root.path, title: "Manager", workspace: root.path, manager: true)
+        c.state.sessions.append(manager)
+        _ = try c.proposeTrigger(manager, args: proposal(file: root, extra: "echo another\n"))
+        XCTAssertEqual(goal(c, id).humanActions, [])
+        XCTAssertEqual(goal(c, id).workState, "agent")
+        XCTAssertEqual(goal(c, id).reviewState, "pending")
+        XCTAssertNotNil(c.goalWorkTasks[id])
+        XCTAssertNil(c.approvedTriggerVersion("file.lines"))
     }
 
     func testVersionsAndWaitsSurviveARestart() throws {
@@ -172,10 +214,14 @@ import XCTest
             c.switchTriggerVersions(now: Date())
             let key = c.state.goals![0].checks[0].polledWatch!.key
             c.applyTriggerPoll(key, version: version, result: .success(["a", "b"]), startedAt: Date())
+            // What a host before #471 persisted after approving its only request.
+            c.state.goals![0].workState = "human"
             try c.persist("test")
             return (version, goal.id)
         }()
         let restored = try Coordinator(directory: dir)
+        XCTAssertEqual(goal(restored, goalID).workState, "external")
+        XCTAssertEqual(goal(restored, goalID).reviewState, "none")
         XCTAssertEqual(restored.triggerVersions.map(\.status), [.approved])
         XCTAssertEqual(restored.approvedTriggerVersion("file.lines")?.version, version)
         let wait = try XCTUnwrap(restored.state.goals?.first { $0.id == goalID }?.checks.first?.trigger)

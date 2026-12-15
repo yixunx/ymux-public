@@ -175,6 +175,31 @@ import XCTest
         try await acceptWake(w, matching: "+ new line")
     }
 
+    func testTriggerDecisionsThatNeedFollowUpReachAnIdleLeadWithoutMaintenance() async throws {
+        for decision in [TriggerDecision.approve, .reject, .delete, .revoke] {
+            let w = try world(), c = w.c
+            let version: String
+            if decision == .revoke {
+                version = try XCTUnwrap(c.approvedTriggerVersion("count.runs")?.version)
+            } else {
+                let edit = try c.proposeTrigger(w.lead, args: ["id": "count.runs", "title": "Changed", "description": "Changed output", "script": "#!/bin/sh\necho changed\n"])
+                version = string(edit["version"])
+                var args: Object = ["goal_id": w.goalID, "expected_revision": c.state.goals![0].revision, "work_state": "human"]
+                if decision != .reject { args["external_checks"] = [] as [Object] }
+                _ = try c.updateGoal(managerID: w.lead.id, args: args)
+            }
+            await prepareIdleLead(w)
+            try c.decideTrigger(id: "count.runs", version: version, decision: decision)
+            let goal = c.state.goals![0]
+            XCTAssertEqual(goal.humanActions, [])
+            XCTAssertEqual(goal.workState, goal.checks.isEmpty ? "agent" : "external")
+            XCTAssertNotEqual(c.phase(of: goal), .needsYou)
+            XCTAssertEqual(goal.reviewState, "pending")
+            XCTAssertEqual(goal.reviewEvents?.count, 1)
+            try await acceptWake(w, matching: w.goalID)
+        }
+    }
+
     func testTriggerEnvironmentStaysOutOfTheWakePromptAndStoredData() async throws {
         let name = "FIXTURE_469_MARKER", marker = UUID().uuidString
         setenv(name, marker, 1); defer { unsetenv(name) }

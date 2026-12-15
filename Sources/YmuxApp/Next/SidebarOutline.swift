@@ -737,17 +737,33 @@ struct SidebarSpec {
             var rows = IndexSet()
             for item in self.pendingHeights { let row = self.outline.row(forItem: item); if row >= 0 { rows.insert(row) } }
             self.pendingHeights = []
-            if !rows.isEmpty { self.outline.noteHeightOfRows(withIndexesChanged: rows) }
+            if !rows.isEmpty { self.updateHeights(rows) }
+        }
+    }
+
+    // Apply measurement corrections immediately so a row scrolling out of view
+    // doesn't go back into the reuse pool halfway through a height animation.
+    private func updateHeights(_ rows: IndexSet) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            outline.noteHeightOfRows(withIndexesChanged: rows)
         }
     }
 
     /// After the sidebar is resized, titles may wrap differently: every row is measured again.
     private func remeasureAll() {
         for item in items.values { item.height = nil }
-        if outline.numberOfRows > 0 { outline.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<outline.numberOfRows)) }
+        if outline.numberOfRows > 0 { updateHeights(IndexSet(integersIn: 0..<outline.numberOfRows)) }
     }
 
     // MARK: Rows' content
+
+    // A reused host can show two different goals with the same content height.
+    // The second still needs its own measurement, e.g. after a change of width.
+    private struct ContentHeight: Equatable {
+        let item: ObjectIdentifier
+        let height: CGFloat
+    }
 
     func content(for item: SidebarOutlineItem) -> AnyView {
         guard let inputs else { return AnyView(EmptyView()) }
@@ -785,12 +801,13 @@ struct SidebarSpec {
             return AnyView(Self.styled(body.font(.system(size: NSFont.smallSystemFontSize, weight: .bold))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading), theme))
         }
+        let identity = ObjectIdentifier(item)
         return AnyView(Self.styled(body
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self, weak item] height in
+            .onGeometryChange(for: ContentHeight.self) { ContentHeight(item: identity, height: $0.size.height) } action: { [weak self, weak item] measurement in
                 guard let self, let item else { return }
-                self.contentHeight(height, of: item)
+                self.contentHeight(measurement.height, of: item)
             }
             .frame(maxHeight: .infinity), theme))
     }
@@ -826,12 +843,19 @@ final class SidebarCellView: NSTableCellView {
         super.init(frame: .zero)
         identifier = Self.identifier
         host.sizingOptions = []
-        host.frame = bounds
-        host.autoresizingMask = [.width, .height]
         host.cell = self
         addSubview(host)
     }
     required init?(coder: NSCoder) { nil }
+
+    // A cell can be reused while AppKit is animating a row height change. Resizing
+    // the host by the cell's size delta then carries the old row's offset into the
+    // new one. Lay it out from the current bounds, including after a width change.
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        if host.frame != bounds { host.frame = bounds }
+    }
+
     func show(_ view: AnyView) { host.rootView = view }
 
     /// A click anywhere on the row selects it, as in the list; controls in it handle their own clicks.

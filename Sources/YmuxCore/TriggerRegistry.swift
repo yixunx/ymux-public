@@ -141,11 +141,12 @@ public struct TriggerWaiter: Equatable {
         if goal != nil { version.humanAction = action }
 
         let before = state, beforeVersions = triggerVersions
+        var wakes = Set<String>()
         do {
             // A newer proposal replaces one still waiting, so the user can't approve a stale version.
             for var older in pendingTriggerVersions where older.triggerID == manifest.id {
                 older.status = .superseded; older.decidedAt = now; older.reason = "Replaced by version \(version.shortVersion) before a decision"
-                removeTriggerAction(older, now: now)
+                removeTriggerAction(older, replacingOn: goal?.id, now: now, wakes: &wakes)
                 try saveTriggerVersion(older)
             }
             try saveTriggerVersion(version)
@@ -165,6 +166,7 @@ public struct TriggerWaiter: Equatable {
             for v in beforeVersions where triggerVersions.first(where: { $0.id == v.id }) != v { try? saveTriggerVersion(v) }
             throw error
         }
+        for id in wakes { scheduleWatchWake(id) }
         return proposalInfo(version, goal: goal, note: goal == nil
             ? "Waiting for the user's approval in Scheduled goals → Triggers. Pass goal_id to also ask on a goal."
             : "Waiting for the user's approval. ymux added the human action above to the goal and removes it when the user decides. Checks can already name this trigger; they wait until it's approved.")
@@ -252,6 +254,7 @@ public struct TriggerWaiter: Equatable {
         let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty.map { String($0.prefix(2000)) }
         let before = state, beforeVersions = triggerVersions
         var events: [(goalID: String, text: String)] = []
+        var wakes = Set<String>()
         do {
             switch decision {
             case .approve, .reject:
@@ -268,7 +271,7 @@ public struct TriggerWaiter: Equatable {
                 } else {
                     target.status = .rejected; target.reason = reason
                 }
-                removeTriggerAction(target, now: now)
+                removeTriggerAction(target, now: now, wakes: &wakes)
                 if let goalID = target.proposedByGoal {
                     appendGoalLedgerEvent(goalID, body: (decision == .approve ? "Approved trigger " : "Rejected trigger ") + "[\(id) v\(target.shortVersion)](\(target.link))" + (reason.map { ": " + $0 } ?? "."), now: now)
                 }
@@ -301,13 +304,18 @@ public struct TriggerWaiter: Equatable {
                 let waiters = triggerWaiters(id)
                 guard waiters.isEmpty else { throw YmuxError.message("\(id) is still used by \(waiters.count) check\(waiters.count == 1 ? "" : "s"); remove it from them first") }
                 for var v in scriptVersions(id) {
-                    if v.status == .pending { v.status = .superseded; v.decidedAt = now; v.reason = "Deleted before a decision"; removeTriggerAction(v, now: now) }
+                    if v.status == .pending {
+                        v.status = .superseded; v.decidedAt = now; v.reason = "Deleted before a decision"
+                        removeTriggerAction(v, now: now, wakes: &wakes)
+                    }
                     v.deleted = true
                     try saveTriggerVersion(v)
                 }
             }
             for event in events {
-                queueGoalReview(event.goalID, reason: PromptText.neutralized(event.text), evidence: true, tracked: true, reasonLimit: 3000)
+                if queueGoalReview(event.goalID, reason: PromptText.neutralized(event.text), evidence: true, tracked: true, reasonLimit: 3000) != nil {
+                    wakes.insert(event.goalID)
+                }
             }
             try persist("trigger." + decision.rawValue)
         } catch {
@@ -315,18 +323,41 @@ public struct TriggerWaiter: Equatable {
             for v in beforeVersions where triggerVersions.first(where: { $0.id == v.id }) != v { try? saveTriggerVersion(v) }
             throw error
         }
-        for goalID in Set(events.map(\.goalID)) { if let manager = state.goals?.first(where: { $0.id == goalID })?.managerID { wakeInbox(manager) } }
+        for goalID in wakes { scheduleWatchWake(goalID) }
         // Waits switch to an approved version (or stop) on the next tick; start it now.
         if decision == .approve, systemFullyAwake?() != false { scriptTriggerTick(now: now) }
     }
 
-    /// Removes the human action a proposal added, if it's still there.
-    func removeTriggerAction(_ v: TriggerVersion, now: Date) {
+    /// A replacement on the same goal immediately adds its own request. Otherwise,
+    /// leave a human wait only when this was its last action (#471).
+    private func removeTriggerAction(_ v: TriggerVersion, replacingOn: String? = nil, now: Date, wakes: inout Set<String>) {
         guard let action = v.humanAction, let goalID = v.proposedByGoal, let i = state.goals?.firstIndex(where: { $0.id == goalID }),
-              state.goals?[i].humanActions.contains(action) == true else { return }
-        state.goals?[i].humanActions.removeAll { $0 == action }
-        state.goals?[i].pruneActionChoices()
-        state.goals?[i].revision += 1; state.goals?[i].updatedAt = now
+              var goal = state.goals?[i], goal.humanActions.contains(action) else { return }
+        goal.humanActions.removeAll { $0 == action }
+        goal.pruneActionChoices()
+        goal.revision += 1; goal.updatedAt = now
+        let resolved = goalID != replacingOn && goal.workState == "human" && goal.humanActions.isEmpty
+        if resolved { goal.workState = goal.inferredWorkState.rawValue }
+        state.goals?[i] = goal
+        // An existing check already has a fallback time. Rejection has its own event.
+        guard resolved, goal.checks.isEmpty, v.status != .rejected else { return }
+        let outcome = v.reason ?? v.status.rawValue
+        let reason = "Trigger \(v.triggerID) version \(v.shortVersion): \(outcome). No external check is set. Review the trigger and decide the next step."
+        if queueGoalReview(goalID, reason: reason, evidence: true, tracked: true) != nil { wakes.insert(goalID) }
+    }
+
+    /// Older hosts removed the request without ending the human wait. Repair the
+    /// saved goal on load without repeating the decision or touching the baseline.
+    func recoverResolvedTriggerActions() {
+        let proposers = Set(triggerVersions.compactMap { $0.status != .pending && $0.humanAction != nil ? $0.proposedByGoal : nil })
+        for (i, goal) in (state.goals ?? []).enumerated() where goal.status != "done" && goal.move == nil &&
+            goal.workState == "human" && goal.humanActions.isEmpty && proposers.contains(goal.id) {
+            state.goals?[i].workState = goal.inferredWorkState.rawValue
+            state.goals?[i].revision += 1
+            if goal.checks.isEmpty, goal.reviewState == "none" {
+                queueGoalReview(goal.id, reason: "The trigger approval request ended with no external check set. Review the trigger and decide the next step.", evidence: true, tracked: true)
+            }
+        }
     }
 
     // MARK: Run once

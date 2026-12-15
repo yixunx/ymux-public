@@ -102,6 +102,31 @@ enum ReviewShortcuts {
     }
 }
 
+/// A code step has a circle from the first frame, but no action until the diff
+/// establishes its fingerprint. Non-step rows without a viewed state have neither.
+struct ReviewViewedControl: View {
+    @Environment(\.workspaceTheme) private var theme
+    let viewed: Bool?
+    let number: Int?
+    let toggle: (() -> Void)?
+
+    var body: some View {
+        if let viewed {
+            let mark = Image(systemName: viewed ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(viewed ? theme.successColor : .secondary)
+                .frame(width: 20, height: 20)
+            if let toggle {
+                Button(action: toggle) { mark.contentShape(Rectangle()) }
+                    .buttonStyle(.borderless)
+                    .help(viewed ? "Viewed; click to mark not viewed" : "Mark viewed")
+                    .accessibilityLabel(viewed ? "Mark \(number.map { "step \($0)" } ?? "summary") not viewed" : "Mark \(number.map { "step \($0)" } ?? "summary") viewed")
+            } else {
+                mark.accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
+    }
+}
+
 /// A review's page (#188): the lead's guided review of one of the goal's git checkouts,
 /// shown by the review's own sidebar item (#309; a tab of the goal's page before).
 /// Steps and status are native; the step content is HTML in a web view with page
@@ -121,10 +146,8 @@ struct NextReviewPage: View {
     let guideID: String
     @ObservedObject private var memory = ReviewMemory.shared
     @State private var source: ReviewSource?
-    /// The guide version ("guide|version") whose `source` is a read kept from an earlier
-    /// visit (#291), until this visit's own read of it finishes.
-    @State private var earlierRead: String?
     @State private var loading = false
+    @State private var showReadStatus = false
     @State private var refresh = 0
     @State private var notice: String?
     @State private var restorable = false
@@ -356,6 +379,14 @@ struct NextReviewPage: View {
         }
         // Over the whole tab, not inside the split view, whose panes would be rebuilt.
         .overlay(alignment: .topTrailing) { if showKeys { shortcutsCard.padding(.top, 52).padding(.trailing, 16) } }
+        // One delay across the commit and working-tree phases. Ending a fast read
+        // cancels the delay without ever adding a row above the split view (#472).
+        .task(id: loading) {
+            showReadStatus = false
+            guard loading else { return }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            showReadStatus = true
+        }
         .task(id: key) {
             // A refresh while editing the working diff can otherwise remove
             // the very rows holding the draft. Saving still checks the disk.
@@ -366,7 +397,7 @@ struct NextReviewPage: View {
             loading = true
             let load = page.loadPaths, expanded = key.expanded, commits = key.commits
             // The last read of this version, from an earlier visit, shows until this one's (#291).
-            if let shown = shownSource(guide), shown.earlier { source = shown.source; earlierRead = Self.readKey(shown.source) }
+            source = shownSource(guide)
             // The host reads its checkout: this Mac's disk, or a remote host's through the host API.
             // The commit side can come first, while the working tree is scanned (#291).
             let loaded = await model.loadReviewSource(guide, version: number, load: load, expanded: expanded, commits: commits) { commitSide in
@@ -374,25 +405,20 @@ struct NextReviewPage: View {
             }
             guard !Task.isCancelled else { return }
             source = loaded
-            earlierRead = nil
             loading = false
         }
     }
 
-    /// The source the page shows for a guide: its own read of the version shown, else the
-    /// read kept from an earlier visit (#291), which the banner says is earlier.
-    private func shownSource(_ guide: ReviewGuide) -> (source: ReviewSource, earlier: Bool)? {
-        let own = source.flatMap { $0.guideID == guide.id ? $0 : nil }
+    /// Show the last read of this version immediately while this visit's read runs (#291).
+    private func shownSource(_ guide: ReviewGuide) -> ReviewSource? {
         let number = guide.version(page.version)?.number
-        if own?.version != number, let cached = model.cachedReviewSource(guide, version: number) { return (cached, true) }
-        guard let own, own.version == number else { return nil }
-        return (own, earlierRead == Self.readKey(own))
+        if let source, source.guideID == guide.id, source.version == number { return source }
+        return model.cachedReviewSource(guide, version: number)
     }
     private func presentation(for guide: ReviewGuide) -> ReviewPresentation? {
-        if let shown = shownSource(guide) { return ReviewPresentation(guide: guide, source: shown.source) }
+        if let shown = shownSource(guide) { return ReviewPresentation(guide: guide, source: shown) }
         return ReviewPresentation(guide: guide, version: page.version)
     }
-    private static func readKey(_ source: ReviewSource) -> String { source.guideID + "|\(source.version)" }
 
     private var viewKey: String {
         switch view {
@@ -515,7 +541,9 @@ struct NextReviewPage: View {
                     .help("Reviewing someone else's pull request: \(pr.url). The lead comments and doesn't change its code.")
             }
             Spacer()
-            if loading, p?.readingCheckout != true { ProgressView().controlSize(.small) }
+            if loading, showReadStatus, let p {
+                Text(Self.readStatus(p)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
             Button { showKeys.toggle() } label: { Label("Keys", systemImage: "keyboard") }
                 .help("Keyboard shortcuts for reviewing (?)")
             Button { memory.pullRequestChecks[checkout(guide)] = nil; refresh += 1 } label: { Label("Refresh", systemImage: "arrow.clockwise") }
@@ -539,6 +567,12 @@ struct NextReviewPage: View {
         }
         .labelStyle(.iconOnly).buttonStyle(.borderless)
         .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    static func readStatus(_ p: ReviewPresentation) -> String {
+        if p.checkingWorkingTree { return "Checking for uncommitted changes…" }
+        if p.hasDiff { return "Refreshing checkout… Last read at \(p.source.loadedAt.formatted(date: .omitted, time: .shortened))" }
+        return "Reading checkout…"
     }
 
     @ViewBuilder private func banner(_ guide: ReviewGuide, _ p: ReviewPresentation?) -> some View {
@@ -573,12 +607,8 @@ struct NextReviewPage: View {
         var lines: [(String, Bool, BannerAction)] = []
         if let notice { lines.append((notice, false, .dismiss)) }
         guard let p else { return lines }
-        if shownSource(guide)?.earlier == true {
-            lines.append(("Showing the checkout as read at \(p.source.loadedAt.formatted(date: .omitted, time: .shortened)); reading it again…", false, .none))
-        }
         if let error = p.source.error { lines.append(("ymux couldn't read the checkout: " + error, true, .none)); return lines }
         for note in p.source.notes { lines.append((note, true, .none)) }
-        if p.checkingWorkingTree { lines.append(("Checking for uncommitted changes…", false, .none)) }
         if !p.source.isLatest, let latest = guide.latest {
             // A newer version waits for the reviewer instead of replacing the page (#194).
             lines.append(("Guide v\(latest.number) is the latest (head \(latest.head.prefix(7))); you're viewing v\(p.version.number).", false, .latest))
@@ -767,18 +797,8 @@ struct NextReviewPage: View {
         .buttonStyle(.plain)
         .accessibilityLabel(number.map { "Step \($0): \(title)" } ?? title)
         .overlay(alignment: .topLeading) {
-            if let viewed, let toggle {
-                // The viewed control changes the mark while the reviewer stays on the current page.
-                Button(action: toggle) {
-                    Image(systemName: viewed ? "checkmark.circle.fill" : "circle").foregroundStyle(viewed ? theme.successColor : .secondary)
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .help(viewed ? "Viewed; click to mark not viewed" : "Mark viewed")
-                .accessibilityLabel(viewed ? "Mark \(number.map { "step \($0)" } ?? "summary") not viewed" : "Mark \(number.map { "step \($0)" } ?? "summary") viewed")
+            ReviewViewedControl(viewed: viewed, number: number, toggle: toggle)
                 .padding(.leading, 6).padding(.top, 6)
-            }
         }
     }
 

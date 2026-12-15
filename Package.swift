@@ -69,6 +69,7 @@ targets += [
         exclude: phone ? [] : ["Phone"], swiftSettings: phoneSettings),
     // On macOS the core tests also cover YmuxMac; those parts are `#if os(macOS)`.
     .testTarget(name: "YmuxCoreTests", dependencies: ["YmuxCore", "YmuxMac"]),
+    .testTarget(name: "YmuxAppTests", dependencies: ["YmuxApp"]),
     .testTarget(name: "YmuxCanvasTests", dependencies: ["YmuxCanvas"]),
     .testTarget(name: "YmuxInlineAppsTests", dependencies: ["YmuxInlineApps", "YmuxProtocol"])
 ]

@@ -14,8 +14,9 @@ import YmuxProtocol
         roots.append(dir)
         let c = try Coordinator(directory: dir.appendingPathComponent("data"))
         c.systemFullyAwake = { false }
-        var lead = Session(projectID: "meta", title: "Lead", workspace: dir.path, manager: true); lead.threadID = "lead-thread"
+        var lead = Session(projectID: dir.path, title: "Lead", workspace: dir.path, manager: true); lead.threadID = "lead-thread"
         var goal = Goal(managerID: lead.id, title: "Ship 2.0 after the release"); goal.automaticOwner = true; goal.coordinatorGeneration = 1
+        goal.projectIDs = [dir.path]
         lead.coordinatorGoalID = goal.id; lead.coordinatorGeneration = 1
         c.state.sessions = [lead]; c.state.goals = [goal]
         try c.persist()
@@ -61,6 +62,29 @@ import YmuxProtocol
         XCTAssertEqual(wait.status, "waiting_for_first_poll"); XCTAssertEqual(wait.args["prefix"], .string(""))
         XCTAssertNil(list.triggers[0].versions.first?.script); XCTAssertEqual(list.triggers[0].versions.first?.status, "builtin")
         XCTAssertEqual(HostAPI.triggerLink(URL(string: TriggerVersion.link(id: "file.lines", version: second))!)?.version, second)
+    }
+
+    func testApprovingTheLastRequestReturnsAHostGoalToBackground() async throws {
+        let (c, service, lead, id, file) = try fixture()
+        c.state.goals![0].background = true
+        let version = try propose(c, lead, file: file)
+        let check: Object = ["condition": "Release", "check_method": "Read file", "trigger": ["name": "file.lines"],
+                             "next_check_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))]
+        _ = try c.updateGoal(managerID: lead.id, args: ["goal_id": id, "expected_revision": c.state.goals![0].revision,
+                                                       "work_state": "human", "external_checks": [check]])
+        let client = try await connected(service)
+        let pending = await client.goals[id]
+        XCTAssertEqual(pending?.phase, "needsYou")
+        XCTAssertEqual(pending?.needsYouCount, 1)
+        _ = try await client.decideTrigger(id: "file.lines", version: version, decision: "approve")
+        try await client.watch(id)
+        let detail = await client.details[id]
+        XCTAssertEqual(detail?.workState, "external")
+        XCTAssertEqual(detail?.summary.humanActions, [])
+        XCTAssertEqual(detail?.summary.needsYouCount, 0)
+        XCTAssertEqual(detail?.summary.phase, "waiting")
+        XCTAssertEqual(detail?.summary.inBackground, true)
+        XCTAssertEqual(c.state.goals![0].reviewState, "none")
     }
 
     func testDecisionsNameTheExactVersionAndRepeatAsDuplicates() async throws {

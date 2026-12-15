@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.326.0
+
+- **Guided reviews open without jumping** ([#472](https://github.com/yixunx/ymux/issues/472)). Reopening a review no longer flashes a "Showing the checkout as read at…" banner that pushed the page down and back. Read progress now shows as one line in the review's header, and only when a read takes more than a second. Each step's circle shows from the first frame instead of appearing once the diff loads.
+
+## 0.325.0
+
+- **Background goals leave Needs you once their last trigger approval is decided** ([#471](https://github.com/yixunx/ymux/issues/471)). Approving or rejecting a goal's only open script trigger request used to leave it in Needs you with no pending actions. Now the goal goes back to waiting on its existing checks, keeping their fallback times, or wakes its lead when it has no check yet. Rejections and revocations reach idle leads right away, and a host repairs goals an earlier version left stuck.
+
+## 0.324.0
+
+- **Sidebar rows keep their spacing after scrolling** ([#470](https://github.com/yixunx/ymux/issues/470)). When a goal title re-wrapped and its row then scrolled out of view, the reused row could carry a few points of offset into the next one, for example squeezing Quick chat into New goal. Row heights now update without animation, and each row lays out from its own size.
+
 ## 0.323.0
 
 - **Change a goal's fresh-lead threshold after it starts** ([#468](https://github.com/yixunx/ymux/issues/468)). The goal menu's Start a Fresh Lead When Idle now has a threshold choice (100k–300k) next to the lead's last measured context, and the goal's lead or the goal manager can change it with `ymux_update_goal`. A new Settings default (200k) applies to new background goals.

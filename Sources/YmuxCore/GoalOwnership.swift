@@ -1,6 +1,10 @@
 import Foundation
 
 extension Goal {
+    var inferredWorkState: GoalWorkState {
+        !humanActions.isEmpty ? .human : !checks.isEmpty ? .external : .agent
+    }
+
     var discussionLink: String { Self.markdownLink(title: title, id: id) }
     /// A markdown link that opens a goal's discussion on whichever host has it.
     static func markdownLink(title: String, id: String) -> String {
@@ -30,7 +34,7 @@ public enum GoalWorkState: String, CaseIterable {
             guard let value = value as? String, GoalWorkState(rawValue: value) != nil else { throw YmuxError.message("work_state must be agent, human, or external") }
             goal.workState = value
         } else if args["human_actions"] != nil || args["external_checks"] != nil || goal.workState == nil {
-            goal.workState = !goal.humanActions.isEmpty ? "human" : !goal.checks.isEmpty ? "external" : "agent"
+            goal.workState = goal.inferredWorkState.rawValue
         }
         if goal.workState == "human", goal.humanActions.isEmpty {
             throw YmuxError.message("work_state=human needs the specific request for the user in human_actions, and this goal has no open action. Send it in the same call, for example work_state=\"human\", human_actions=[\"Review [the PR](https://github.com/o/r/pull/1) and mark the goal done or reply\"]. If you need nothing from the user, use work_state=\"agent\", or \"external\" with external_checks.")
