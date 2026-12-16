@@ -8,7 +8,7 @@ extension Probe {
     /// `ymuxd` and this process as the Mac (a Coordinator on the PTY backend, a `LocalTaskRunner` and a
     /// `RemoteHost`, the app's own core code; the buttons are the runner's calls the card makes). Each
     /// path prints `SNAP` lines with what the remote goal's page would show (rows, phase, the window's
-    /// subtitle, Needs you, the discussion's last lines), the request's state on ymuxd, this Mac's
+    /// open tasks, Needs you, the discussion's last lines), the request's state on ymuxd, this Mac's
     /// record and the remote lead's posts, and `PASS`/`FAIL` checks. DIR is under `/private/tmp`.
     ///
     /// - `all`: the paths below; the last one leaves a local goal running and exits like a quit.
@@ -92,7 +92,7 @@ extension Probe {
             let states = (g.localTasks ?? []).map { t in "\(t.title.prefix(24)):\(t.state.rawValue)" + (runner.run(host: host.config.id, task: t.id).map { "/\($0.stage.rawValue)" + ($0.error.map { " err=\($0)" } ?? "") } ?? "") }
             let needs = host.view.needsYouItems().filter { if case .localTask(let gid, _) = $0.kind { return gid == id }; return false }.count
             let lines = (g.ledgerEntries ?? []).suffix(4).map { "    [\($0.kind)] \($0.author): \($0.body.replacingOccurrences(of: "\n", with: " ").prefix(150))" }
-            say("SNAP \(label) @\(elapsed()): goal \(g.status) phase \(host.view.phase(of: g).title); subtitle \(host.view.localTaskPhaseText(g, localHostID: runner.localHostID) ?? "-"); "
+            say("SNAP \(label) @\(elapsed()): goal \(g.status) phase \(host.view.phase(of: g).title); pending \(host.view.pendingLocalTasks(g).count); claimed \(host.view.claimedLocalTasks(g).count); "
                 + "needs-you items \(needs); labels \(host.view.goalLabels(g)); rows \(rows); tasks \(states)\n" + lines.joined(separator: "\n"))
         }
 
@@ -130,7 +130,7 @@ extension Probe {
         func noRow(_ t: LocalTask) -> Bool { goal(t.goalID).map { g in !runner.shownTasks(g, on: host).contains { $0.task.id == t.id } } ?? true }
         func notNeedsYou(_ id: String) -> Bool {
             guard let g = goal(id) else { return true }
-            return host.view.localTaskPhaseText(g, localHostID: runner.localHostID) != "Waiting for you to approve a local task"
+            return host.view.pendingLocalTasks(g).isEmpty
                 && !host.view.needsYouItems().contains { if case .localTask(let gid, _) = $0.kind { return gid == id }; return false }
         }
         func wants(_ key: String) -> Bool { only?.contains(key) ?? true }
@@ -203,7 +203,7 @@ extension Probe {
                 try host.postGoalLedgerReply(id, text: "Change of approach: the network check is no longer needed. Withdraw the local task you requested using ymux_cancel_local_task, reason: Using the server-only approach. Then end your turn; don't request another local task.", action: nil)
                 _ = await wait("withdraw: lead withdrew the task", seconds: 240) { remoteState(t) == .cancelled }
                 snap("withdraw/cancelled", id)
-                check("withdraw: cancelled by the lead, no row, no Needs you or subtitle", tasks(id).first { $0.id == t.id }?.by == "lead" && noRow(t) && notNeedsYou(id) && goal(id).map { host.view.localTaskPhaseText($0, localHostID: runner.localHostID) == nil } == true)
+                check("withdraw: cancelled by the lead, no row, no Needs you or open requests", tasks(id).first { $0.id == t.id }?.by == "lead" && noRow(t) && notNeedsYou(id) && goal(id).map { host.view.claimedLocalTasks($0).isEmpty } == true)
                 check("withdraw: discussion request says withdrawn by the lead", lineStatus(t) == "withdrawn by the lead")
             }
             // I'll Do It Myself.

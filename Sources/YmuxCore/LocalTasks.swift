@@ -54,13 +54,6 @@ extension WorkspaceView {
         case .cancelled: return task.by == "lead" ? "withdrawn by the lead" : "cancelled"
         }
     }
-    /// What the window's subtitle says about the goal's requests, or nil without an open one.
-    /// `localHostID`: this Mac's host ID, so a request it took reads "on This Mac".
-    public func localTaskPhaseText(_ goal: Goal, localHostID: String?) -> String? {
-        if !pendingLocalTasks(goal).isEmpty { return "Waiting for you to approve a local task" }
-        guard let claimed = claimedLocalTasks(goal).first else { return nil }
-        return "Running on " + (claimed.claimedBy == localHostID ? "This Mac" : claimed.claimedByName ?? "another Mac")
-    }
 }
 
 @MainActor extension Coordinator {

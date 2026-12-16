@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.329.0
+
+- **Mark as Done stays visible in a narrow window** ([#476](https://github.com/yixunx/ymux/issues/476)). When a goal's toolbar buttons don't all fit, the side chat button now moves into the » menu first, and Mark as Done (or Reopen) stays, as an icon when space is tight. On a review's page, Hide gives way to Mark as Done the same way. Wide windows look the same as before.
+- **Less text under a goal's title** ([#475](https://github.com/yixunx/ymux/issues/475)). The line no longer repeats the goal's status, such as "Needs you · Agent working". It shows the lead's model and the project, plus the host for a remote goal.
+
+## 0.328.0
+
+- **Right-click anywhere on a sidebar row** ([#474](https://github.com/yixunx/ymux/issues/474)). Since the sidebar's move to a native outline in 0.316.0, a row's menu only opened on its text and icon. Now the whole row opens it, including the space after a short title and the row's margins, for goals, reviews, project headers and group headers. Control-click works the same way.
+
+## 0.327.0
+
+- **Scrolled text no longer shows behind the top bar** ([#473](https://github.com/yixunx/ymux/issues/473)). On pages that start with a scrolling list, such as Scheduled goals, Triggers, New goal, project pages, and Artifacts or Reviews with nothing pinned above them, text could scroll under the window title and tabs. Every page now stops at the bottom edge of the toolbar.
+
 ## 0.326.0
 
 - **Guided reviews open without jumping** ([#472](https://github.com/yixunx/ymux/issues/472)). Reopening a review no longer flashes a "Showing the checkout as read at…" banner that pushed the page down and back. Read progress now shows as one line in the review's header, and only when a read takes more than a second. Each step's circle shows from the first frame instead of appearing once the diff loads.

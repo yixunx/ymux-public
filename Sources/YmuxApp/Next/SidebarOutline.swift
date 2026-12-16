@@ -829,8 +829,35 @@ final class SidebarOutlineView: NSOutlineView {
         super.viewDidEndLiveResize()
         onEndLiveResize?()
     }
-    /// Rows don't light up as a menu's target: their own context menus are SwiftUI's.
-    override func menu(for event: NSEvent) -> NSMenu? { nil }
+
+    // Control-click asks only the hit view for a menu before sending mouseDown.
+    // Keep it out of the drag handles and the hosting view's selection path.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if hit != nil, let event = NSApp.currentEvent, event.type == .leftMouseDown,
+           event.modifierFlags.contains(.control), event.window === window, menu(for: event) != nil {
+            return self
+        }
+        return hit
+    }
+
+    /// Padding and indentation miss the SwiftUI content. Ask the current cell at its
+    /// center, where the row's context menu (or a group's AppKit handle) is hit.
+    /// Only the lookup moves; AppKit opens the menu at the original click.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        guard row >= 0, let cell = view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView else { return nil }
+        let center = NSPoint(x: cell.bounds.midX, y: cell.bounds.midY)
+        guard let lookup = NSEvent.mouseEvent(with: .rightMouseDown, location: cell.convert(center, to: nil),
+            modifierFlags: event.modifierFlags, timestamp: event.timestamp, windowNumber: event.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return nil }
+        var view = cell.hitTest(cell.convert(center, to: cell.superview))
+        while let current = view, current !== cell {
+            if let menu = current.menu(for: lookup) { return menu }
+            view = current.superview
+        }
+        return nil
+    }
 }
 
 /// A row: one hosting view that doesn't size itself, so a row's change lays out that row only.
@@ -1104,6 +1131,7 @@ private struct SidebarOutlineReviewRow: View {
                 }
             }
             .sidebarCaptureID("review:" + goalID + "/" + review.id)
+            .contentShape(Rectangle())
             .contextMenu {
                 ReviewRowMenu(model: host, review: review, markDone: {
                     ReviewActions.setDone(host, review.id, true)

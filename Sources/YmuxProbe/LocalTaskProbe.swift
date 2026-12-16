@@ -88,7 +88,7 @@ extension Probe {
             let task = remoteGoal(goalID)!.localTasks!.last { $0.state == .pending }!
             print("REQUEST \(task.id): \(task.title)\n  brief: \(task.brief.replacingOccurrences(of: "\n", with: " "))\n  why: \(task.why)")
             check("the remote goal needs you on the Mac", host.view.phase(of: remoteGoal(goalID)!) == .needsYou)
-            check("its phase text says what for", host.view.localTaskPhaseText(remoteGoal(goalID)!, localHostID: runner.localHostID) == "Waiting for you to approve a local task")
+            check("the request awaits approval", host.view.pendingLocalTasks(remoteGoal(goalID)!).contains { $0.id == task.id })
             let project = c.projects.first { $0.name == "Portal" }!
             do { try runner.runOnThisMac(task, host: host, projectID: project.id, model: haiku) } catch { print("FAIL Run on This Mac: \(error)"); await shutdown(1) }
             await wait("claimed; the local goal exists", seconds: 60) { runner.run(host: host.config.id, task: task.id)?.stage == .running }

@@ -187,7 +187,7 @@ import YmuxProtocol
         XCTAssertEqual(projected(true).phase, .needsYou); XCTAssertEqual(projected(true).needsYouCount, 1)
         XCTAssertNotNil(projected(false).waitingSince)
         XCTAssertNotEqual(w.server.goalAttentionKind(after), .nextStepMissing)
-        XCTAssertEqual(w.server.view.localTaskPhaseText(after, localHostID: nil), "Waiting for you to approve a local task")
+        XCTAssertEqual(w.server.view.pendingLocalTasks(after).map(\.id), [id])
         XCTAssertTrue(w.server.view.needsYouItems().contains { if case .localTask(g.id, id) = $0.kind { return true }; return false })
         try w.server.reconcileGoals()
         XCTAssertFalse(goal(w.server, g.id).repairRequested, "an open request is the next step: no repair review")
@@ -226,8 +226,10 @@ import YmuxProtocol
         XCTAssertEqual(w.server.needsYouCount(goal(w.server, g.id)), 0)
         XCTAssertEqual(WorkspaceProjection.compute(w.server.view).goals[g.id]?.phase, .waiting)
         XCTAssertEqual(WorkspaceProjection.compute(w.server.view, reference: true).goals[g.id]?.phase, .waiting)
-        XCTAssertEqual(w.server.view.localTaskPhaseText(goal(w.server, g.id), localHostID: "MAC"), "Running on This Mac")
-        XCTAssertEqual(w.server.view.localTaskPhaseText(goal(w.server, g.id), localHostID: "X"), "Running on Studio")
+        let claimed = w.server.view.claimedLocalTasks(goal(w.server, g.id)).first
+        XCTAssertEqual(claimed?.id, id)
+        XCTAssertEqual(claimed?.claimedBy, "MAC")
+        XCTAssertEqual(claimed?.claimedByName, "Studio")
         let li = w.server.state.sessions.firstIndex { $0.id == lead.id }!
         w.server.state.sessions[li].activeTurn = "t1"; w.server.state.sessions[li].activity = "Running"
         XCTAssertEqual(w.server.phase(of: goal(w.server, g.id)), .working)
@@ -452,7 +454,8 @@ import YmuxProtocol
         await eventually("the host's view has it cancelled") { remote(subTask).state == .cancelled }
         XCTAssertEqual(shown(), [], "no card is left on the remote goal's page")
         XCTAssertNotEqual(host.view.phase(of: page()), .waiting)
-        XCTAssertNil(host.view.localTaskPhaseText(page(), localHostID: runner.localHostID), "the window's subtitle says nothing about it")
+        XCTAssertTrue(host.view.pendingLocalTasks(page()).isEmpty)
+        XCTAssertTrue(host.view.claimedLocalTasks(page()).isEmpty)
         XCTAssertFalse(host.view.goalLabels(page()).contains { $0 == "Local task running" || $0 == "Your action" })
     }
 
@@ -492,7 +495,8 @@ import YmuxProtocol
         await eventually("withdrawal reached Mac within two seconds", seconds: 2) { page().localTasks?.first?.state == .cancelled }
         XCTAssertTrue(runner.shownRows(page(), on: host).isEmpty)
         XCTAssertEqual(host.view.needsYouCount(page()), 0)
-        XCTAssertNil(host.view.localTaskPhaseText(page(), localHostID: runner.localHostID))
+        XCTAssertTrue(host.view.pendingLocalTasks(page()).isEmpty)
+        XCTAssertTrue(host.view.claimedLocalTasks(page()).isEmpty)
         XCTAssertFalse(host.view.needsYouItems().contains { if case .localTask = $0.kind { return true }; return false })
         host.projection.applyIfStale()
         XCTAssertEqual(host.projection.goals[g.id]?.needsYouCount, 0)
@@ -808,7 +812,7 @@ import YmuxProtocol
     }
 
     /// Declined while the host can't be reached (#333): the goal stops needing the user at once on this
-    /// Mac (Needs you, ⌘J, the subtitle, the sidebar), its row says it waits to send the decline, and
+    /// Mac (Needs you, ⌘J, pending requests, the sidebar), its row says it waits to send the decline, and
     /// the decline goes once the host is back. Before, the goal stayed under Needs you until then.
     func testADeclineWaitingForTheHostNoLongerNeedsTheUser() async throws {
         let w = try world()
@@ -820,7 +824,7 @@ import YmuxProtocol
         func page() -> Goal { host.view.state.goals!.first { $0.id == g.id }! }
         func needsYou() -> Bool {
             host.projection.applyIfStale()
-            return host.view.phase(of: page()) == .needsYou || host.view.localTaskPhaseText(page(), localHostID: runner.localHostID) != nil
+            return host.view.phase(of: page()) == .needsYou || !host.view.pendingLocalTasks(page()).isEmpty || !host.view.claimedLocalTasks(page()).isEmpty
                 || host.view.needsYouItems().contains { if case .localTask = $0.kind { return true }; return false } || (host.projection.goals[g.id]?.needsYouCount ?? 0) > 0
         }
         XCTAssertTrue(needsYou())

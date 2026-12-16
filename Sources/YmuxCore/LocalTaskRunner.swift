@@ -131,7 +131,6 @@ public enum LocalTaskRowStatus: Int, Comparable, Sendable {
     public init(local: Coordinator, localName: String, hosts: @escaping () -> [RemoteHost]) {
         self.local = local; self.localName = localName; self.hosts = hosts
     }
-    /// Read once: the window's subtitle asks for it on every redraw.
     public private(set) lazy var localHostID: String = HostService.hostID(in: local.directory)
     func host(_ id: String) -> RemoteHost? { hosts().first { $0.config.id == id } }
 

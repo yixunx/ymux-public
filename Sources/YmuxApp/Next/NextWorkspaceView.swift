@@ -18,6 +18,46 @@ enum Destination: Hashable {
     }
 }
 
+/// Scroll views can draw into the safe area behind the transparent toolbar (#473).
+/// Clip the page inside the Inbox bar's inset, leaving the theme background full size.
+struct WorkspaceDetail<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View { ZStack { content }.clipped() }
+}
+
+/// Keep the wide toolbar's order, but overflow Ask aside or Hide before the status change.
+struct WorkspaceStatusActions<Secondary: View>: ToolbarContent {
+    let compact: Bool
+    let done: Bool
+    let help: String
+    let action: () -> Void
+    @ViewBuilder let secondary: () -> Secondary
+
+    var body: some ToolbarContent {
+        let other = ToolbarItemGroup(placement: .primaryAction) { secondary() }
+        // Like the page title, an overflowed button needs a new ID when its width changes.
+        let status = ToolbarItem(id: compact ? "workspace-status-icon" : "workspace-status-title", placement: .primaryAction) {
+            let title = done ? "Reopen" : "Mark as Done"
+            let button = Button(action: action) {
+                Label(title, systemImage: done ? "arrow.uturn.backward.circle" : "checkmark.circle")
+            }.help(help).accessibilityLabel(title)
+            if compact { button.labelStyle(.iconOnly) } else { button.labelStyle(.titleAndIcon) }
+        }
+        if #available(macOS 26.1, *) {
+            other.visibilityPriority(.low)
+            status
+        } else if compact {
+            // Older toolbars overflow from the trailing edge.
+            status
+            other
+        } else {
+            other
+            status
+        }
+    }
+}
+
 /// The goal-centred workspace: goals in the sidebar, the selected goal in the
 /// middle, and the selected agent's terminal in a collapsible inspector.
 struct NextWorkspaceView: View {
@@ -211,7 +251,7 @@ struct NextWorkspaceView: View {
             // One view whatever the page: `detail` switches between pages, and a switch
             // from a goal to a review made SwiftUI replace the agent panel's split view
             // item; a show or hide still animating then crashed in AppKit (#322).
-            ZStack { detail }
+            WorkspaceDetail { detail }
                 // Collapsed (⌃⌘S), Inbox mode is a bar over the page instead of the sidebar's card.
                 .safeAreaInset(edge: .top, spacing: 0) { if inbox.active, columns == .detailOnly {
                     InboxBar(inbox: inbox, pageTitle: inboxPageTitle, reply: reply, openReview: { openInboxReview($0, $1) }, showDiscussion: { if let id = $0.goalID { showGoalDiscussion(id) } }, exit: exitInbox,
@@ -486,20 +526,13 @@ struct NextWorkspaceView: View {
         }
         guard case .goal(let id) = destination else { return "" }
         // One query, so the title redraws when the line changes, not with every agent.
-        let localHostID = RemoteHosts.shared.localTasks?.localHostID
-        guard var parts = pageModel.view.derived("goalSubtitle", id + "|" + (localHostID ?? ""), { view in Self.subtitle(view, id, localHostID: localHostID) }) else { return "" }
+        guard var parts = pageModel.view.derived("goalSubtitle", id, { view in Self.subtitle(view, id) }) else { return "" }
         if let remote = pageModel as? RemoteHost { parts.append(remote.config.name + (remote.isConnected ? "" : " · offline")) }
         return parts.joined(separator: " · ")
     }
-    private static func subtitle(_ view: WorkspaceView, _ id: String, localHostID: String?) -> [String]? {
+    static func subtitle(_ view: WorkspaceView, _ id: String) -> [String]? {
         guard let goal = view.goal(id) else { return nil }
-        let phase = view.phase(of: goal)
-        var parts = [phase == .needsYou && view.goalHasRunningWork(goal) ? "Needs you · Agent working" : phase.title]
-        // A request for a local task says what the goal waits for (#313).
-        if let local = view.localTaskPhaseText(goal, localHostID: localHostID) {
-            if phase == .needsYou, view.goalActionSources(goal).isEmpty, view.goalInputSessions(goal).isEmpty { parts[0] = local }
-            else if phase == .waiting { parts[0] = "Waiting · " + local }
-        }
+        var parts: [String] = []
         if let owner = view.goalOwner(goal) { parts.append(owner.modelChoice?.model ?? "Codex") }
         let projects = view.goalProjectIDs(goal).map { view.goalProjectName($0) }
         if let first = projects.first { parts.append(projects.count > 1 ? "\(first) +\(projects.count - 1)" : first) }
@@ -545,19 +578,33 @@ struct NextWorkspaceView: View {
 
     // The middle pane can reach 380 pt even in a wide window with both side panes open.
     private var compactGoalTabs: Bool { detailWidth < 480 }
-    private var toolbarTitleWidth: CGFloat {
-        guard goalHead != nil else { return 360 }
-        // Reserve the measured tabs plus room for the toolbar margins and chevron.
-        let budget = detailWidth - goalTabsWidth - 48
-        return min(360, max(20, (budget / 16).rounded(.down) * 16))
+    private var toolbarLayout: (titleWidth: CGFloat, compactStatus: Bool) {
+        let goal = goalHead
+        if goal == nil {
+            guard let guide = review?.guide, guide.hiddenAt == nil, guide.removedAt == nil else { return (360, false) }
+        }
+
+        // Priority alone can't fit a 122 pt button where a 33 pt icon used to be.
+        // Reserve the measured tabs, margins and chevron, then the status button.
+        let available = detailWidth - (goal == nil ? 0 : goalTabsWidth) - 48
+        var labeledWidth: CGFloat = goal?.status == "done" ? 84 : 128
+        if #unavailable(macOS 26.1), goal == nil || (goal?.status != "done" && !pageModel.view.isRemote) {
+            // With no visibility priority, the leading icon must also fit in the wide layout.
+            labeledWidth += 36
+        }
+        // Prefer the icon to reducing the page title below 80 pt.
+        let compact = available < labeledWidth + 80
+        let budget = available - (compact ? 36 : labeledWidth)
+        return (min(360, max(20, (budget / 16).rounded(.down) * 16)), compact)
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        let layout = toolbarLayout
         // AppKit does not measure an overflowed custom item again when its SwiftUI view
         // shrinks. A new item when the width changes makes it consider the smaller title.
-        ToolbarItem(id: "workspace-title-\(Int(toolbarTitleWidth))", placement: .navigation) {
+        ToolbarItem(id: "workspace-title-\(Int(layout.titleWidth))", placement: .navigation) {
             // Its own body, so the subtitle's reads (the goal's agents) redraw only the title.
-            WorkspaceTitle(heading: { title }, caption: { subtitle }, captionInHelp: goalHead != nil, maxWidth: toolbarTitleWidth)
+            WorkspaceTitle(heading: { title }, caption: { subtitle }, captionInHelp: goalHead != nil, maxWidth: layout.titleWidth)
         }
         if let goal = goalHead {
             let tabs = ToolbarItem(placement: .principal) {
@@ -595,45 +642,48 @@ struct NextWorkspaceView: View {
                 } label: { Label("Quick chat", systemImage: "ellipsis.circle") }
                     .menuIndicator(.hidden).help("Quick chat actions").accessibilityLabel("Quick chat actions")
             }
-            // A review is marked done as a goal is (#309): its item leaves the sidebar. Hidden
-            // (#323), it's off the sidebar until you show it again.
-            if let review {
-                Group {
-                    if review.guide.removedAt != nil {
-                        Button { ReviewActions.setDone(pageModel, review.guide.id, false) } label: { Label("Bring Back", systemImage: "arrow.uturn.backward.circle") }
-                            .help("List this review under its goal in the sidebar again")
-                    } else if review.guide.hiddenAt != nil {
-                        Button { reviewHide() } label: { Label("Show in Sidebar", systemImage: "eye") }
-                            .disabled(pageModel.reviewHideUnavailable != nil)
-                            .help(pageModel.reviewHideUnavailable ?? "List this review under its goal in the sidebar again")
-                    } else {
-                        Button { reviewHide() } label: { Label("Hide", systemImage: "eye.slash") }.labelStyle(.iconOnly)
-                            .disabled(pageModel.reviewHideUnavailable != nil)
-                            .help(pageModel.reviewHideUnavailable ?? "Hide this review from the sidebar: it stays in the goal's Reviews tab, also when the lead saves a new version or replies, until you show it again")
-                        Button { reviewDone() } label: { Label("Mark as Done", systemImage: "checkmark.circle") }
-                            .help("Mark this review as done (⇧⌘D): it leaves the sidebar until the lead gives you new code to review or asks a question. The goal's menu brings it back.")
-                    }
-                }.labelStyle(.titleAndIcon)
+        }
+        if let review {
+            if review.guide.removedAt != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { ReviewActions.setDone(pageModel, review.guide.id, false) } label: { Label("Bring Back", systemImage: "arrow.uturn.backward.circle") }
+                        .labelStyle(.titleAndIcon)
+                        .help("List this review under its goal in the sidebar again")
+                }
+            } else if review.guide.hiddenAt != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { reviewHide() } label: { Label("Show in Sidebar", systemImage: "eye") }
+                        .labelStyle(.titleAndIcon)
+                        .disabled(pageModel.reviewHideUnavailable != nil)
+                        .help(pageModel.reviewHideUnavailable ?? "List this review under its goal in the sidebar again")
+                }
+            } else {
+                WorkspaceStatusActions(compact: layout.compactStatus, done: false,
+                    help: "Mark this review as done (⇧⌘D): it leaves the sidebar until the lead gives you new code to review or asks a question. The goal's menu brings it back.",
+                    action: reviewDone) {
+                    Button { reviewHide() } label: { Label("Hide", systemImage: "eye.slash") }.labelStyle(.iconOnly)
+                        .disabled(pageModel.reviewHideUnavailable != nil)
+                        .help(pageModel.reviewHideUnavailable ?? "Hide this review from the sidebar: it stays in the goal's Reviews tab, also when the lead saves a new version or replies, until you show it again")
+                }
             }
-            if let goal = goalHead {
-                if goal.status != "done", !pageModel.view.isRemote {
+        }
+        if let goal = goalHead {
+            let done = goal.status == "done"
+            WorkspaceStatusActions(compact: layout.compactStatus, done: done,
+                help: done ? "Reopen this goal (⇧⌘D)" : "Mark this goal as done (⇧⌘D)",
+                action: { setStatus(goal.id, done ? "active" : "done") }) {
+                if !done, !pageModel.view.isRemote {
                     Button {
                         showInspector = true
                         model.ui.perform { _ = try await model.ui.openSideChat(goal.id) }
                     } label: { Label("Ask aside", systemImage: "text.bubble") }
-                        // Icon only, so Mark as Done keeps its place in a narrower window.
-                        // ⇧⌘K is the Goal menu's key equivalent.
                         .labelStyle(.iconOnly)
                         .help("Open this goal's side chat: quick questions without involving its agents (⇧⌘K)")
                 }
-                // The most common status change is one click; the menu keeps the rest.
-                Group {
-                    if goal.status == "done" {
-                        Button { setStatus(goal.id, "active") } label: { Label("Reopen", systemImage: "arrow.uturn.backward.circle") }.help("Reopen this goal (⇧⌘D)")
-                    } else {
-                        Button { setStatus(goal.id, "done") } label: { Label("Mark as Done", systemImage: "checkmark.circle") }.help("Mark this goal as done (⇧⌘D)")
-                    }
-                }.labelStyle(.titleAndIcon)
+            }
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            if let goal = goalHead {
                 ToolbarGoalMenu(model: pageModel, goalID: goal.id, inbox: inbox)
             }
             // While the panel is open, its toggle lives in the panel's own title bar.
@@ -1642,7 +1692,7 @@ extension NextWorkspaceView {
         let requests = pending(host).sorted { $0.1.createdAt < $1.1.createdAt }
         let (goal, task) = requests[0], long = requests[1].1
         step("host \(host.config.name) connected; goal \(goal.title); requests \(requests.map(\.1.title))")
-        step("phase: \(host.view.phase(of: goal).title); text: \(host.view.localTaskPhaseText(goal, localHostID: runner.localHostID) ?? "-"); needs-you items: \(host.view.needsYouItems().count)")
+        step("phase: \(host.view.phase(of: goal).title); pending \(host.view.pendingLocalTasks(goal).count); claimed \(host.view.claimedLocalTasks(goal).count); needs-you items: \(host.view.needsYouItems().count)")
         destination = .goal(goal.id); tab = .discussion; await H.wait(3); await shot("local_task_01_two_requests")
         LocalTaskDisclosure.shared.expanded = long.id; await H.wait(1.5); await shot("local_task_02_details_open")
         LocalTaskDisclosure.shared.expanded = nil
@@ -1671,14 +1721,14 @@ extension NextWorkspaceView {
         for _ in 0..<4 where destination != .goal(goal.id) { handle(.needsYou(forward: true)); await H.wait(1) }
         step("⌘J: on the goal \(destination == .goal(goal.id)); opened request \(LocalTaskDisclosure.shared.expanded == long.id ? "the pending one" : LocalTaskDisclosure.shared.expanded ?? "none")")
         await H.wait(2); await shot("local_task_07_cmd_j_opens_it")
-        // What the page, the subtitle, Needs you and the sidebar say about a goal (#333).
+        // What the page, Needs you and the sidebar say about a goal (#333).
         func state(_ label: String) {
             guard let g = host.view.state.goals?.first(where: { $0.id == goal.id }) else { return }
             host.projection.applyIfStale()
             let row = host.projection.goals[g.id]
             let needs = host.view.needsYouItems().filter { if case .localTask(let id, _) = $0.kind { return id == g.id }; return false }.count
             step("\(label): rows \(runner.shownRows(g, on: host).map { "\($0.task.title.prefix(20))=\($0.status)" }); requests \((g.localTasks ?? []).map { "\($0.title.prefix(20)):\($0.state.rawValue)" }); "
-                 + "subtitle \(host.view.localTaskPhaseText(g, localHostID: runner.localHostID) ?? "-"); needs-you items \(needs); sidebar \(row.map { "\($0.phase.title) count \($0.needsYouCount)" } ?? "-")")
+                 + "pending \(host.view.pendingLocalTasks(g).count); claimed \(host.view.claimedLocalTasks(g).count); needs-you items \(needs); sidebar \(row.map { "\($0.phase.title) count \($0.needsYouCount)" } ?? "-")")
         }
         // Decline the pending one, as its Decline button does (#333).
         do { try runner.decline(long, host: host, reason: "Not now; I'll register it myself.") } catch { step("FAIL decline: \(error)") }
@@ -1707,7 +1757,7 @@ extension NextWorkspaceView {
               let goal = host.view.state.goals?.first(where: { $0.localTasks != nil }) else { step("FAIL no host or goal"); try? "done".write(to: out.appendingPathComponent("DONE"), atomically: true, encoding: .utf8); return }
         host.projection.applyIfStale()
         step("after relaunch: rows \(runner.shownRows(goal, on: host).count); requests \((goal.localTasks ?? []).map { "\($0.title.prefix(20)):\($0.state.rawValue)" }); records \(runner.runs.map { "\($0.title.prefix(20)):\($0.stage.rawValue)" }); "
-             + "subtitle \(host.view.localTaskPhaseText(goal, localHostID: runner.localHostID) ?? "-"); sidebar \(host.projection.goals[goal.id].map { "\($0.phase.title) count \($0.needsYouCount)" } ?? "-")")
+             + "pending \(host.view.pendingLocalTasks(goal).count); claimed \(host.view.claimedLocalTasks(goal).count); sidebar \(host.projection.goals[goal.id].map { "\($0.phase.title) count \($0.needsYouCount)" } ?? "-")")
         destination = .goal(goal.id); tab = .discussion; await H.wait(3); await H.shot("local_task_11_after_relaunch_dark")
         try? "done".write(to: out.appendingPathComponent("DONE"), atomically: true, encoding: .utf8)
     }
@@ -1742,7 +1792,7 @@ extension NextWorkspaceView {
             host.projection.applyIfStale()
             let needs = host.view.needsYouItems().filter { if case .localTask(let id, _) = $0.kind { return id == g.id }; return false }.count
             step("\(label): requests \((g.localTasks ?? []).map { "\($0.title.prefix(24)):\($0.state.rawValue)" }); records \(runner.runs.map { "\($0.title.prefix(24)):\($0.stage.rawValue)\($0.automatic == true ? "(auto)" : "")" }); "
-                 + "trusted \(runner.isTrusted(host: host.config.id, goal: g.id)); subtitle \(host.view.localTaskPhaseText(g, localHostID: runner.localHostID) ?? "-"); needs-you items \(needs); sidebar \(host.projection.goals[g.id].map { "\($0.phase.title) count \($0.needsYouCount)" } ?? "-")")
+                 + "trusted \(runner.isTrusted(host: host.config.id, goal: g.id)); pending \(host.view.pendingLocalTasks(g).count); claimed \(host.view.claimedLocalTasks(g).count); needs-you items \(needs); sidebar \(host.projection.goals[g.id].map { "\($0.phase.title) count \($0.needsYouCount)" } ?? "-")")
         }
         // What the app would notify of and send to the bottom as needing you, from here on.
         var entered: [String] = [], notified: [String] = []

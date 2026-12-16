@@ -195,6 +195,7 @@ struct SidebarGoalRow: View {
                 }
             }
             .sidebarCaptureID("goal:" + goal.id)
+            .contentShape(Rectangle())
             .contextMenu { NextGoalMenu(model: model, summary: goal) }
     }
 }
