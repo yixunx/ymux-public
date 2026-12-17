@@ -35,6 +35,11 @@ import YmuxProtocol
         guard case .action(let goalID, let action) = item.kind else { return nil }
         return view(item)?.goal(goalID)?.choices(for: action)
     }
+    /// The denied call an item's request is about (#477).
+    func deniedCall(_ item: InboxItem) -> DeniedCallRequest? {
+        guard case .action(let goalID, let action) = item.kind, let view = view(item) else { return nil }
+        return view.goal(goalID).flatMap { view.deniedCallRequest($0, action) }
+    }
     /// Sends an answer to the current request and goes on.
     @discardableResult func answer(_ reply: String, for item: InboxItem) -> Bool {
         guard current?.id == item.id else { return false }
@@ -172,7 +177,7 @@ import YmuxProtocol
         session?.revisit(item, forward: forward)
     }
     @discardableResult func done() -> Bool {
-        guard let session, session.current != nil else { return false }
+        guard let session, session.current != nil, !offersAllow else { return false }
         var done = false
         move { done = $0.done(); return done }
         return done
@@ -201,7 +206,9 @@ import YmuxProtocol
 
     func undo() { move { $0.undo() } }
     /// A Done can complete the current item (or approve the review on the page).
-    var canDone: Bool { session?.canDone ?? false }
+    var canDone: Bool { session?.canDone == true && !offersAllow }
+    /// The current request has buttons that allow a denied call. Done allows nothing, so it isn't beside them.
+    private var offersAllow: Bool { current.flatMap(deniedCall)?.text != nil }
     /// The window's page changed.
     func show(_ page: InboxSession.Page) { session?.show(page) }
     /// An item in a few words, for a line that names it.

@@ -228,6 +228,9 @@ struct InboxRail: View {
                 ActionChoicesView(choices: choices, answer: { inbox.answer($0, for: item) }, digits: true)
                     .id(item.id)
             }
+            if !over, !inbox.isAway, item.id == inbox.current?.id, let host = inbox.host(item), let denied = inbox.deniedCall(item) {
+                DeniedCallView(model: host, goalID: goalID, action: action, request: denied, decline: { inbox.answer($0, for: item) }).id(item.id)
+            }
         case .attention(let sessionID, let attentionID):
             if let host = inbox.host(item), let request = host.view.attention.first(where: { $0.id == attentionID }) {
                 Text(host.view.session(sessionID).map { host.view.agentName($0) } ?? "An agent").font(.callout.weight(.medium))

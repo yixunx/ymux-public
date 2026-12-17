@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.332.0
+
+- **Allow a denied action from the goal** ([#477](https://github.com/yixunx/ymux/issues/477)). When Claude Code's auto mode or Codex's automatic reviewer denies something an agent wants to do, the lead now asks you in the goal, and the request has Allow, Allow Similar Too and Don't Allow. You see the exact message first. Allow sends it as yours, straight to the agent that was denied, once its current turn ends. Auto mode still decides about the next try. If it says no again, the request says so and opens that agent's terminal. This works for agents on this Mac. Commands that are too long or have hidden characters, and Codex file changes and MCP calls, can only be answered in the terminal.
+- **Fewer needless reminders to a goal's lead.** While an agent waited for you at a question or a permission dialog, its lead could be told "No active work or next step is recorded", again for each new dialog. Waiting for your answer now counts as the goal's next step.
+- **Requests from remote hosts show 0 and 1 correctly.** In an agent's request from a remote host, the numbers 0 and 1 could appear as `false` and `true`.
+
+## 0.331.0
+
+- **The approval card from 0.330.0 is gone** ([#477](https://github.com/yixunx/ymux/issues/477)). When Claude Code's auto mode blocks an agent's action, ymux no longer holds the call or offers Approve Once, and Settings → Advanced → Blocked actions is removed. The agent sees the denial right away and continues or asks you, as in 0.329.0. A simpler way to tell an agent to go ahead, from the goal's discussion, is being worked out in the issue.
+
+## 0.330.0
+
+- **Approve a blocked action from ymux** ([#477](https://github.com/yixunx/ymux/issues/477), first phase). When Claude Code's auto mode blocks an action of an agent on your Mac, a card now shows the exact call on the goal's page, in Inbox and above the agent's terminal. Approve Once runs that one call without another review and the agent carries on with its result; Decline can include a note. Your deny and ask rules still apply, and nothing else is allowed. The agent waits 10 minutes by default (Settings → Advanced → Blocked actions), and you can decide for 30 minutes. Where an organization allows only its own hooks, the card says that ymux can only tell the agent you agreed, and auto mode reviews the call again. Agents on remote hosts, Codex and pi work as before.
+
 ## 0.329.0
 
 - **Mark as Done stays visible in a narrow window** ([#476](https://github.com/yixunx/ymux/issues/476)). When a goal's toolbar buttons don't all fit, the side chat button now moves into the » menu first, and Mark as Done (or Reopen) stays, as an icon when space is tight. On a review's page, Hide gives way to Mark as Done the same way. Wide windows look the same as before.

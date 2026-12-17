@@ -84,6 +84,8 @@ public struct Session: Codable, Identifiable, Equatable {
     public var seenDiscussion: SeenDiscussion?
     public var seenReview: SeenReview?
     var readGuides: ReadGuides?
+    /// What its permission system denied lately, newest last (#477).
+    var deniedCalls: [DeniedCall]?
     public var provider: AgentProvider { modelChoice?.provider ?? .codex }
     public var threadStartedAt: Date?
     public var manager = false

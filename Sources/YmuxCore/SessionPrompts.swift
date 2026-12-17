@@ -54,7 +54,8 @@ public struct SessionPromptUnsupported: LocalizedError {
 
     /// Hands `text` to the agent as the user's own prompt. Throws when it wasn't handed over, with
     /// the reason (Claude Code's own words when it refused, for example a text that starts with `/`).
-    public func promptSession(_ id: String, text: String) async throws -> HostAPI.SessionPromptOutcome {
+    /// `steers: false` throws `SessionTurnRunning` rather than add the text to a running Codex turn.
+    public func promptSession(_ id: String, text: String, steers: Bool = true) async throws -> HostAPI.SessionPromptOutcome {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw YmuxError.message("Type something to send") }
         guard text.count <= 32000 else { throw YmuxError.message("A prompt can have at most 32000 characters") }
         try ensureSessionNotMoving(id)
@@ -79,6 +80,7 @@ public struct SessionPromptUnsupported: LocalizedError {
             // Launch didn't resume this finished goal's thread (#210).
             if deferredThreads.contains(id) { try await refresh(id) }
             guard let session = state.sessions.first(where: { $0.id == id }) else { throw YmuxError.message("Unknown session") }
+            guard steers || session.activeTurn == nil else { throw SessionTurnRunning() }
             let input: [Object] = [["type": "text", "text": text]]
             do {
                 if let turn = session.activeTurn {

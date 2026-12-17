@@ -165,6 +165,75 @@ final class GoalReconciliationTests: XCTestCase {
         XCTAssertEqual(c.state.goals![0].reviewGeneration, generation + 2)
     }
 
+    @MainActor private func missingNextStepReviews(_ c: Coordinator) -> Int {
+        (c.state.goals![0].reviewEvents ?? []).filter { $0.reason == "No active work or next step is recorded" }.count
+    }
+
+    /// A worker's turn stands still at a dialog in its terminal until the user answers there. The
+    /// lead hears of the dialog once; nothing is missing from the plan while it's open.
+    @MainActor func testAWorkerWaitingForAnAnswerInItsTerminalIsANextStep() async throws {
+        let (c, root, id, owner) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        var worker = Session(projectID: c.state.sessions[0].projectID, title: "Worker", workspace: root.path)
+        worker.modelChoice = ModelChoice(provider: .claude, model: "claude-haiku-5-5", effort: "medium")
+        worker.threadID = "worker-thread"; worker.parentID = owner; worker.goalID = id
+        worker.activity = "Running"; worker.activeTurn = "work"
+        c.state.sessions.append(worker)
+        c.claudePlugins[worker.id] = root.appendingPathComponent("binding")
+        for (tool, title) in [("Bash", "Approval needed"), ("AskUserQuestion", "Question"), ("Claude Code dialog", "Input needed")] {
+            let generation = c.state.goals![0].reviewGeneration
+            _ = try await c.terminalCLIRequest(worker.id, operation: "attention", body: ["binding": "binding", "tool": tool, "title": title])
+            XCTAssertEqual(c.state.goals![0].reviewReason, "An associated session needs human input")
+            // The lead has read that, and its turn is over.
+            c.state.goals?[0].reviewState = "none"
+            for _ in 0..<5 { try c.reconcileGoals() }
+            XCTAssertEqual(c.state.goals![0].reviewGeneration, generation + 1, title)
+            XCTAssertEqual(c.state.goals![0].reviewState, "none", title)
+            _ = try await c.terminalCLIRequest(worker.id, operation: "attention-resolved", body: ["binding": "binding", "tool": tool])
+            for _ in 0..<5 { try c.reconcileGoals() }
+        }
+        XCTAssertEqual(missingNextStepReviews(c), 0)
+        // The worker is done and the plan says nothing more: now something is missing, once.
+        let i = c.state.sessions.firstIndex { $0.id == worker.id }!
+        c.state.sessions[i].activity = "Idle"; c.state.sessions[i].activeTurn = nil
+        for _ in 0..<5 { try c.reconcileGoals(); c.state.goals?[0].reviewState = "none" }
+        XCTAssertEqual(missingNextStepReviews(c), 1)
+    }
+
+    /// The lead's own dialog holds its turn open, as its running turn does: no reminder, and the one
+    /// it had doesn't come back because the repair turn itself had to ask.
+    @MainActor func testALeadWaitingForAnAnswerIsNotRemindedAndKeepsItsOneReminder() throws {
+        let (c, root, _, owner) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        func ask() { c.attention = [Attention(id: "ask", wireID: "ask", method: "claude/requestApproval", params: ["tool": "Bash"], sessionID: owner, generation: 0)] }
+        c.state.sessions[0].activity = "Running"; c.state.sessions[0].activeTurn = "turn"; ask()
+        for _ in 0..<5 { try c.reconcileGoals() }
+        XCTAssertEqual(missingNextStepReviews(c), 0)
+        XCTAssertFalse(c.state.goals![0].repairRequested)
+
+        c.attention = []; c.state.sessions[0].activity = "Idle"; c.state.sessions[0].activeTurn = nil
+        try c.reconcileGoals()
+        XCTAssertEqual(missingNextStepReviews(c), 1)
+        c.state.goals?[0].reviewState = "none"
+        c.state.sessions[0].activity = "Running"; c.state.sessions[0].activeTurn = "repair"; ask()
+        for _ in 0..<5 { try c.reconcileGoals() }
+        XCTAssertTrue(c.state.goals![0].repairRequested, "Asking the user something isn't a recorded next step")
+        c.attention = []; c.state.sessions[0].activity = "Idle"; c.state.sessions[0].activeTurn = nil
+        for _ in 0..<5 { try c.reconcileGoals() }
+        XCTAssertEqual(missingNextStepReviews(c), 1)
+    }
+
+    /// A request whose turn is no longer open waits for nobody, so it can't stand in for a next step.
+    @MainActor func testALeftoverRequestIsNotANextStep() throws {
+        for (activity, turn, archived) in [("Idle", nil, false), ("Unknown", "lost", false), ("Running", nil, false), ("Running", "work", true)] as [(String, String?, Bool)] {
+            let (c, root, id, owner) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+            var worker = Session(projectID: c.state.sessions[0].projectID, title: "Worker", workspace: root.path)
+            worker.parentID = owner; worker.goalID = id; worker.activity = activity; worker.activeTurn = turn; worker.archived = archived
+            c.state.sessions.append(worker)
+            c.attention = [Attention(id: "old", wireID: "old", method: "item/tool/requestUserInput", params: [:], sessionID: worker.id, generation: 0)]
+            for _ in 0..<5 { try c.reconcileGoals(); c.state.goals?[0].reviewState = "none" }
+            XCTAssertEqual(missingNextStepReviews(c), 1, "\(activity), turn \(turn ?? "none"), archived \(archived)")
+        }
+    }
+
     @MainActor func testQuietBookkeepingPreservesLedgerButMeaningfulReplyAndCompletionAppear() throws {
         let (c, root, id, owner) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
         try c.ensureGoalLedger(id)

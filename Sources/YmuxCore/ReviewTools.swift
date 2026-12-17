@@ -1142,12 +1142,14 @@ import CoreFoundation
     /// ymux_request_local_task (#313); 7 added ymux_cancel_local_task (#333); 8 added ymux_guide (#394); 9 added ymux_update_goal's
     /// action_choices (#400); 10 added ymux_list_triggers, ymux_propose_trigger and
     /// external_checks[].trigger; 13 added reopen to ymux_save_review_guide (#460); 14 added ymux_guide's
-    /// review_comments, background_goals and goal_routing topics (#464).
+    /// review_comments, background_goals and goal_routing topics (#464); 15 added ymux_update_goal's
+    /// denied_calls (#477).
     /// A Codex thread keeps the tools it started with.
     nonisolated static let deleteReviewsToolRevision = 12
     nonisolated static let reopenReviewToolRevision = 13
     nonisolated static let goalGuideToolRevision = 14
-    nonisolated static let reviewToolRevision = goalGuideToolRevision
+    nonisolated static let deniedCallsToolRevision = 15
+    nonisolated static let reviewToolRevision = deniedCallsToolRevision
 
     private static func hasReopenReviewOption(_ session: Session) -> Bool {
         session.provider != .codex || (session.reviewToolRevision ?? 0) >= reopenReviewToolRevision

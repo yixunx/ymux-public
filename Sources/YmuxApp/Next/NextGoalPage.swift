@@ -287,14 +287,18 @@ struct NeedsYouPanel: View {
         var problems: [BackgroundProblem] = []
         var note: String?
         var noteKind: String?
+        /// The requests about an agent's denied call (#477), by the request's ID.
+        var denied: [GoalActionSource.ID: DeniedCallRequest] = [:]
     }
     private static func requests(_ view: WorkspaceView, _ id: String) -> Requests {
         guard let goal = view.goal(id) else { return Requests(rootID: id) }
         // Why a background goal (or its top-level goal) left Background (#295).
         let rootID = view.goalRootID(id), done = goal.status == "done"
-        return Requests(actions: done ? [] : view.goalActionSources(goal), inputs: done ? [] : view.goalInputSessions(goal), rootID: rootID,
+        let actions = done ? [] : view.goalActionSources(goal)
+        return Requests(actions: actions, inputs: done ? [] : view.goalInputSessions(goal), rootID: rootID,
                         problems: done ? [] : view.goal(rootID)?.backgroundProblems ?? [],
-                        note: goal.status == "active" ? view.attentionNote(goal) : nil, noteKind: view.attentionNoteProblemKind(goal))
+                        note: goal.status == "active" ? view.attentionNote(goal) : nil, noteKind: view.attentionNoteProblemKind(goal),
+                        denied: actions.reduce(into: [:]) { $0[$1.id] = view.deniedCallRequest($1.goal, $1.action) })
     }
     var body: some View {
         let id = goal.id
@@ -354,6 +358,7 @@ struct NeedsYouPanel: View {
                     let visible = showAll ? actions : Array(actions.prefix(3))
                     ForEach(visible) { source in
                         if editing == source.id { editRow(source) } else {
+                        let denied = requests.denied[source.id]
                         let sourceID = source.goal.id == goal.id ? discussion.openActions.first { $0.action == source.action }?.sourceID : nil
                         row(icon: "circle", text: source.action, actionGoalID: source.goal.id, context: source.goal.id == goal.id ? nil : "From subgoal · " + source.goal.title, open: {
                             if let sourceID { reveal(sourceID, source.action) } else if source.goal.id != goal.id { model.ui.openGoalDiscussion(source.goal.id) }
@@ -361,7 +366,14 @@ struct NeedsYouPanel: View {
                             Button { editText = source.action; editing = source.id; editFocused = true } label: { Image(systemName: "pencil") }
                                 .dimLightButton(theme).help("Edit this action without telling the agent").accessibilityLabel("Edit action")
                             Button("Reply") { reply(source) }.dimLightButton(theme)
-                            Button("Done") { run { try model.completeHumanAction(source.goal.id, action: source.action) } }.attentionProminent(theme)
+                            // Done doesn't allow anything, so it isn't beside the buttons that do.
+                            if denied?.text == nil { Button("Done") { run { try model.completeHumanAction(source.goal.id, action: source.action) } }.attentionProminent(theme) }
+                        }
+                        if let denied {
+                            DeniedCallView(model: model, goalID: source.goal.id, action: source.action, request: denied, decline: { text in
+                                run { try model.answerHumanAction(source.goal.id, action: source.action, text: text, requestID: UUID().uuidString) }
+                            })
+                            .padding(.leading, 19)
                         }
                         if let choices = source.goal.choices(for: source.action) {
                             ActionChoicesView(choices: choices, answer: { text in

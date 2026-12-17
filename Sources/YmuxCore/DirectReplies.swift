@@ -195,6 +195,10 @@ import Foundation
             if let action = reply.quotedAction { attributes += (reply.kind == "completion" ? " marks_done=" : " request=") + Self.tagAttribute(action) }
             lines.append(reply.kind == "completion" ? "<user_reply \(attributes) />" : "<user_reply \(attributes)>\n" + PromptText.neutralized(reply.body) + "\n</user_reply>")
         }
+        // A permission that ymux already sent to a worker (#477): the lead has nothing to pass on.
+        for id in replies.compactMap(\.sentToSessionID) where id != owner.id {
+            lines.append(Self.allowedCallNote(id, agent: state.sessions.first { $0.id == id }.map { PromptText.neutralized(view.agentName($0)) } ?? "the worker"))
+        }
         // The replies' `assets/…` links are relative to the discussion folder: the lead gets
         // each file's absolute path, as for review comments (#325).
         let assets = reviewAttachmentDirectory(goal.id)

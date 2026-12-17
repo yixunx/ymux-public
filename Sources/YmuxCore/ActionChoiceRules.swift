@@ -58,9 +58,11 @@ extension Goal {
     public func choices(for action: String) -> ActionChoices? {
         status != "done" && humanActions.contains(action) ? humanActionChoices?[action] : nil
     }
-    /// Forgets the choices of requests that aren't open any more.
+    /// Forgets the choices, and the denied calls (#477), of requests that aren't open any more.
     mutating func pruneActionChoices() {
         let kept = (humanActionChoices ?? [:]).filter { humanActions.contains($0.key) }
         humanActionChoices = kept.isEmpty ? nil : kept
+        let links = (deniedCallLinks ?? [:]).filter { humanActions.contains($0.key) }
+        deniedCallLinks = links.isEmpty ? nil : links
     }
 }

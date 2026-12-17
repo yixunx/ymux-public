@@ -152,6 +152,7 @@ public enum Hierarchy {
         if let tasks = claudeBackgroundTasks[sessionID], !tasks.isEmpty {
             report += "\n\n[ymux: this session still has \(tasks.count) background task(s) running. Claude Code starts a new turn when one finishes, and ymux reports again when that turn ends.]"
         }
+        if let denied = deniedCallReport(state.sessions[i], turnID: turnID) { report += "\n\n" + denied }
         let outcome = state.sessions[i].lastOutcome
         enqueueUpdate(from: sessionID, kind: outcome == "completed" ? "Turn ended" : "Turn " + outcome, detail: report)
     }

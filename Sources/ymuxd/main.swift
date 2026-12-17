@@ -269,6 +269,8 @@ func repositoryFolderOverrides() -> [String]? {
     init(paths: Paths) throws {
         self.paths = paths
         try FileManager.default.createDirectory(at: paths.projects, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // Its goal pages are on the Mac and the phone, which have no buttons to allow a denied call (#477).
+        Coordinator.offersDeniedCalls = false
         let c = try Coordinator(directory: paths.state, ymuxVersion: BuildInfo.version)
         coordinator = c
         c.state.settings.codexClientIdentity = codexClientIdentity()

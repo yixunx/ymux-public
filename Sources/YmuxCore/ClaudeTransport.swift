@@ -211,6 +211,41 @@ extension TerminalCLITransport {
       if (job) { if (!job.recurring) schedules.delete(job.id); }
       else if (wakeup && !(wakeup.nextFireAt > Date.now() + 1500)) schedules.delete(wakeupID);
     }
+    // Calls that auto mode's classifier denied (#477): ymux only hears of them. The result goes back
+    // to the agent as Claude Code gave it, and the classifier decides about every later try.
+    const denialPrefix = 'Permission for this action was denied by the Claude Code auto mode classifier';
+    // Running calls that Claude Code let through. `tool.run` never fires for a refused one, so a
+    // tool that only prints a denial's words isn't taken for one.
+    const letThrough = new Set();
+    // The calls ymux has a denial of, to tell it when one of them runs.
+    let deniedCalls = new Set();
+    const deniedCallLimit = 8000;
+    // What the user would allow: the tool and its input, without what a Bash call has beside its command.
+    function callText(e) {
+      const {tool, tool_use_id: _call, agentId: _agent, requestMeta: _meta, ...given} = e, input = {};
+      const aside = tool === 'Bash' ? ['description', 'timeout', 'run_in_background'] : [];
+      for (const key of Object.keys(given).sort()) {
+        if (!aside.includes(key) && !(key === 'dangerouslyDisableSandbox' && given[key] === false)) input[key] = given[key];
+      }
+      const text = JSON.stringify({tool, input});
+      return text.length <= deniedCallLimit ? text : JSON.stringify({tool, long: text.length, start: JSON.stringify(input).slice(0, 500)});
+    }
+    // Tells ymux of a denial, or that a denied call ran after all. Returns ymux's note for the agent.
+    async function noteDenial($, e, result) {
+      const ran = letThrough.has(e.tool_use_id);
+      const text = !ran && result && result.ref !== undefined && result.isError && typeof result.text === 'string' ? result.text : '';
+      if (text.startsWith(denialPrefix)) {
+        const call = callText(e), reason = text.slice(denialPrefix.length).split(/\.? If you have other tasks/)[0].replace(/^[.\s]*(Reason:\s*)?/, '');
+        const known = await request($, 'denied-call', {threadId: await $.session.id(), call, reason: reason.slice(0, 500)});
+        if (known.id) deniedCalls.add(call);
+        return known.note || null;
+      }
+      if (ran && deniedCalls.size) {
+        const call = callText(e);
+        if (deniedCalls.delete(call)) await request($, 'denied-call-ran', {threadId: await $.session.id(), call});
+      }
+      return null;
+    }
     async function trackToolResult($, e, result) {
       const record = result && result.result;
       const unknown = unknownFrom(e, record, result);
@@ -542,6 +577,7 @@ extension TerminalCLITransport {
         const threadId = await $.session.id();
         const value = await request($, 'ready', {threadId, features: ['quiesce', 'cronList', 'emptyPromptBox', 'verbatim']});
         configuration = value.configuration;
+        deniedCalls = new Set(value.deniedCalls || []);
         await noteRow($);
         if (value.reloaded) unknownWork.add(reloadedWork);
         else if (lastRow === null) unknownWork.add(unfollowed);
@@ -660,16 +696,17 @@ extension TerminalCLITransport {
             const result = await next(e);
             // Subagents' calls count too: Claude Code lists their background work under the main loop.
             try { await trackToolResult($, e, result); } catch (_) { /* Sent again with the next change. */ }
+            let notes = [];
+            try { notes = [await noteDenial($, e, result)]; } catch (_) { /* The agent reports the denial in its own words. */ }
             // Another session's message waits for this point rather than stopping the step (#244).
             if (e.agentId === undefined && result && result.deny === undefined) {
-              let mail = null;
-              try { mail = (await request($, 'next-step-mail', {threadId: await $.session.id()})).text; } catch (_) { /* Turn-end delivery still has it. */ }
-              if (mail) return {...result, context: [...(result.context || []), mail]};
+              try { notes.push((await request($, 'next-step-mail', {threadId: await $.session.id()})).text); } catch (_) { /* Turn-end delivery still has it. */ }
             }
-            return result;
+            notes = notes.filter(Boolean);
+            return notes.length ? {...result, context: [...(result.context || []), ...notes]} : result;
           }
           finally {
-            runningTools.delete(call);
+            runningTools.delete(call); letThrough.delete(call);
             if (prompting) { try { prompting.cancel(); } catch (_) {} }
             try { await request($, 'attention-resolved', {tool: e.tool}); } catch (_) {}
           }
@@ -690,6 +727,7 @@ extension TerminalCLITransport {
           }
         }
       }).catch(($, e, next) => next.called ? next(e) : ({deny: 'ymux could not return this tool result (' + (next.error ? next.error.kind + (next.error.message ? ': ' + next.error.message : '') : 'unknown') + '). The action may still have run; inspect the affected sessions before retrying.' + (['mcp__ymux__ymux_wait_for_updates', 'mcp__ymux__ymux_read_inbox'].includes(e.tool) ? ' No inbox message was lost: messages stay in your inbox until you acknowledge them, so read it again with ymux_read_inbox.' : '')}));
+      on('tool.run', async ($, e, next) => { if (runningTools.has(e.tool_use_id)) letThrough.add(e.tool_use_id); return next(e); });
       on('classic.PermissionRequest', async ($, e, next) => {
         try { await request($, 'attention', {tool: e.tool_name, title: 'Approval needed'}); } catch (_) {}
         return next(e);

@@ -36,9 +36,10 @@ public struct HumanActionReply: Codable, Identifiable, Equatable {
     public func answerHumanAction(_ goalID: String, action: String, text: String, requestID: String) throws {
         try replyToHumanAction(goalID, action: action, text: text, requestID: requestID)
     }
-    func appendHumanGoalMessage(_ goal: Goal, action: String, reply: String?, entryID: String? = nil, now: Date) {
+    /// `event` says what happened, when it's more than a reply.
+    func appendHumanGoalMessage(_ goal: Goal, action: String, reply: String?, entryID: String? = nil, event: String? = nil, now: Date) {
         let payload: Object = ["goal_id": goal.id, "goal_title": goal.title, "action": action,
-                               "event": reply == nil ? "User marked the action complete; decide what comes next" : "User replied; the quoted action was removed from the open list. This is feedback, not a claim that the work was completed. Reconcile it and decide what comes next",
+                               "event": event ?? (reply == nil ? "User marked the action complete; decide what comes next" : "User replied; the quoted action was removed from the open list. This is feedback, not a claim that the work was completed. Reconcile it and decide what comes next"),
                                "reply": reply as Any? ?? NSNull()]
         var message = SupervisorUpdate(sourceID: "human", managerID: goal.managerID,
                                        kind: reply == nil ? "Human action completed" : "Human action reply", detail: jsonText(payload))

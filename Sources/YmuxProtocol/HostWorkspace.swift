@@ -32,14 +32,14 @@ extension HostAPI {
             case .object(let v): try c.encode(v)
             }
         }
+        /// The class of a Boolean in `JSONSerialization` output. Its numbers are NSNumbers of another.
+        private static let jsonBoolean: Any.Type = type(of: NSNumber(value: true))
         /// From `JSONSerialization` output (or the host's `Object`).
         public init(any value: Any?) {
             switch value {
             case nil, is NSNull: self = .null
-            case let v as Bool where type(of: v) == Bool.self: self = .bool(v)
-            #if canImport(Darwin)
-            case let v as NSNumber where CFGetTypeID(v) == CFBooleanGetTypeID(): self = .bool(v.boolValue)
-            #endif
+            // The numbers 0 and 1 pass a cast to Bool too, so the value's own type decides.
+            case let v as Bool where type(of: value!) == Bool.self || type(of: value!) == Self.jsonBoolean: self = .bool(v)
             case let v as NSNumber: self = .number(v.doubleValue)
             case let v as Int: self = .number(Double(v))
             case let v as Double: self = .number(v)

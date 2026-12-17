@@ -18,6 +18,8 @@ public struct GoalLedgerEntry: Codable, Identifiable, Equatable, Sendable {
     /// earlier posts. Nil for people, ymux, agents on the provider's default model and posts from
     /// before it was recorded: those show no model rather than the session's current one.
     public var model: String?
+    /// The agent that ymux sent the user's permission in this entry to (#477).
+    var sentToSessionID: String?
     // Host-only correlation for a provider receipt that arrives after the post.
     var contextTurnID: String?
     public var createdAt = Date()

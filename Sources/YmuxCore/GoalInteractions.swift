@@ -214,6 +214,8 @@ public struct HumanActionCompletion: Codable, Identifiable, Equatable {
         var entry = GoalLedgerEntry(author: "You", authorID: "human", kind: "actions", body: "Changed this action to:", actions: [text], quotedAction: action, createdAt: now)
         // Its fixed answers (#400) stay with it.
         if let choices = goal.humanActionChoices?[action] { entry.actionChoices = [text: choices]; goal.humanActionChoices?[text] = choices }
+        // So does the denied call it asks about (#477).
+        if let link = goal.deniedCallLinks?[action] { goal.deniedCallLinks?[text] = link }
         goal.ledgerEntries?.append(entry)
         goal.humanActions[index] = text
         goal.pruneActionChoices()

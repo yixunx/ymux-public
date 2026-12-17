@@ -65,7 +65,8 @@ extension Coordinator {
     /// `guide`: it has `ymux_guide` at all; likewise.
     /// `choices`: its `ymux_update_goal` has `action_choices` (#400).
     /// `triggers`: it has `ymux_list_triggers` and `ymux_propose_trigger`.
-    static func goalOwnerInstructions(topics: Bool, guide: Bool, choices: Bool, triggers: Bool = true, deleteReviews: Bool = true) -> String {
+    /// `deniedCalls`: its `ymux_update_goal` has `denied_calls` (#477).
+    static func goalOwnerInstructions(topics: Bool, guide: Bool, choices: Bool, triggers: Bool = true, deleteReviews: Bool = true, deniedCalls: Bool = true) -> String {
         [ownerRole, ownerTracking, sideGoalInstructions,
          (topics ? ownerRoutingPointer : ownerRouting) + " " + ownerHandoff,
          ownerWorkers, ownerDispatch, ownerDirection(triggers: triggers), ownerOtherGoals, ownerDiscussion, ownerFinalReply,
@@ -73,6 +74,7 @@ extension Coordinator {
          ownerGuidedReviews + " " + (guide ? pullRequestReviewPointer : pullRequestReviewGuide),
          guide ? inlineAppPointer("ledger_message") : "When the user needs to decide or interact item by item (select, keep or archive, choose options, add a note to each), you can show a small interactive app in ledger_message with a ymux-app block; ymux_update_goal's description has the format, the window.ymux API and the limits.",
          choices ? actionChoicesPointer : nil,
+         deniedCallRules(lead: true, linked: deniedCalls),
          ownerPreserve].compactMap { $0 }.joined(separator: "\n\n")
     }
     static let ownerRole = """

@@ -282,6 +282,8 @@ extension Coordinator {
             if session.provider == .pi { response.merge(piToolCatalog(session, reported: nil)) { _, new in new } }
             if session.provider == .claude, !reloaded, let work = claudeWorkForNewProcess(session) { response["work"] = work }
             if session.provider == .claude, reloaded { response["reloaded"] = true }
+            // So it still notices when one of them runs (#477).
+            if session.provider == .claude { response["deniedCalls"] = (session.deniedCalls ?? []).filter { $0.threadID == session.threadID }.map(\.call) }
             // The conversation outlives this plugin process: tell it which context it already holds.
             let context = terminalContext(session)
             if session.claudeHeldContext == HeldContext(threadID: session.threadID, digest: Self.contextDigest(context.text)) {
@@ -505,6 +507,7 @@ extension Coordinator {
         case "next-step-mail":
             guard string(body["threadId"]) == session.threadID, let text = claudeNextStepMail(session) else { return [:] }
             return ["text": text]
+        case "denied-call", "denied-call-ran": return claudeDeniedCall(session, operation: operation, body: body)
         case "attention-resolved":
             let key = "\(session.provider.rawValue):\(id):\(string(body["dialogId"]).isEmpty ? string(body["tool"]) : string(body["dialogId"]))"
             if attention.contains(where: { $0.id == key }) { attention.removeAll { $0.id == key }; saveUI() }
