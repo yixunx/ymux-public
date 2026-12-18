@@ -126,6 +126,8 @@ import YmuxProtocol
             }
             goal.reviewGuides = goal.reviewGuides?.map { guide in var guide = guide; guide.worktree = mapping.map(guide.worktree) ?? guide.worktree; return guide }
             goal.originManagerID = topManager?.id
+            // What a host says was denied there isn't what an agent's CLI told this Mac (#477).
+            goal.deniedCallLinks = trusted ? goal.deniedCallLinks?.mapValues(\.interrupted) : nil
             if !trusted { goal.ledgerEntries = Self.markEntries(goal.ledgerEntries ?? [], from: peer, hostID: manifest.sourceHostID, known: stubs.first { $0.id == goal.id }?.ledgerEntries ?? []) }
             goal.move = mark
             goals.append(goal)
@@ -145,6 +147,7 @@ import YmuxProtocol
             // The other host's schedules don't come along; the permission mode does, so that this
             // host's settings can't widen it.
             session.claudeWork = nil
+            if !trusted { session.deniedCalls = nil }
             session.conversationHistory = session.conversationHistory?.map { binding in
                 var binding = binding
                 if let range = binding.transcriptPath.range(of: "/handoffs/" + session.id + "/") { binding.transcriptPath = directory.appendingPathComponent("handoffs/" + session.id + "/").path + binding.transcriptPath[range.upperBound...] }

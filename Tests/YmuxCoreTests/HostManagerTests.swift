@@ -150,8 +150,10 @@ import YmuxProtocol
         do { _ = try await service.messageManager(HostAPI.ManagerMessage(text: "Offline", requestID: UUID().uuidString, attachments: [HostAPI.Attachment(data: second)])); XCTFail("Refused") }
         catch { XCTAssertEqual(stored(), 3, "taken back with the message: \(error)"); XCTAssertEqual(c.managerDiscussion.count, 2) }
 
-        // Clear removes the discussion's files.
-        c.clearSessionDiscussion(id)
+        // Clear keeps the discussion's files with the conversation, in Past Sessions (#479).
+        c.clearSessionDiscussion(try XCTUnwrap(c.topManager))
+        XCTAssertEqual(stored(), 3)
+        try await c.deletePastSessions(try await c.pastSessions(.goalManager).map(\.id), kind: .goalManager)
         XCTAssertEqual(stored(), 0)
     }
 

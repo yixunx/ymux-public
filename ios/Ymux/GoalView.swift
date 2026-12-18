@@ -149,7 +149,7 @@ struct GoalView: View {
                     Text("Needs you").font(.headline)
                     ForEach(goal.humanActions, id: \.self) { action in
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(MarkdownText.attributed(action))
+                            MentionText(action)
                             if let choices = model.choices(goal, action) { ChoiceButtons(model: model, goalID: goalID, action: action, choices: choices) }
                             HStack {
                                 // Like the Mac: the reply box below answers this request, keeping what's typed.
@@ -226,7 +226,8 @@ struct GoalView: View {
 struct ReplyTargetMenu: View {
     let requests: [String]; let target: String?; let choose: (String?) -> Void
     @State private var choosing = false
-    private func plain(_ markdown: String) -> String { String(MarkdownText.attributed(markdown).characters) }
+    @Environment(AppModel.self) private var model: AppModel?
+    private func plain(_ markdown: String) -> String { String(MentionText.plain(MarkdownText.attributed(markdown), goals: model?.goalMentions).characters) }
     var body: some View {
         Button { choosing = true } label: {
             HStack(spacing: 6) {
@@ -245,7 +246,7 @@ struct ReplyTargetMenu: View {
                 List {
                     Section("Open requests") {
                         ForEach(Array(requests.enumerated()), id: \.element) { index, request in
-                            row(Text(MarkdownText.attributed(request)), chosen: request == target, id: "replyTarget-\(index)") { choose(request) }
+                            row(MentionText(request, links: false), chosen: request == target, id: "replyTarget-\(index)") { choose(request) }
                         }
                     }
                     Section {
@@ -258,7 +259,7 @@ struct ReplyTargetMenu: View {
             .presentationDetents([.medium, .large])
         }
     }
-    private func row(_ label: Text, chosen: Bool, id: String, action: @escaping () -> Void) -> some View {
+    private func row(_ label: some View, chosen: Bool, id: String, action: @escaping () -> Void) -> some View {
         Button { action(); choosing = false } label: {
             HStack(alignment: .firstTextBaseline) {
                 label.frame(maxWidth: .infinity, alignment: .leading)
@@ -326,7 +327,7 @@ struct QueuedView: View {
         VStack(alignment: .leading, spacing: 6) {
             Label(sending ? "Sending…" : "Waiting to send", systemImage: "clock").font(.caption.bold()).foregroundStyle(.secondary)
                 .accessibilityIdentifier("queued")
-            if let quoted = command.quotedAction { Text(MarkdownText.attributed(quoted)).font(.callout).foregroundStyle(.secondary) }
+            if let quoted = command.quotedAction { MentionText(quoted).font(.callout).foregroundStyle(.secondary) }
             Text(command.text ?? command.summary)
             if command.imageCount > 0 { Label(command.imageCount == 1 ? "1 image" : "\(command.imageCount) images", systemImage: "photo").font(.callout).foregroundStyle(.secondary) }
             if !sending {
@@ -366,7 +367,7 @@ struct ReplySheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let quoted { Section("Replying to") { Text(MarkdownText.attributed(quoted)) } }
+                if let quoted { Section("Replying to") { MentionText(quoted, links: false) } }
                 Section { TextField("Your reply", text: $text, axis: .vertical).lineLimit(6...20).accessibilityIdentifier("replySheetText") }
                 if attaches {
                     Section {

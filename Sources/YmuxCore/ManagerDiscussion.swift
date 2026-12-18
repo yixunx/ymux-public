@@ -11,7 +11,8 @@ import Foundation
 /// delivering an inbox message or a goal review, or Claude Code starting one for its own
 /// prompt, #381) records its answer as an `update` that
 /// names what started it. Starting a fresh conversation (`/clear` in its terminal, or
-/// `clearGoalManager`) empties it; a model change, a fork or compaction doesn't.
+/// `clearGoalManager`) empties it, after saving it to Past Sessions (#479, PastSessions.swift);
+/// a model change, a fork or compaction doesn't.
 ///
 /// Quick chat keeps one too (#303), in `Snapshot.quickChatDiscussion`, recorded the same way
 /// for the current quick chat session: its page's messages, its terminal, its final answers,
@@ -36,6 +37,11 @@ public struct ManagerDiscussion: Codable, Equatable, Sendable {
     /// Entries recorded as the user's that were Claude Code's own (#381), as they were saved.
     /// `entries` shows a status line with the same ID in each one's place.
     public var relabeledEntries: [GoalLedgerEntry]?
+    /// Which conversation this is (#479): Past Sessions keeps it under this ID, also when it's
+    /// restored and saved again. The first entry's ID, set with that entry.
+    public var conversationID: String?
+    /// The same for a discussion from before it was recorded. Nil when there are no entries.
+    var conversation: String? { conversationID ?? entries.first?.id }
     public init(sessionID: String) { self.sessionID = sessionID }
 
     /// Older entries are dropped past this; the provider's own transcript keeps everything.
@@ -104,10 +110,10 @@ extension WorkspaceView {
         return nil
     }
     func hasDiscussion(_ sessionID: String) -> Bool { discussionPath(sessionID) != nil }
-    /// The discussion of `sessionID`, made empty when it belonged to another session.
+    /// The discussion of `sessionID`. One that belonged to another session goes to Past Sessions.
     private func discussionState(_ sessionID: String, _ path: WritableKeyPath<Snapshot, ManagerDiscussion?>) -> ManagerDiscussion {
         if let current = state[keyPath: path], current.sessionID == sessionID { return current }
-        return ManagerDiscussion(sessionID: sessionID)
+        return takeOverDiscussion(sessionID, path == \.managerDiscussion ? .goalManager : .quickChat)
     }
     private func isTopManager(_ sessionID: String) -> Bool { topManager?.id == sessionID }
 
@@ -121,6 +127,7 @@ extension WorkspaceView {
         var discussion = discussionState(sessionID, path)
         guard !discussion.entries.contains(where: { $0.id == entry.id }) else { return false }
         discussion.entries.append(entry)
+        if discussion.conversationID == nil { discussion.conversationID = discussion.entries.first?.id }
         if ["message", "update"].contains(entry.kind) { discussion.unseenAt = entry.createdAt }
         if discussion.entries.count > ManagerDiscussion.limit { discussion.entries.removeFirst(discussion.entries.count - ManagerDiscussion.limit) }
         state[keyPath: path] = discussion
@@ -230,36 +237,36 @@ extension WorkspaceView {
         appendDiscussionEntry(sessionID, entry)
     }
 
-    /// Empties the goal manager's or quick chat's discussion when its conversation starts over,
-    /// and removes the files its entries linked (#325): nothing shows them any more.
-    func clearSessionDiscussion(_ sessionID: String, requestID: String? = nil) {
-        guard let path = discussionPath(sessionID) else { return }
-        var discussion = discussionState(sessionID, path)
-        removeDiscussionAttachments(sessionID, entries: discussion.entries)
-        discussion.entries = []; discussion.relabeledEntries = nil; discussion.turnTrigger = nil
+    /// Empties the goal manager's or quick chat's discussion when its conversation starts over.
+    /// The conversation goes to Past Sessions with its attachments (#479); `before` is the session
+    /// as it was in it. If it can't be saved, its messages stay here rather than being lost.
+    func clearSessionDiscussion(_ before: Session) {
+        guard let kind = discussionKind(before.id) else { return }
+        var discussion = discussionState(before.id, kind.discussion)
+        do {
+            try keepConversation(discussion, kind: kind, session: before)
+            discussion.entries = []; discussion.relabeledEntries = nil; discussion.conversationID = nil
+        } catch { errorMessage = "The cleared conversation couldn't be saved to Past Sessions, so its messages stay here: \(error.localizedDescription)" }
+        discussion.turnTrigger = nil
         discussion.clears = (discussion.clears ?? 0) + 1
-        if let requestID { discussion.clearRequestIDs = Array(((discussion.clearRequestIDs ?? []) + [requestID]).suffix(ManagerDiscussion.clearRequestLimit)) }
-        state[keyPath: path] = discussion
-        discussionLastMessage[sessionID] = nil
+        state[keyPath: kind.discussion] = discussion
+        discussionLastMessage[before.id] = nil
     }
 
     /// Why the goal manager can't be cleared now, or nil when it can.
-    public func goalManagerClearBlocker() -> String? {
-        clearBlocker(topManager, name: "the goal manager") { view.goalManagerClearBlocker(busy: $0) }
-    }
+    public func goalManagerClearBlocker() -> String? { clearBlocker(.goalManager, before: "clearing") }
     /// Why quick chat can't be cleared now, or nil when it can (#303).
-    public func quickChatClearBlocker() -> String? {
-        clearBlocker(view.quickChat, name: "quick chat") { view.quickChatClearBlocker(busy: $0) }
-    }
-    private func clearBlocker(_ session: Session?, name: String, _ rules: (Bool) -> String?) -> String? {
+    public func quickChatClearBlocker() -> String? { clearBlocker(.quickChat, before: "clearing") }
+    /// Restoring a past session has the same rules (#479). `before` ends the reason.
+    func clearBlocker(_ kind: SessionDiscussionKind, before action: String) -> String? {
         tracking.access(.host)
-        if let session, session.provider == .codex, externalTerminalIsOpen(session.id) { return "Close \(name)'s terminal window before clearing." }
-        return rules(session.map { inFlight.contains($0.id) || switchingModels.contains($0.id) } ?? false)
+        let session = kind == .goalManager ? topManager : view.quickChat
+        if let session, session.provider == .codex, externalTerminalIsOpen(session.id) { return "Close \(kind.name)'s terminal window before \(action)." }
+        return view.clearBlocker(kind, busy: session.map { inFlight.contains($0.id) || switchingModels.contains($0.id) } ?? false, before: action)
     }
 
-    /// Clears the goal manager: starts it a new conversation and empties its discussion,
-    /// as `/clear` in its terminal does. The previous conversation stays in the provider's
-    /// own history on disk. Returns false when `requestID` already cleared it.
+    /// Clears the goal manager: saves its conversation to Past Sessions, starts it a new one and
+    /// empties its discussion, as `/clear` in its terminal does. Returns false when `requestID` already cleared it.
     @discardableResult
     public func clearGoalManager(requestID: String? = nil) async throws -> Bool {
         guard let manager = topManager else { throw YmuxError.message("There's no goal manager. Set one up in ymux first.") }
@@ -274,9 +281,9 @@ extension WorkspaceView {
         return true
     }
 
-    /// Clears quick chat (#303): starts the same quick chat a new conversation and empties its
-    /// discussion, as `/clear` in its terminal does. The previous conversation stays in the
-    /// provider's own history on disk; the project and model stay.
+    /// Clears quick chat (#303): saves its conversation to Past Sessions, starts the same quick
+    /// chat a new one and empties its discussion, as `/clear` in its terminal does. The project
+    /// and model stay.
     public func clearQuickChat() async throws {
         guard let chat = view.quickChat else { throw YmuxError.message("There's no quick chat to clear.") }
         if let blocker = quickChatClearBlocker() { throw YmuxError.message(blocker) }
@@ -289,6 +296,8 @@ extension WorkspaceView {
     /// waits for the conversation to end with reason `clear`.
     private func startConversationOver(_ session: Session, name: String, clears: () -> Int) async throws {
         let clearsBefore = clears()
+        // Before the provider clears, so that one that can't be saved isn't cleared (#479).
+        try keepCurrentConversation(session.id)
         switch session.provider {
         case .codex:
             _ = try await replaceTerminalThread(session.id, method: "thread/start", params: [:])
@@ -317,17 +326,16 @@ extension WorkspaceView {
     /// Why the goal manager can't be cleared now (the rules of `/clear` in its terminal),
     /// or nil. `busy`: a dispatch or model change is under way.
     public func goalManagerClearBlocker(busy: Bool = false) -> String? {
-        guard let manager = topManager else { return "There's no goal manager." }
-        return clearBlocker(manager, name: "the goal manager", busy: busy)
+        clearBlocker(.goalManager, busy: busy)
     }
     /// Why quick chat can't be cleared now (#303), with the same rules.
     public func quickChatClearBlocker(busy: Bool = false) -> String? {
-        guard let chat = quickChat else { return "There's no quick chat to clear." }
-        return clearBlocker(chat, name: "quick chat", busy: busy)
+        clearBlocker(.quickChat, busy: busy)
     }
-    private func clearBlocker(_ session: Session, name: String, busy: Bool) -> String? {
-        let subject = name.prefix(1).uppercased() + name.dropFirst()
-        if session.activeTurn != nil || session.activity == "Running" { return "\(subject) is working. Wait for it to finish, or stop it, before clearing." }
+    func clearBlocker(_ kind: SessionDiscussionKind, busy: Bool, before action: String = "clearing") -> String? {
+        guard let session = kind == .goalManager ? topManager : quickChat else { return kind == .goalManager ? "There's no goal manager." : "There's no quick chat to clear." }
+        let name = kind.name, subject = name.prefix(1).uppercased() + name.dropFirst()
+        if session.activeTurn != nil || session.activity == "Running" { return "\(subject) is working. Wait for it to finish, or stop it, before \(action)." }
         if attention.contains(where: { $0.sessionID == session.id }) { return "\(subject) is waiting for your answer in its terminal." }
         if busy { return "Wait for \(name)'s pending action to finish." }
         if session.activity != "Idle" { return "\(subject) isn't connected. Wait for it to reconnect." }

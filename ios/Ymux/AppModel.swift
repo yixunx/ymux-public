@@ -14,6 +14,12 @@ import YmuxProtocol
     private(set) var pairing: HostPairing?
     private(set) var connection: Connection = .unpaired
     private(set) var goals: [HostAPI.GoalSummary] = []
+    /// The goals as agent text mentions them (#478); changes only with a title or a status.
+    private(set) var goalMentions = GoalMentionIndex()
+    /// A goal link opened from outside the app: the Goals tab shows the goal.
+    var goalRequest: String?
+    var goalLinkNotice: String?
+    @ObservationIgnored private var goalLinkRequest: Task<Void, Never>?
     private struct ActionReplyTarget: Hashable {
         let goalID: String
         let action: String
@@ -126,6 +132,9 @@ import YmuxProtocol
     private func apply(_ s: HostClient.Snapshot, connected: Bool, inFlight: String?) {
         let sorted = s.goals.values.sorted { $0.order < $1.order }
         if sorted != goals { goals = sorted }
+        // Also goals that finished too long ago for the list, once they've been opened.
+        let mentions = GoalMentionIndex(sorted + s.details.values.map(\.summary).filter { s.goals[$0.id] == nil })
+        if mentions != goalMentions { goalMentions = mentions }
         // A proposal adds a request linking its card and a decision removes it: read the triggers again.
         let marks = HostAPI.triggerRequests(sorted.flatMap(\.humanActions))
         if marks != triggerMarks, connected { triggerMarks = marks; Task { await loadTriggers() } }
@@ -176,7 +185,7 @@ import YmuxProtocol
         if previousHost != new.hostID {
             let old = client; Task { await old.disconnect() }
             client = HostClient(); watchClient(); images.clear()
-            goals = []; groups = nil; details = [:]; discussions = [:]; queue = []; outcomes = [:]; sent = [:]; updatedAt = nil; hostName = new.name
+            goals = []; goalMentions = GoalMentionIndex(); groups = nil; details = [:]; discussions = [:]; queue = []; outcomes = [:]; sent = [:]; updatedAt = nil; hostName = new.name
             scheduledGoals = nil; scheduleRuns = [:]; features = []; knowsFeatures = false; manager = nil; managerThread = nil
             restart = nil; macVersion = nil; inlineAppWrites = [:]; triggers = nil; triggerMarks = nil
         }
@@ -187,7 +196,7 @@ import YmuxProtocol
         let old = client; Task { await old.disconnect() }
         keychain.delete(); store.delete(); images.clear()
         pairing = nil; client = HostClient(); watchClient()
-        goals = []; groups = nil; details = [:]; discussions = [:]; queue = []; outcomes = [:]; sent = [:]; updatedAt = nil; hostName = nil
+        goals = []; goalMentions = GoalMentionIndex(); groups = nil; details = [:]; discussions = [:]; queue = []; outcomes = [:]; sent = [:]; updatedAt = nil; hostName = nil
         scheduledGoals = nil; scheduleRuns = [:]; features = []; knowsFeatures = false; manager = nil; managerThread = nil
         restart = nil; macVersion = nil; restartWatch?.cancel(); inlineAppWrites = [:]; triggers = nil; triggerMarks = nil
         connection = .unpaired
@@ -399,6 +408,31 @@ import YmuxProtocol
         return true
     }
 
+    /// Opens the goal of a `ymux://goal` link (#478), or says why it can't open here. The Mac lists
+    /// only its own goals, and of the finished ones the latest, so one that isn't listed is asked for.
+    func openGoal(linked id: String, _ open: @escaping (String) -> Void) {
+        goalLinkRequest?.cancel()
+        if let goal = goalMentions[id]?.goalID { open(goal); return }
+        let short = GoalReference.short(id)
+        guard connection == .connected else {
+            goalLinkNotice = "Goal \(short) isn't on this iPhone. Connect to your Mac to look for it."
+            return
+        }
+        goalLinkRequest = Task {
+            await self.open(id)
+            guard !Task.isCancelled else { return }
+            if let goal = goalMentions[id]?.goalID { open(goal) }
+            else if connection != .connected { goalLinkNotice = "Couldn't look for goal \(short). Connect to your Mac and try again." }
+            else { goalLinkNotice = "Your Mac has no goal \(short) of its own. It may run on one of the Mac's remote hosts: open the link in ymux on your Mac." }
+        }
+    }
+    /// A goal link from outside the app.
+    func openGoalLink(_ url: URL) -> Bool {
+        guard let id = GoalReference.goalID(url) else { return false }
+        openGoal(linked: id) { [weak self] in self?.goalRequest = $0 }
+        return true
+    }
+
     /// Guided reviews open on the Mac. Check the live host before sending the reader there.
     func openReviewLink(_ url: URL) -> Bool {
         guard let id = HostAPI.reviewGuideID(url) else { return false }
@@ -559,7 +593,8 @@ import YmuxProtocol
         return manager.clearBlocker
     }
 
-    /// The Mac's Clear: a new conversation and an empty discussion. Starts while connected.
+    /// The Mac's Clear: a new conversation and an empty discussion. The Mac keeps the old one
+    /// in Past Sessions (#479). Starts while connected.
     @discardableResult
     func clearManager() throws -> String {
         if let blocker = managerClearBlocker { throw HostAPI.Failure(.rejected, blocker) }

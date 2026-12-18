@@ -83,7 +83,12 @@ final class GoalArtifactTests: XCTestCase {
         XCTAssertEqual(query.first { $0.name == "file" }?.value, "Projects/Plan #1 & notes.md")
         let outside = root.appendingPathComponent("Outside.md"); try Data().write(to: outside)
         let escape = folder.appendingPathComponent("Escape.md"); try FileManager.default.createSymbolicLink(at: escape, withDestinationURL: outside)
-        for path in ["relative.md", folder.path, folder.appendingPathComponent("Missing.md").path] {
+        for entry in [["title": "Folder", "path": folder.path], ["title": "Folder", "url": folder.absoluteString]] {
+            let artifact = try GoalArtifact.parse([entry])[0]
+            XCTAssertEqual(artifact.kind, .file)
+            XCTAssertEqual(artifact.destination?.path, folder.resolvingSymlinksInPath().path)
+        }
+        for path in ["relative.md", folder.appendingPathComponent("Missing.md").path] {
             XCTAssertThrowsError(try GoalArtifact.parse([["title": "Bad", "path": path]]), path)
         }
         // Outside a vault, including through a link that leaves one, it's a local file.
@@ -100,7 +105,7 @@ final class GoalArtifactTests: XCTestCase {
     }
     #if os(macOS)  // LocalFileLink (UTType) is in YmuxMac
     /// Links are written by agents: only documents open directly, and nothing runs.
-    func testLocalFileLinksOpenDocumentsAndOnlyShowEverythingElse() throws {
+    func testLocalFileLinksOpenDocumentsBrowseFoldersAndRevealOtherItems() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ymux-links-" + UUID().uuidString).resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: dir) }
         func file(_ name: String) throws -> URL { let url = dir.appendingPathComponent(name); try Data().write(to: url); return url }
@@ -110,6 +115,9 @@ final class GoalArtifactTests: XCTestCase {
         for name in ["a.command", "a.sh", "a.py", "a.scpt", "a.swift", "a.pkg", "a.terminal", "a.webloc", "a.xyzzy", "noextension"] {
             let url = try file(name); XCTAssertEqual(LocalFileLink.action(for: url), .reveal(url), name)
         }
+        let folder = dir.appendingPathComponent("Voice samples", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        XCTAssertEqual(LocalFileLink.action(for: folder), .openFolder(folder))
         let app = dir.appendingPathComponent("A.app"); try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
         guard case .reveal(let shown) = LocalFileLink.action(for: app) else { return XCTFail("An app must not open") }
         XCTAssertEqual(shown.path, app.path)
@@ -406,6 +414,30 @@ final class GoalArtifactTests: XCTestCase {
         XCTAssertEqual(titles("ymux_fix"), ["Worktree"])
         XCTAssertEqual(titles("fix design"), [])
     }
+    @MainActor func testFolderLinksInDiscussionAndHumanActions() throws {
+        let (c, dir, manager, _) = try fixture(); defer { try? FileManager.default.removeItem(at: dir) }
+        let vault = dir.appendingPathComponent("Vault")
+        let inside = vault.appendingPathComponent("Voice samples"), outside = dir.appendingPathComponent("tts_samples")
+        for folder in [vault.appendingPathComponent(".obsidian"), inside, outside] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let raw = "[Inside](<\(inside.path)>) [Outside](\(outside.path))"
+        let goal = try c.updateGoal(managerID: manager, args: ["title": "Links", "work_state": "human", "human_actions": [raw], "ledger_message": raw])
+        let saved = try XCTUnwrap(goal.humanActions.first)
+        XCTAssertEqual(saved, "[Inside](\(inside.absoluteString)) [Outside](\(outside.absoluteString))")
+        XCTAssertTrue(goal.ledgerEntries?.contains { $0.body == saved } == true)
+        let missing = "[Missing](\(dir.path)/absent)"
+        XCTAssertEqual(LedgerMarkdown.linkingLocalPaths(missing), missing)
+        #if os(macOS)
+        XCTAssertNil(LedgerMarkdown.attributedInline(missing).runs.first?.link)
+        for text in [raw, saved] {
+            XCTAssertEqual(LedgerMarkdown.attributedInline(text).runs.compactMap(\.link).map(\.path), [inside.path, outside.path])
+            let html = LedgerMarkdown.render(text)
+            XCTAssertTrue(html.contains("href=\"ymux-file://") && html.contains("Voice%20samples"), html)
+        }
+        #endif
+    }
+
     /// #187: an action naming a note is clickable. A vault path in a Markdown link
     /// is saved as an Obsidian link; other links keep only safe destinations.
     @MainActor func testHumanActionVaultPathLinksBecomeClickableObsidianLinks() throws {

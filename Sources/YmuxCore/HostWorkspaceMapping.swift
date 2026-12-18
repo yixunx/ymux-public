@@ -55,6 +55,7 @@ enum HostWorkspaceMapping {
         goal.localTasks = g.localTasks.flatMap { $0.isEmpty ? nil : $0 }
         goal.freshLead = g.freshLead; goal.freshLeadThreshold = g.freshLeadThreshold
         goal.actionChoices = HostService.wireChoices(g)
+        goal.deniedCallLinks = g.deniedCallLinks?.mapValues { HostAPI.DeniedCallLink(id: $0.id, delivery: $0.delivery?.rawValue, problem: $0.problem, attempts: $0.attempts) }
         return goal
     }
 
@@ -68,6 +69,7 @@ enum HostWorkspaceMapping {
         session.selfStartedTurnID = s.selfStartedTurnID
         session.reportedTurnID = s.reportedTurnID; session.reportedTurnStatus = s.reportedTurnStatus
         session.contextTokens = s.contextTokens; session.replacedReason = s.replacedReason
+        session.deniedCalls = s.deniedCalls?.map { HostAPI.DeniedCall(id: $0.id, threadID: $0.threadID, call: $0.call, deniedAt: $0.deniedAt, allowedAt: $0.allowedAt, deniedAgain: $0.deniedAgain) }
         return session
     }
 
@@ -142,6 +144,13 @@ enum HostWorkspaceMapping {
         g.localTasks = d.localTasks.flatMap { $0.isEmpty ? nil : $0 }
         g.freshLead = d.freshLead; g.freshLeadThreshold = d.freshLeadThreshold
         g.humanActionChoices = d.actionChoices
+        g.deniedCallLinks = d.deniedCallLinks?.mapValues { link in
+            var l = DeniedCallLink(id: link.id)
+            // A state this Mac doesn't know may mean that the agent has the message.
+            l.delivery = link.delivery.map { DeniedCallLink.Delivery(rawValue: $0) ?? .unconfirmed }
+            l.problem = link.problem; l.attempts = link.attempts
+            return l
+        }
         g.pruneActionChoices()
         return g
     }
@@ -157,6 +166,11 @@ enum HostWorkspaceMapping {
         s.archived = d.archived; s.retiredAt = d.retired ? d.updatedAt : nil; s.unread = d.unread; s.handoffContext = d.handoff ? "" : nil
         s.x = d.x; s.y = d.y; s.updatedAt = d.updatedAt
         s.context = d.contextTokens.map { ContextUsage(threadID: d.threadID, tokens: $0, measuredAt: d.updatedAt) }; s.replacedReason = d.replacedReason
+        s.deniedCalls = d.deniedCalls?.map { call in
+            var c = DeniedCall(id: call.id, threadID: call.threadID, call: call.call, reason: "", deniedAt: call.deniedAt)
+            c.allowedAt = call.allowedAt; c.deniedAgain = call.deniedAgain
+            return c
+        }
         return s
     }
 

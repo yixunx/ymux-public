@@ -30,11 +30,14 @@ struct EntryBody: View {
 /// The card's saved-state hint and the app that runs while its pane is open.
 @MainActor @Observable final class PhoneInlineApp: InlineAppDelegate {
     enum Status: Equatable { case stopped, loading, running, failed(String) }
-    struct SendRequest: Identifiable { let id = UUID(); let message: String; let answer: (String) -> Void }
+    /// `request`: the open request the message answers (#484), for the confirmation.
+    struct SendRequest: Identifiable { let id = UUID(); let message: String; var request: String? = nil; let answer: (String) -> Void }
     struct LinkRequest: Identifiable { let id = UUID(); let url: URL; let answer: (Bool) -> Void }
     let ref: InlineApp.Ref
     let snapshot: String
     let title: String
+    /// The request the block names (#484); a Send answers it while the goal has it open.
+    let request: String?
     @ObservationIgnored private weak var model: AppModel?
     private(set) var status: Status = .stopped
     private(set) var app: InlineAppWebView?
@@ -47,11 +50,18 @@ struct EntryBody: View {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
 
-    init(ref: InlineApp.Ref, snapshot: String, title: String, model: AppModel) {
+    init(ref: InlineApp.Ref, snapshot: String, title: String, request: String? = nil, model: AppModel) {
         self.ref = ref
         self.snapshot = snapshot
         self.title = title
+        self.request = request
         self.model = model
+    }
+
+    /// The open request a Send answers now, or nil for an ordinary reply.
+    private var openRequest: String? {
+        guard case .goal(let goalID) = ref.surface, let goal = model?.goals.first(where: { $0.id == goalID }), goal.status != "done" else { return nil }
+        return InlineApp.Block(path: "", request: request).openRequest(in: goal.humanActions)
     }
 
     func refreshStateHint() async {
@@ -135,7 +145,7 @@ struct EntryBody: View {
         let generation = generation
         let choice: String = await withCheckedContinuation { continuation in
             var answered = false
-            sendRequest = SendRequest(message: message) { value in
+            sendRequest = SendRequest(message: message, request: openRequest) { value in
                 guard !answered else { return }
                 answered = true; continuation.resume(returning: value)
             }
@@ -143,7 +153,9 @@ struct EntryBody: View {
         guard self.generation == generation else { return "cancelled" }
         switch choice {
         case "sent":
-            if ref.surface == .manager { await model.messageManager(message) } else { await model.reply(ref.surface.goalID, message) }
+            if ref.surface == .manager { await model.messageManager(message) }
+            else if let request = openRequest { await model.reply(ref.surface.goalID, action: request, message) }
+            else { await model.reply(ref.surface.goalID, message) }
         case "composer":
             model.composerInsert = AppModel.ComposerInsert(target: ref.surface == .manager ? AttachmentImages.manager : ref.surface.goalID, text: message)
         default: break
@@ -185,7 +197,7 @@ struct InlineAppCard: View {
     var body: some View {
         if let block, let snapshot = block.snapshot, InlineApp.snapshot(snapshot, belongsTo: ref.surface) {
             if let model, model.supportsInlineApps {
-                InlineAppLink(ref: ref, snapshot: snapshot, title: block.displayTitle, model: model)
+                InlineAppLink(ref: ref, snapshot: snapshot, title: block.displayTitle, request: block.request, model: model)
                     .id(snapshot)
             } else {
                 note(block.displayTitle, "Update ymux on your Mac (or ymuxd on the host) to use this app.")
@@ -210,9 +222,9 @@ private struct InlineAppLink: View {
     let model: AppModel
     @State private var app: PhoneInlineApp
 
-    init(ref: InlineApp.Ref, snapshot: String, title: String, model: AppModel) {
+    init(ref: InlineApp.Ref, snapshot: String, title: String, request: String?, model: AppModel) {
         self.model = model
-        _app = State(initialValue: PhoneInlineApp(ref: ref, snapshot: snapshot, title: title, model: model))
+        _app = State(initialValue: PhoneInlineApp(ref: ref, snapshot: snapshot, title: title, request: request, model: model))
     }
 
     var body: some View {
@@ -316,7 +328,8 @@ private struct InlineAppPane: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("It's posted as your reply, as if you had typed it.").font(.callout).foregroundStyle(.secondary)
+                    Text(request.request.map { "It's posted as your reply to “\($0)”, as if you had typed it, and that request leaves your list." } ?? "It's posted as your reply, as if you had typed it.")
+                        .font(.callout).foregroundStyle(.secondary).accessibilityIdentifier("inlineAppSendNote")
                     Text(request.message).font(.footnote.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("inlineAppSendPreview")
                 }.padding()

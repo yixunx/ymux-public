@@ -80,7 +80,7 @@ import YmuxProtocol
         XCTAssertEqual(HostAPI.Method.reviewAvailability.version, 1)
         XCTAssertEqual(HostAPI.Method.allCases.filter { $0.version == 2 }, [.goalPinArtifact, .goalRemoveArtifact, .goalUndoArtifactRemoval, .workspaceGet, .attentionAnswer, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach, .reviewPullRequest, .reviewSource, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit, .reviewReorder, .reviewPostPlan, .reviewPost, .reviewProofread, .reviewPresence, .settingsSetModels, .settingsSetFreshLeadThreshold, .terminalSetAppearance,
                                                                                     .movePreflight, .moveProbe, .moveBegin, .moveStatus, .moveDecide, .moveRead, .moveCommit, .moveOffer, .moveWrite, .moveImport, .moveActivate, .moveCancel,
-                                                                                    .localTaskList, .localTaskClaim, .localTaskComplete, .localTaskDecline, .localTaskCancel])
+                                                                                    .localTaskList, .localTaskClaim, .localTaskComplete, .localTaskDecline, .localTaskCancel, .goalAllowDeniedCall])
         let s = try fixture()
         let v2 = MemoryPipe(); pipes.append(v2)
         s.service.serve(v2.host, caller: .human(via: "test"))
@@ -89,8 +89,9 @@ import YmuxProtocol
         let macHello = await mac.hello
         XCTAssertEqual(macHello?.protocol, 2)
         // Not terminals (a Mac's are Ghostty surfaces) nor host.restart (only the Mac app sets a restarter, #289),
-        // nor goal.move (only ymuxd takes part in moves, #307), nor goal.localTasks (only ymuxd's leads ask a Mac, #313).
-        XCTAssertEqual(Set(macHello?.features ?? []), Set(HostAPI.features).subtracting(["terminals", "terminal.appearance", "host.restart", "goal.move", "goal.localTasks"]))
+        // nor goal.move (only ymuxd takes part in moves, #307), nor goal.localTasks (only ymuxd's leads ask a Mac, #313),
+        // nor goal.deniedCalls (a Mac's own window allows its goals' denied calls, #477).
+        XCTAssertEqual(Set(macHello?.features ?? []), Set(HostAPI.features).subtracting(["terminals", "terminal.appearance", "host.restart", "goal.move", "goal.localTasks", "goal.deniedCalls"]))
         // On version 1: setStatus works, setStarred doesn't.
         let raw = MemoryPipe(); pipes.append(raw); s.service.serve(raw.host, caller: .human(via: "test"))
         func call(_ id: String, _ line: String) async throws -> [String: Any] {

@@ -119,8 +119,18 @@ public struct DeniedCallLink: Codable, Equatable, Sendable {
     public var delivery: Delivery?
     /// Why it failed, or what isn't known.
     public var problem: String?
+    /// How many times the user has allowed it. A remote host takes each number once (`startAllowing`).
+    public var attempts: Int?
     public init(id: String) { self.id = id }
     public var isUnderWay: Bool { delivery == .waiting || delivery == .sending }
+    /// The link after ymux restarted, or after its goal moved to another host: nothing is under way any more.
+    var interrupted: DeniedCallLink {
+        guard isUnderWay else { return self }
+        var link = self
+        link.delivery = delivery == .sending ? .unconfirmed : .failed
+        link.problem = delivery == .sending ? "ymux restarted while it was sending this." : "ymux restarted before the agent’s turn ended."
+        return link
+    }
 }
 
 /// What a request about a denied call shows.
@@ -159,9 +169,18 @@ extension WorkspaceView {
 // MARK: Recording denials
 
 @MainActor extension Coordinator {
-    /// Only the Mac app shows the buttons, so a server host neither records denials nor tells its
-    /// agents about them (`ymuxd` turns it off).
+    /// Whether the user can press the buttons where this host's goals are shown. If not, ymux
+    /// neither records denials nor tells the agents about them. A server host (`ymuxd`) follows the
+    /// Mac that connected last (`noteDeniedCallClient`).
     public static var offersDeniedCalls = true
+    /// A Mac connected to this server host. What it said in its hello counts until the next one
+    /// connects, also while it's away: it shows the request when it's back.
+    func noteDeniedCallClient(hasButtons: Bool) {
+        Self.offersDeniedCalls = hasButtons
+        guard (state.settings.clientAllowsDeniedCalls == true) != hasButtons else { return }
+        state.settings.clientAllowsDeniedCalls = hasButtons ? true : nil
+        saveUI()
+    }
 
     /// Records a call that the session's permission system denied; nil when ymux has no use for it.
     func noteDeniedCall(_ id: String, call: String, reason: String, now: Date = Date()) -> DeniedCall? {
@@ -352,16 +371,27 @@ struct SessionTurnRunning: Error {}
 
 @MainActor extension Coordinator {
     /// The user allowed a request's denied call: sends the agent `shown`, the text the window showed
-    /// them, as their own message once its turn has ended, and tells the lead. Only the window calls
-    /// this. No agent tool, CLI operation or host API command does, and none may.
-    public func allowDeniedCall(_ goalID: String, action: String, similar: Bool, shown: String) async throws {
+    /// them, as their own message once its turn has ended, and tells the lead. Only a window calls
+    /// this, of this Mac or, through `goal.allowDeniedCall`, of the Mac that shows a server host's
+    /// goals. No agent tool or CLI operation does, and none may.
+    public func allowDeniedCall(_ goalID: String, call: String, similar: Bool, shown: String) async throws {
+        try await startAllowing(goalID, call: call, similar: similar, shown: shown)?.value
+    }
+    /// The same, returning the sending once it's under way; nil for a second click, or one in
+    /// another window. `attempt`: the link's `attempts` that a remote window showed, so that a
+    /// click that arrives late, or twice, is no new one.
+    func startAllowing(_ goalID: String, call: String, attempt: Int? = nil, similar: Bool, shown: String) throws -> Task<Void, Error>? {
         try ensureGoalNotMoving(goalID)
-        guard let request = state.goals?.first(where: { $0.id == goalID }).flatMap({ view.deniedCallRequest($0, action) }), request.terminalOnly == nil, try request.call.permission(similar: similar).get() == shown else { throw Self.requestChanged }
-        // A second click, or a click in another window.
-        guard !request.link.isUnderWay else { return }
-        // From here the call's ID finds the request, which can be reworded meanwhile.
-        let sessionID = request.sessionID, call = request.call.id
+        guard let (action, request) = openDeniedCall(goalID, call), request.terminalOnly == nil, try request.call.permission(similar: similar).get() == shown else { throw Self.requestChanged }
+        let attempts = request.link.attempts ?? 0
+        guard !request.link.isUnderWay, attempt == nil || attempt == attempts else { return nil }
+        if let i = state.goals?.firstIndex(where: { $0.id == goalID }) { state.goals?[i].deniedCallLinks?[action]?.attempts = attempts + 1 }
         setDelivery(goalID, call, .waiting)
+        return Task { try await sendPermission(goalID, action: action, request: request, shown: shown) }
+    }
+    /// The call's ID finds the request, which can be reworded meanwhile.
+    private func sendPermission(_ goalID: String, action: String, request: DeniedCallRequest, shown: String) async throws {
+        let sessionID = request.sessionID, call = request.call.id
         do {
             while true {
                 // Claude Code holds the message behind a running turn itself. Codex would add it to the
@@ -388,7 +418,7 @@ struct SessionTurnRunning: Error {}
         }
         recordAllowed(goalID, action: openDeniedCall(goalID, call)?.action ?? action, request: request, text: shown)
     }
-    private static let requestChanged = YmuxError.message("This request changed, so nothing was sent. Look at it again.")
+    static let requestChanged = YmuxError.message("This request changed, so nothing was sent. Look at it again.")
     /// The open request about a denied call.
     private func openDeniedCall(_ goalID: String, _ callID: String) -> (action: String, request: DeniedCallRequest)? {
         guard let goal = state.goals?.first(where: { $0.id == goalID }), let action = goal.deniedCallLinks?.first(where: { $0.value.id == callID })?.key,
@@ -434,12 +464,6 @@ struct SessionTurnRunning: Error {}
     /// At launch: a message that was on its way when ymux quit may have arrived, and one that was
     /// still waiting was never sent.
     func recoverDeniedCallLinks() {
-        for i in (state.goals ?? []).indices {
-            for (action, link) in state.goals?[i].deniedCallLinks ?? [:] where link.isUnderWay {
-                let sending = link.delivery == .sending
-                state.goals?[i].deniedCallLinks?[action]?.delivery = sending ? .unconfirmed : .failed
-                state.goals?[i].deniedCallLinks?[action]?.problem = sending ? "ymux quit while it was sending this." : "ymux quit before the agent’s turn ended."
-            }
-        }
+        for i in (state.goals ?? []).indices { state.goals?[i].deniedCallLinks = state.goals?[i].deniedCallLinks?.mapValues(\.interrupted) }
     }
 }

@@ -72,6 +72,8 @@ public enum HostAPI {
         /// A remote goal asking the Mac for one step (feature `goal.localTasks`, #313; HostLocalTask.swift).
         case localTaskList = "localTask.list", localTaskClaim = "localTask.claim", localTaskComplete = "localTask.complete"
         case localTaskDecline = "localTask.decline", localTaskCancel = "localTask.cancel"
+        /// The user allows an agent's denied call (feature `goal.deniedCalls`, #477; HostDeniedCalls.swift).
+        case goalAllowDeniedCall = "goal.allowDeniedCall"
         /// The protocol version a connection needs to call this method.
         public var version: Int {
             switch self {
@@ -82,6 +84,7 @@ public enum HostAPI {
             case .goalPinArtifact, .goalRemoveArtifact, .goalUndoArtifactRemoval: 2
             case .movePreflight, .moveProbe, .moveBegin, .moveStatus, .moveDecide, .moveRead, .moveCommit, .moveOffer, .moveWrite, .moveImport, .moveActivate, .moveCancel: 2
             case .localTaskList, .localTaskClaim, .localTaskComplete, .localTaskDecline, .localTaskCancel: 2
+            case .goalAllowDeniedCall: 2
             default: 1
             }
         }
@@ -217,6 +220,10 @@ public enum HostAPI {
         case reviewPost = "review.post"
         /// A Mac reports review pages and drafts over v2. A phone can check a review link over v1.
         case reviewPresence = "review.presence", reviewAvailability = "review.availability"
+        /// Protocol 2 (#477): `deniedCallLinks` on workspace goals, `deniedCalls` on sessions and
+        /// `goal.allowDeniedCall`. Only ymuxd lists it. A Mac whose window has the buttons lists it in
+        /// its own hello, and ymuxd offers its leads such requests only then.
+        case goalDeniedCalls = "goal.deniedCalls"
     }
     /// What this host supports beyond protocol 1's original methods.
     public static let features = Feature.allCases.map(\.rawValue)
@@ -243,8 +250,10 @@ public enum HostAPI {
     // MARK: Requests
 
     public struct Hello: Codable, Sendable { public var protocols: [Int]; public var client: String?
+        /// `Feature` raw values that the host has to know the client has; older hosts ignore them.
+        public var features: [String]?
         /// Version 1 unless a client asks for more: the Mac client asks for 2.
-        public init(protocols: [Int] = [1], client: String? = nil) { self.protocols = protocols; self.client = client } }
+        public init(protocols: [Int] = [1], client: String? = nil, features: [String]? = nil) { self.protocols = protocols; self.client = client; self.features = features } }
     public struct GoalRef: Codable, Sendable, Equatable { public var goalID: String; public init(goalID: String) { self.goalID = goalID } }
     /// One of a goal's agents still running, as the Mac's Mark as Done question lists it (#269).
     public struct RunningAgent: Codable, Sendable, Equatable, Identifiable {

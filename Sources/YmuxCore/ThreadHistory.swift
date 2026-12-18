@@ -99,7 +99,7 @@ import Foundation
         return result
     }
 
-    private func listTurns(_ session: Session, itemsView: String, pageSize: Int) async throws -> [Object] {
+    func listTurns(_ session: Session, itemsView: String, pageSize: Int) async throws -> [Object] {
         var turns: [Object] = [], cursor: String?
         repeat {
             var params: Object = ["threadId": session.threadID, "limit": pageSize, "sortDirection": "asc", "itemsView": itemsView]

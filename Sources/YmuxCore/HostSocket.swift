@@ -36,8 +36,10 @@ public final class HostSocket: @unchecked Sendable {
         self.fd = fd
     }
 
-    /// Calls `accepted` with each connection from the same user, on a background queue.
-    public func start(_ accepted: @escaping @Sendable (Int32) -> Void) {
+    /// Calls `accepted` with each connection from the same user, on a background queue, and with
+    /// the process at its other end, that one's parent, and so on: empty if the process has gone,
+    /// and `[0]` if it's outside this one's container, where a process has no number here.
+    public func start(_ accepted: @escaping @Sendable (Int32, [pid_t]) -> Void) {
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler { [fd] in
             let client = accept(fd, nil, nil)
@@ -45,7 +47,8 @@ public final class HostSocket: @unchecked Sendable {
             _ = fcntl(client, F_SETFD, FD_CLOEXEC)
             var uid: uid_t = 0, gid: gid_t = 0
             guard getpeereid(client, &uid, &gid) == 0, uid == getuid() else { Self.closeFD(client); return }
-            accepted(client)
+            let peer = peerPID(client).flatMap { $0 == 0 || AgentProcess.startToken($0) != nil ? $0 : nil }
+            accepted(client, peer.map(AgentProcess.ancestry) ?? [])
         }
         source.setCancelHandler { [fd, path] in Self.closeFD(fd); unlink(path) }
         self.source = source
@@ -125,6 +128,28 @@ public final class HostSocket: @unchecked Sendable {
         #endif
     }
 }
+
+extension HostCaller {
+    /// Who is at the other end of a server's socket. Agents run as the same user, so the socket's
+    /// owner doesn't tell them from the person: what this server started, directly or through its
+    /// Codex host, is an agent's. A process that has gone can't be told, so it doesn't count as the
+    /// user. This stops an agent that simply runs `ymuxd connect`. It doesn't stop one that makes its
+    /// process look unrelated first (docs/architecture.md, "Allowing a denied call").
+    public static func atSocket(_ ancestry: [pid_t], server: pid_t = getpid(), codexHost: pid_t?, identity: String?) -> HostCaller {
+        // A server that is its container's first process is the ancestor of every process there, so that says nothing.
+        let agent = ancestry.isEmpty || server > 1 && ancestry.dropFirst().contains(server) || codexHost.map(ancestry.contains) == true
+        return HostCaller(kind: agent ? .agent : .human, transport: "ymuxd", identity: identity)
+    }
+}
+
+#if canImport(Darwin)
+/// The process that connected a Unix socket; 0 if it's outside this container (Linux).
+func peerPID(_ fd: Int32) -> pid_t? {
+    var pid: pid_t = 0, size = socklen_t(MemoryLayout<pid_t>.size)
+    guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 0 else { return nil }
+    return pid
+}
+#endif
 
 /// What a server host tells its agents (`Coordinator.nodePreamble`), and where it keeps things.
 public enum ServerNode {

@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 /// The goal manager's and quick chat's discussions (#280, #303), which take pasted and
 /// attached files as a goal's discussion does (#325). They have no discussion archive, so
@@ -8,10 +9,9 @@ import Foundation
 /// phone show them the same way, and the agent gets each file's absolute path with the
 /// message (`withAttachmentPaths`).
 ///
-/// Clearing the discussion (Clear, or `/clear` in its terminal) removes the files its
-/// entries linked. Files pasted into a box and never sent stay, as do those of a
-/// discussion that ended because the goal manager or quick chat's project changed.
-public enum SessionDiscussionKind: String, Sendable, CaseIterable {
+/// The files stay when the discussion is cleared: the conversation moves to Past Sessions
+/// (#479), and deleting it there removes them. Files pasted into a box and never sent stay.
+public enum SessionDiscussionKind: String, Codable, Sendable, CaseIterable {
     case goalManager = "goal-manager", quickChat = "quick-chat"
 }
 
@@ -31,20 +31,22 @@ public enum SessionDiscussionKind: String, Sendable, CaseIterable {
     func discussionDelivery(_ sessionID: String, text: String) -> String {
         Self.withAttachmentPaths(text, directory: discussionKind(sessionID).flatMap(discussionAttachmentDirectory))
     }
-    /// Removes the files `entries` link from `sessionID`'s discussion folder, and the
-    /// folders that leaves empty. Only files inside its `assets` folder are touched.
-    func removeDiscussionAttachments(_ sessionID: String, entries: [GoalLedgerEntry]) {
-        guard let kind = discussionKind(sessionID), let directory = discussionAttachmentDirectory(kind) else { return }
+    /// Removes the files in the discussion folder `directory` that `entries` link, except `kept`
+    /// ones, and the folders that leaves empty. Only files inside its `assets` folder are touched.
+    nonisolated static func removeDiscussionFiles(_ entries: [GoalLedgerEntry], directory: URL, keeping kept: Set<String>) {
         let assets = directory.appendingPathComponent("assets").standardizedFileURL
-        for entry in entries where entry.authorID != "human" { InlineAppFiles.removeAll(in: entry.body, directory: directory) }
-        for file in entries.flatMap({ LedgerMarkdown.attachmentPaths(in: $0.body, directory: directory) }) {
-            var url = URL(fileURLWithPath: file.path)
-            guard (try? FileManager.default.removeItem(at: url)) != nil else { continue }
-            url.deleteLastPathComponent()
-            while url.standardizedFileURL.path.hasPrefix(assets.path + "/"),
-                  (try? FileManager.default.contentsOfDirectory(atPath: url.path))?.isEmpty == true {
-                try? FileManager.default.removeItem(at: url)
+        for entry in entries {
+            let apps = InlineApp.snapshots(in: entry.body)
+            InlineAppFiles.removeAll(in: entry.body, directory: directory, keeping: Set(apps.filter { InlineAppFiles.file($0, directory: directory).map { kept.contains($0.path) } ?? true }))
+            for file in LedgerMarkdown.attachmentPaths(in: entry.body, directory: directory) where !kept.contains(file.path) {
+                var url = URL(fileURLWithPath: file.path)
+                guard (try? FileManager.default.removeItem(at: url)) != nil else { continue }
                 url.deleteLastPathComponent()
+                while url.standardizedFileURL.path.hasPrefix(assets.path + "/"),
+                      (try? FileManager.default.contentsOfDirectory(atPath: url.path))?.isEmpty == true {
+                    try? FileManager.default.removeItem(at: url)
+                    url.deleteLastPathComponent()
+                }
             }
         }
     }

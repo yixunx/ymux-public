@@ -224,6 +224,8 @@ extension HostAPI {
         public var freshLeadThreshold: Int? = nil
         /// Feature `goal.actionChoices` (#400): the fixed answers of `humanActions`, by the request's text.
         public var actionChoices: [String: ActionChoices]? = nil
+        /// Feature `goal.deniedCalls` (#477): the denied calls that `humanActions` are about, by the request's text.
+        public var deniedCallLinks: [String: DeniedCallLink]? = nil
         public init(id: String, managerID: String, automaticOwner: Bool, ownerModel: ModelRef?, ownerSetupError: String?, parentGoalID: String?, requiresHumanCompletion: Bool, title: String, detail: String, humanActions: [String], projectIDs: [String], newProjectRequested: Bool, workState: String, artifacts: [WorkspaceArtifact], checks: [WorkspaceCheck], completionEvidence: String, coordinatorResult: String?, status: String, completedAt: Date?, snoozedUntil: Date?, unseenUpdateAt: Date?, unseenReplyAt: Date?, starred: Bool, revision: Int, updatedAt: Date, reviewState: String, reviewReason: String, discussionTotal: Int, recentEntries: [Entry]) {
             self.id = id; self.managerID = managerID; self.automaticOwner = automaticOwner; self.ownerModel = ownerModel; self.ownerSetupError = ownerSetupError
             self.parentGoalID = parentGoalID; self.requiresHumanCompletion = requiresHumanCompletion; self.title = title; self.detail = detail
@@ -312,6 +314,8 @@ extension HostAPI {
         /// model call (nil until measured), and why ymux replaced this lead, if it did.
         public var contextTokens: Int? = nil
         public var replacedReason: String? = nil
+        /// Feature `goal.deniedCalls` (#477): the calls its permission system denied.
+        public var deniedCalls: [DeniedCall]? = nil
         public init(id: String, projectID: String, title: String, threadID: String, model: ModelRef?, lastModelUsed: String?, manager: Bool, standalone: Bool, quickChat: Bool, sideChatGoalID: String?, goalID: String?, coordinatorGoalID: String?, coordinatorGeneration: Int?, parentID: String?, workspace: String, readOnly: Bool, intent: String, revision: Int, activeTurn: String?, activity: String, lastOutcome: String, archived: Bool, retired: Bool, unread: Bool, handoff: Bool, x: Double, y: Double, updatedAt: Date) {
             self.id = id; self.projectID = projectID; self.title = title; self.threadID = threadID; self.model = model; self.lastModelUsed = lastModelUsed
             self.manager = manager; self.standalone = standalone; self.quickChat = quickChat; self.sideChatGoalID = sideChatGoalID; self.goalID = goalID

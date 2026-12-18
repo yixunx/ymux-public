@@ -53,6 +53,45 @@ import XCTest
         XCTAssertEqual(left, 0, "no block of the last page is left")
     }
 
+    func testShowingEarlierMessagesKeepsThePostAfterTheGapInPlace() async throws {
+        let gap = DiscussionPatch.Block(id: "gap", html: "<div id='gap' style='height:40px'>Show earlier</div>")
+        let recent = blocks("recent", 10)
+        for atTop in [false, true] {
+            let opening = atTop ? [] : blocks("opening", 1)
+            let old = opening + [gap] + recent
+            let new = opening + (atTop ? [] : [gap]) + blocks("older", 20) + recent
+            _ = try await run(DiscussionPatch.replaceScript(old, container: "thread", anchor: nil, bottom: false))
+            let top = "document.getElementById('entry-recent0').getBoundingClientRect().top"
+            let before = try await number(top)
+            let changes = try XCTUnwrap(DiscussionPatch.operations(from: old, to: new))
+            _ = try await run(DiscussionPatch.script(changes, container: "thread", reveal: false, expansion: (recent[0].id, before)))
+            try await settle()
+            let after = try await number(top)
+            XCTAssertEqual(after, before, accuracy: 1)
+            if atTop {
+                let target = try await run(DiscussionPatch.highlightAfterExpandScript(next: recent[0].id)) as? String
+                XCTAssertEqual(target, "entry-older19")
+                let highlighted = try await number(top)
+                XCTAssertEqual(highlighted, before, accuracy: 1, "the newest loaded post is already partly visible")
+            }
+        }
+    }
+
+    func testExpansionAfterReloadRevealsOnlyTheEdgeOfAnOffscreenHighlight() async throws {
+        let older = DiscussionPatch.Block(id: "entry-tall", html: "<div id='entry-tall' style='height:900px'></div>")
+        let entries = blocks("recent", 10)
+        _ = try await run(DiscussionPatch.replaceScript([older] + entries, container: "thread", anchor: nil, bottom: false))
+        _ = try await run(DiscussionPatch.restoreExpansionScript(next: entries[0].id, top: -10))
+        let top = "document.getElementById('entry-recent0').getBoundingClientRect().top"
+        let restored = try await number(top)
+        XCTAssertEqual(restored, -10, accuracy: 1)
+        let target = try await run(DiscussionPatch.highlightAfterExpandScript(next: entries[0].id)) as? String
+        XCTAssertEqual(target, older.id)
+        let after = try await number(top)
+        XCTAssertGreaterThan(after, 0)
+        XCTAssertLessThan(after, 40)
+    }
+
     func testFollowingTallIncomingReplyOpensAtItsStart() async throws {
         let previous = blocks("b", 12)
         _ = try await run(DiscussionPatch.replaceScript(previous, container: "thread", anchor: nil, bottom: true))

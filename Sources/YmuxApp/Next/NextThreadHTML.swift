@@ -279,7 +279,7 @@ import YmuxProtocol
         return """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: ymux-asset:\(LedgerMath.fontPolicy); style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'">
-        <style>html{font-size:\(Settings.textSize(fontSize, default: 15))px}\(css)\(InlineAppMarkup.css)\(palette(theme))\(layout)\(LedgerMath.pageStyle)</style></head><body>
+        <style>html{font-size:\(Settings.textSize(fontSize, default: 15))px}\(css)\(InlineAppMarkup.css)\(palette(theme))\(GoalMentionHTML.style(theme))\(layout)\(LedgerMath.pageStyle)</style></head><body>
         """
     }
 

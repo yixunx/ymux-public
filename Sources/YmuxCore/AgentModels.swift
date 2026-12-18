@@ -7,14 +7,14 @@ import Glibc
 import Musl
 #endif
 
-public enum AgentProvider: String, Codable, CaseIterable, Identifiable {
+public enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable {
     case codex, claude, pi
     public var id: String { rawValue }
     public var title: String { switch self { case .codex: "Codex"; case .claude: "Claude Code"; case .pi: "Pi" } }
     public var terminalHosted: Bool { switch self { case .codex: false; case .claude, .pi: true } }
     public var symbol: String { switch self { case .codex: "terminal.fill"; case .claude: "sun.max.fill"; case .pi: "circle.grid.2x2.fill" } }
 }
-public struct ModelChoice: Codable, Hashable, Identifiable {
+public struct ModelChoice: Codable, Hashable, Identifiable, Sendable {
     public var provider: AgentProvider
     public var model: String
     public var effort: String

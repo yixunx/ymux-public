@@ -142,7 +142,7 @@ struct NextGoalPage: View {
                         LedgerWebView(html: thread.html, patchable: (thread.head, thread.blocks), assetDirectory: assets, identity: goalID, entryCount: discussion.entryCount, opensAtBottom: true, revealNewEntry: discussion.lastAuthorID == "human", opensTallIncomingAtStart: true, scrollTarget: target, highlightScrollTarget: highlight,
                                       find: find, onFindEdge: moveFind, fetchAsset: (model as? RemoteHost).map { host in { path in await host.fetchAttachment(goalID: goalID, path: path) } }, onAttachmentError: { model.ui.errorMessage = $0 },
                                       onLink: { LocalLinks.openGoalLink($0, model: model, goalID: goalID) }, handle: workspace?.commands.discussion,
-                                      apps: InlineAppPage.goal(model, goalID: goalID, entries: entries), onChoice: answerChoice, onAction: handle)
+                                      mentionHost: model, apps: InlineAppPage.goal(model, goalID: goalID, entries: entries), onChoice: answerChoice, onAction: handle)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .keyboardRegion(.discussion)
                     }
@@ -329,7 +329,7 @@ struct NeedsYouPanel: View {
                     ForEach(problems, id: \.key) { problem in
                         withButtons(HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(theme.attentionColor)
-                            Text(problem.reason).textSelection(.enabled)
+                            Text(GoalMentionHosts.shared.titles(in: problem.reason, on: model)).textSelection(.enabled)
                         }) {
                             if noteCovered, problem.kind == noteKind { noteButtons.font(.callout) }
                             if problem.canDismiss, model.canDismissBackgroundProblems {
@@ -370,7 +370,7 @@ struct NeedsYouPanel: View {
                             if denied?.text == nil { Button("Done") { run { try model.completeHumanAction(source.goal.id, action: source.action) } }.attentionProminent(theme) }
                         }
                         if let denied {
-                            DeniedCallView(model: model, goalID: source.goal.id, action: source.action, request: denied, decline: { text in
+                            DeniedCallView(model: model, goalID: source.goal.id, request: denied, decline: { text in
                                 run { try model.answerHumanAction(source.goal.id, action: source.action, text: text, requestID: UUID().uuidString) }
                             })
                             .padding(.leading, 19)
@@ -441,7 +441,7 @@ struct NeedsYouPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 if let context { Text(context).font(.caption).foregroundStyle(.secondary) }
                 // Actions are Markdown; their safe links open on click (#187).
-                Text(actionGoalID != nil ? LedgerMarkdown.attributedInline(text) : AttributedString(text)).lineLimit(3).textSelection(.enabled)
+                Group { if actionGoalID != nil { GoalMentionText(text, model: model) } else { Text(verbatim: text) } }.lineLimit(3).textSelection(.enabled)
                     .tint(theme.linkColor) // Links in the text; the app's tint is the accent.
                     .environment(\.openURL, OpenURLAction { url in
                         if ReviewLinks.open(url) { return .handled }
@@ -454,7 +454,7 @@ struct NeedsYouPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture { open?() }
-            .help(open == nil ? (actionGoalID != nil ? LedgerMarkdown.plainInline(text) : text) : "Show where this was asked")
+            .help(open == nil ? (actionGoalID != nil ? GoalMentionHosts.shared.plain(text, on: model) : text) : "Show where this was asked")
             // Expose the row's action to VoiceOver.
             .accessibilityAddTraits(open == nil ? [] : .isButton)
             .accessibilityAction { open?() }
@@ -783,13 +783,13 @@ struct NextComposer: View, Equatable {
                 HStack(spacing: 6) {
                     Image(systemName: "arrowshape.turn.up.left").foregroundStyle(theme.attentionColor)
                     // The request as the Needs-you panel shows it, without its Markdown marks.
-                    Text(LedgerMarkdown.plainInline(action)).lineLimit(1).foregroundStyle(.secondary).help(LedgerMarkdown.plainInline(action))
+                    Text(GoalMentionHosts.shared.plain(action, on: model)).lineLimit(1).foregroundStyle(.secondary).help(GoalMentionHosts.shared.plain(action, on: model))
                     Button { self.action = nil; save() } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.tertiary).accessibilityLabel("Stop replying to this request")
                 }.font(.caption)
             }
             ZStack(alignment: .topLeading) {
                 if preview {
-                    LedgerWebView(html: NextThreadHTML.preview(current.text, theme: theme, fontSize: fontSize), assetDirectory: model.goalLedgerURL(goalID)?.deletingLastPathComponent(), identity: "next-preview-" + goalID, entryCount: 0, onLink: { LocalLinks.openGoalLink($0, model: model, goalID: goalID) }, onAction: { _, _, _ in })
+                    LedgerWebView(html: NextThreadHTML.preview(current.text, theme: theme, fontSize: fontSize), assetDirectory: model.goalLedgerURL(goalID)?.deletingLastPathComponent(), identity: "next-preview-" + goalID, entryCount: 0, onLink: { LocalLinks.openGoalLink($0, model: model, goalID: goalID) }, mentionHost: model, onAction: { _, _, _ in })
                 } else {
                     ComposerEditor(state: current, focused: $focused, holdsLayout: $holdsLayout, fontSize: fontSize, label: target == nil ? "Reply to the discussion" : "Message the agent directly", changed: { if target == nil { save() } }, attachmentPaste: { board in
                         do { let result = try model.importGoalLedgerPasteboard(goalID, pasteboard: board); error = nil; return result }

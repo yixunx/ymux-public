@@ -20,7 +20,7 @@ final class GoalManagerAboutTests: XCTestCase {
         let long = "Pick one:\n- [a](https://x)\n- b " + String(repeating: "x", count: 400)
         let about = GoalManagerAbout(goalID: "G3", goalTitle: "Fix [beta] *now*", hostName: nil, request: long)
         let line = about.message("ok").components(separatedBy: "\n\n")[0]
-        XCTAssertTrue(line.hasPrefix(#"About [Fix \[beta\] \*now\*](ymux://goal?id=G3), its request “Pick one: - a - b x"#), line)
+        XCTAssertTrue(line.hasPrefix(#"About [Fix &#91;beta&#93; \*now\*](ymux://goal?id=G3), its request “Pick one: - a - b x"#), line)
         XCTAssertFalse(line.contains("\n"))
         XCTAssertLessThanOrEqual(line.count, 320)
         XCTAssertTrue(line.hasSuffix("…”:"), line)

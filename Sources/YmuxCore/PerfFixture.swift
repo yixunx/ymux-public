@@ -109,4 +109,135 @@ public enum PerfFixture {
         }
         return folders
     }
+
+    /// The shape of a large, busy workspace (#485): the counts of the Mac whose typing stalled,
+    /// added to `populate`'s goals. Its Claude sessions never start a process: the polled ones
+    /// are hibernated and the rest belong to done goals, so neither restore nor the watchdog
+    /// launches anything; `claudeExecutable` only has to exist.
+    public struct LargeWorkspace: Sendable {
+        public var doneGoals = 455
+        public var activeBackground = 15
+        public var doneBackground = 100
+        /// Goals with a review guide, about `guideBytes` in all, one of them `largestGuideBytes`.
+        public var guides = 120
+        public var guideBytes = 11_000_000
+        public var largestGuideBytes = 1_900_000
+        public var archivedSessions = 1000
+        /// Not-archived Claude sessions, `polled` of them connected (hibernated, on active goals)
+        /// and `managers` of them managers in a two-level tree.
+        public var claudeSessions = 400
+        public var polled = 30
+        public var managers = 50
+        /// Delivered inbox messages: the watchdog and inbox scan them.
+        public var updates = 300
+        public init() {}
+    }
+
+    /// Adds `shape` to a workspace `populate` made. Returns the polled Claude sessions' IDs.
+    @MainActor @discardableResult
+    public static func addLargeWorkspace(_ c: Coordinator, project: URL, claudeExecutable: URL, shape: LargeWorkspace = LargeWorkspace()) throws -> [String] {
+        guard let template = c.state.goals?.first, let lead = c.state.sessions.first(where: \.manager) else { throw YmuxError.message("Populate the workspace first") }
+        try "#!/bin/sh\nexit 1\n".write(to: claudeExecutable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claudeExecutable.path)
+        c.state.settings.claudeExecutable = claudeExecutable.path
+        // Nothing hibernates or wakes on its own while a probe measures.
+        c.state.settings.hibernateIdleAgents = false
+        let start = Date().addingTimeInterval(-86_400 * 30)
+        var goals = c.state.goals ?? []
+        let active = goals.indices.filter { goals[$0].id != template.id }
+        for k in 0..<shape.doneGoals {
+            var g = template; g.id = UUID().uuidString; g.title = "Done goal \(k)"
+            g.ledgerDirectory = template.ledgerDirectory.map { URL(fileURLWithPath: $0).deletingLastPathComponent().appendingPathComponent("done-\(k)").path }
+            g.ledgerEntries = (0..<20).map { GoalLedgerEntry(author: lead.title, authorID: lead.id, kind: "message", body: "Done goal post \($0) for goal \(k).", createdAt: start.addingTimeInterval(Double(k * 20 + $0))) }
+            g.humanActions = []; g.status = "done"; g.completedAt = start.addingTimeInterval(Double(k) * 60)
+            goals.append(g)
+        }
+        let done = Array(goals.indices.filter { goals[$0].status == "done" })
+        for i in active.prefix(shape.activeBackground) { goals[i].background = true }
+        for i in done.prefix(shape.doneBackground) { goals[i].background = true }
+        // Review guides: one large, the rest sharing what's left; most on done goals.
+        let guided = Array(active.suffix(min(shape.guides / 5, active.count))) + Array(done.suffix(shape.guides - min(shape.guides / 5, active.count)))
+        let rest = max(0, shape.guideBytes - shape.largestGuideBytes) / max(1, guided.count - 1)
+        for (n, i) in guided.enumerated() {
+            let bytes = n == 0 ? shape.largestGuideBytes : rest
+            let paragraph = "The change keeps the old behavior for existing data; the new path is covered by a test that fails without it. "
+            let steps = (0..<max(1, bytes / 4000)).map { s in
+                ReviewStep(title: "Step \(s)", explanation: String(repeating: paragraph, count: 4000 / paragraph.utf8.count), refs: [])
+            }
+            var guide = ReviewGuide(goalID: goals[i].id, worktree: project.path)
+            guide.versions = [ReviewGuideVersion(number: 1, base: "base", head: "head", summary: "Guide \(n).", leastCertain: "The cache bound.", notVerified: "Nothing.", steps: steps, authorID: lead.id)]
+            goals[i].reviewGuides = [guide]
+        }
+        c.state.goals = goals
+        func claude(_ title: String, goal: String?) -> Session {
+            var s = Session(projectID: project.path, title: title, workspace: project.path)
+            s.modelChoice = ModelChoice(provider: .claude, model: "claude-opus-5-5", effort: "high")
+            s.threadID = UUID().uuidString; s.goalID = goal; s.lastOutcome = "completed"; s.activity = "Idle"
+            s.latestOutput = String(repeating: "Claude output line for padding.\n", count: 40)
+            return s
+        }
+        var sessions: [Session] = []
+        for k in 0..<shape.archivedSessions {
+            var s = claude("Archived \(k)", goal: done.isEmpty ? nil : goals[done[k % done.count]].id); s.archived = true
+            sessions.append(s)
+        }
+        var polled: [String] = []
+        for k in 0..<shape.polled {
+            var s = claude("Polled \(k)", goal: goals[active[k % active.count]].id); s.parentID = lead.id
+            s.hibernatedAt = Date()
+            polled.append(s.id); sessions.append(s)
+        }
+        // A two-level tree of managers on done goals, and workers under them.
+        let firstLevel = max(1, shape.managers / 5)
+        var managers: [String] = []
+        for k in 0..<shape.managers {
+            var s = claude("Manager \(k)", goal: done.isEmpty ? nil : goals[done[k % done.count]].id); s.manager = true
+            s.parentID = k < firstLevel ? lead.id : managers[k % firstLevel]
+            managers.append(s.id); sessions.append(s)
+        }
+        for k in 0..<max(0, shape.claudeSessions - shape.polled - shape.managers) {
+            var s = claude("Claude worker \(k)", goal: done.isEmpty ? nil : goals[done[k % done.count]].id)
+            s.parentID = managers.isEmpty ? lead.id : managers[k % managers.count]
+            sessions.append(s)
+        }
+        c.state.sessions += sessions
+        let recipients = [lead.id] + managers
+        c.state.supervisorUpdates = (c.state.supervisorUpdates ?? []) + (0..<shape.updates).map { k in
+            var u = SupervisorUpdate(sourceID: sessions[shape.archivedSessions + k % (sessions.count - shape.archivedSessions)].id, managerID: recipients[k % recipients.count], kind: "Turn completed", detail: "Finished part \(k).")
+            u.delivery = "delivered"
+            return u
+        }
+        return polled
+    }
+
+    /// Connects the plugins of `sessions` as if their Claude Code had started: ymux's loopback
+    /// endpoint runs, each session has a plugin binding and counts as connected. The returned
+    /// endpoint, token and bindings let a stand-in plugin poll like the real one (#485).
+    @MainActor public static func connectFakePlugins(_ c: Coordinator, sessions: [String]) async throws -> (endpoint: String, token: String, bindings: [(session: String, binding: String, thread: String)]) {
+        if c.claudeTransport == nil {
+            let transport = try ClaudeTransport()
+            transport.onRequest = { [weak c] id, operation, body in
+                guard let c else { throw YmuxError.message("ymux closed") }
+                return try await c.terminalCLIRequest(id, operation: operation, body: body)
+            }
+            try await transport.start()
+            c.claudeTransport = transport
+        }
+        guard let transport = c.claudeTransport else { throw YmuxError.message("No loopback endpoint") }
+        var bindings: [(String, String, String)] = []
+        for id in sessions {
+            let binding = UUID().uuidString
+            c.claudePlugins[id] = c.directory.appendingPathComponent("claude/\(id)/\(binding)")
+            c.claudeReady.insert(id); c.claudeHeartbeats[id] = Date()
+            bindings.append((id, binding, c.state.sessions.first { $0.id == id }?.threadID ?? ""))
+        }
+        return (transport.endpoint, transport.token, bindings)
+    }
+
+    /// One maintenance watchdog pass, for the stall probes.
+    @MainActor public static func watchdogTick(_ c: Coordinator) { c.watchdogTick() }
+    /// One maintenance pass of `reconcileGoals`, for the stall probes.
+    @MainActor public static func reconcileGoals(_ c: Coordinator) { try? c.reconcileGoals() }
+    /// What a change queues for background goals (`queueBackgroundReconcile`), run now.
+    @MainActor public static func reconcileBackgroundGoalsAfterChange(_ c: Coordinator) { c.reconcileBackgroundGoalsWithProjection() }
 }

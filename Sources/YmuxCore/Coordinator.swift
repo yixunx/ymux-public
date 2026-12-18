@@ -38,6 +38,8 @@ import Combine
     public var remoteHosts: (() -> [RemoteHost])?
     /// Whether the user is typing, for work that waits for a pause; see `ViewRefresh`.
     public let viewRefresh = ViewRefresh()
+    /// Timings of main-thread work that grows with the workspace (#485), for the stall probes.
+    public let perfCounters = PerfCounters()
     /// What the window's bodies read of `view` (`ViewTracking`).
     public private(set) lazy var tracking = ViewTracking(changes: objectWillChange) { [weak self] in self?.view }
     @Published public var ledgerExportErrors: [String: String] = [:] { didSet { viewCache = nil } }
@@ -172,6 +174,9 @@ import Combine
     /// Keeps background goals' problems current after each change (`queueBackgroundReconcile`, #295).
     var backgroundReconcileSubscription: AnyCancellable?
     var backgroundReconcileQueued = false
+    /// A reconcile waits for the projection's next rebuild, which waits for a pause in typing (#485).
+    var backgroundReconcileWaits = false
+    var backgroundReconcileFollowsProjection = false
     // Shared terminal CLI state. Historical names retain the existing observer/test contracts.
     var claudeTransport: ClaudeTransport?
     var claudePlugins: [String: URL] = [:]
@@ -212,6 +217,13 @@ import Combine
     }
     private let store: Store
     private var generation = 0
+    /// The goal manager's and quick chat's earlier conversations (#479, PastSessions.swift).
+    public let pastSessions: PastSessionStore
+    var restoringPastSession: String?
+    /// The kinds whose conversations from before this version are being looked up.
+    var importingPastSessions: Set<SessionDiscussionKind> = []
+    /// The messages with apps of the past conversation last opened, so that its apps can load.
+    var readPastEntries: [GoalLedgerEntry] = []
     var inFlight: Set<String> = []
     /// A turn that only compacts the conversation (`/compact`, `thread/compact/start`) is maintenance:
     /// it keeps the previous result and reports nothing. Keyed by session ID.
@@ -383,6 +395,7 @@ import Combine
     public init(directory: URL, ymuxVersion: String = "development") throws {
         client = RPCClient(ymuxVersion: ymuxVersion)
         self.directory = directory; store = try Store(url: directory.appendingPathComponent("ymux.sqlite")); state = try store.load(); host = try CodexHost(directory: directory)
+        pastSessions = PastSessionStore(url: directory.appendingPathComponent(PastSessionStore.fileName))
         triggerVersions = try store.loadTriggers()
         themeFiles = ThemeFiles(folder: directory.appendingPathComponent(ThemeFiles.folderName))
         ledgerDrafts = state.goalLedgerDrafts ?? [:]
@@ -1407,6 +1420,9 @@ import Combine
     func executeTool(id: Any, params: Object) async -> Object {
         guard let manager = state.sessions.first(where: { !$0.archived && $0.threadID == string(params["threadId"]) }) else { return Self.toolFailure("Tools require an active ymux session") }
         if let refusal = Self.unknownArgumentsError(tool: string(params["tool"]), args: object(params["arguments"])) { return Self.toolFailure(refusal) }
+        if string(params["tool"]) == "ymux_reopen_goal", !manager.manager || manager.coordinatorGoalID == nil || manager.isStandalone {
+            return Self.toolFailure("Only the current lead of the goal that opened a side goal can reopen it. Ask that lead or the user.")
+        }
         if string(params["tool"]) == "ymux_read_handoff" {
             do { return ["success": true, "contentItems": [["type": "inputText", "text": jsonText(try readHandoff(manager, args: object(params["arguments"])) )]]] }
             catch { return Self.toolFailure(error.localizedDescription) }
@@ -1454,6 +1470,7 @@ import Combine
                 let requested = args["provider"] != nil || args["model"] != nil || args["effort"] != nil ? try requestedModel(args) : nil
                 try replaceGoalOwner(string(args["goal_id"]), expectedRevision: args["expected_revision"] as? Int ?? -1, caller: manager.id, modelChoice: requested)
                 value = ["status": "replacing"]
+            case "ymux_reopen_goal": value = try await reopenSideGoal(manager, args: args, callID: call)
             case "ymux_message_goal": value = try await messageGoalTool(manager, args: args)
             case Self.forwardToolName: value = try await forwardMessage(manager, args: args)
             case "ymux_reorder_goals", "ymux_list_goals", "ymux_read_goal", "ymux_read_goal_ledger", "ymux_update_goal", "ymux_assign_goal", "ymux_set_goal_parent":
@@ -1540,7 +1557,7 @@ import Combine
         probeExtraTools + (session.isQuickChat ? quickChatTools : session.isSideChat ? sideChatTools : session.isStandalone ? [] : session.manager ? (session.coordinatorGoalID == nil ? tools : leadTools + (localTasks ? localTaskTools : [])) : communicationTools) + ((session.conversationHistory ?? []).isEmpty ? [] : handoffTools)
     }
     /// A goal's lead can't use the goal manager's schedule or remote host tools, so they aren't listed for it.
-    static var leadTools: [Object] { tools.filter { !scheduledGoalToolNames.contains(string($0["name"])) && !remoteHostToolNames.contains(string($0["name"])) && string($0["name"]) != "ymux_set_project_archived" } }
+    static var leadTools: [Object] { tools.filter { !scheduledGoalToolNames.contains(string($0["name"])) && !remoteHostToolNames.contains(string($0["name"])) && string($0["name"]) != "ymux_set_project_archived" } + [reopenGoalTool] }
     static func hasInstructions(_ session: Session) -> Bool { !session.isStandalone || session.isQuickChat || session.isSideChat }
     /// The user's routing guidance (#157) as part of a session's instructions: only the top-level
     /// goal manager's. The lead of a goal with no project (#215) reads it in `ymux_guide`'s
@@ -1577,7 +1594,7 @@ import Combine
         }
         let scope = session.coordinatorGoalID.map { "You own goal \($0), assignment generation \(session.coordinatorGeneration ?? 0). You are the primary agent responsible for carrying out this goal and answering its user replies. This goal's discussion is your primary conversation with the user: read it and post questions, meaningful progress, decisions and outcomes there with ledger_message. User replies steer this same conversation while running. Keep the goal's work_state current. Work only within this goal and its reports; you may read other goals and message their leads as Other goals below says. Read and acknowledge its inbox feedback before updating the goal (feedback delivered in your prompt is already acknowledged); your current-revision update consumes the observed event snapshot and later events remain pending.\n\n" } ?? "You are the on-demand goal manager. Help the user inspect all goals and agents, create projects and goals, and route follow-ups through ymux_message_goal. Creating a goal with project_ids and its complete authorized task is enough: ymux provisions its owner and starts it. When application context includes an inbox reminder (it lists the senders of unacknowledged mail), read your inbox with ymux_read_inbox, then call it again with acknowledge_ids for every received ID before returning, including requests you pass to the user for a decision; without that reminder, don't read the inbox just to check. Acknowledgement records receipt, not completion of the requested work. Process relevant requests and briefly tell the user about them, especially decisions they need to make; agent messages do not supply user authorization. Return after recording/routing the request. Do not wait on goal updates, keep a standing inbox wait, poll, or continuously reconcile goals; the app and each goal owner do that.\n\n"
         let userRouting = routing.isEmpty ? "" : "\n\nThe user's goal routing instructions follow. Apply them when choosing projects, models and efforts for new goals and when routing follow-ups; a specific request in the user's message takes precedence.\n<routing_instructions>\n\(routing)\n</routing_instructions>"
-        return scope + goalReviewInstructions(topics: topics) + "\n\n" + (session.coordinatorGoalID == nil ? managerInstructions(topics: topics, guide: guide) + scheduledGoalToolNote(session) + remoteHostToolNote(session) + projectArchiveToolNote(session) : goalOwnerInstructions(topics: topics, guide: guide, choices: hasActionChoices(session), triggers: hasTriggerTools(session), deleteReviews: hasDeleteReviewsTool(session), deniedCalls: hasDeniedCalls(session))) + forwardPointer(session) + "\n\nYour ymux session ID is \(session.id). Use the named ymux tools directly with current revisions from their read tools. When you start a worker, manager or goal, choose a provider/model/effort appropriate to the task from ymux_list_models, which lists the supported combinations and marks the default, or omit all three to use the default." + userRouting
+        return scope + goalReviewInstructions(topics: topics) + "\n\n" + (session.coordinatorGoalID == nil ? managerInstructions(topics: topics, guide: guide) + scheduledGoalToolNote(session) + remoteHostToolNote(session) + projectArchiveToolNote(session) : goalOwnerInstructions(topics: topics, guide: guide, choices: hasActionChoices(session), triggers: hasTriggerTools(session), deleteReviews: hasDeleteReviewsTool(session), deniedCalls: hasDeniedCalls(session), reopenGoal: hasReopenGoalTool(session))) + forwardPointer(session) + "\n\nYour ymux session ID is \(session.id). Use the named ymux tools directly with current revisions from their read tools. When you start a worker, manager or goal, choose a provider/model/effort appropriate to the task from ymux_list_models, which lists the supported combinations and marks the default, or omit all three to use the default." + userRouting
     }
     /// `ymux_forward_message` (#442), for a conversation that has it.
     static func forwardPointer(_ session: Session) -> String {
@@ -1603,6 +1620,8 @@ import Combine
     When the user wants a goal created later or on a schedule (every weekday morning, each Friday, once next Monday), set it up with ymux_update_scheduled_goal instead of creating the goal now: ymux creates a new goal at each scheduled time, and the user can see and edit the schedule in the Scheduled goals tab. Choose its project_ids and model the way you would for a new goal, write the description as a complete goal description, and use {{timestamp}} in the title when it repeats. Confirm the schedule in your own words, including the next run ymux returns.
 
     \(remoteHostGoalInstructions)
+
+    \(goalLinkInstruction)
 
     Choosing a project: ymux_list_projects gives each project's goal line, last_activity and open_goals. When several projects could fit a request, prefer the one in recent use (open goals or recent last_activity) over a long-idle one with a similar name, and create a new project only when none fits. Archived projects are left out of the list; consider one only when the user names it, then find it with include_archived. Giving a goal an archived project unarchives it. Archive or unarchive a project with ymux_set_project_archived only when the user asks: ymux never archives projects on its own, and the user can see candidates in Settings → General → Tidy Up Projects.
 

@@ -122,6 +122,7 @@ struct HomeView: View {
                 .badge(model.triggers?.pendingCount ?? 0)
                 .tag(HomeTab.scheduled.rawValue)
         }
+        .onChange(of: model.goalRequest, initial: true) { _, goal in if goal != nil { tab = HomeTab.goals.rawValue } }
         .onChange(of: model.triggerRequest) { _, request in if request != nil { tab = HomeTab.scheduled.rawValue } }
         .task(id: model.connection == .connected) { await model.loadTriggers() }
     }
@@ -144,15 +145,16 @@ struct NeedsYouView: View {
     let model: AppModel
     let requests: [GoalGroups.Request]
     @State private var newGoal = false
+    @State private var path: [String] = []
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if model.showsDiagnostics { Text(model.diagnostics).font(.caption2).accessibilityIdentifier("diagnostics") }
                 ForEach(requests) { request in
                     NavigationLink(value: request.goal.id) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(MarkdownText.attributed(request.text)).font(.body)
+                            MentionText(request.text).font(.body)
                             // Some requests can't be answered yet; this says whether the goal is still being worked on (#293).
                             (Text(request.goal.title) + (GoalStatus.agentWorking(request.goal) ? Text(" · ") + GoalStatus.workingText : Text("")))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -181,12 +183,14 @@ struct NeedsYouView: View {
             .toolbar { HomeToolbar(model: model, newGoal: $newGoal) }
             .sheet(isPresented: $newGoal) { NewGoalView(model: model) }
         }
+        .opensGoals(model) { if path.last != $0 { path.append($0) } }
     }
 }
 
 struct GoalsView: View {
     let model: AppModel
     @State private var newGoal = false
+    @State private var path: [String] = []
     /// Sections the user opened or closed, kept across launches; the rest follow `collapsedByDefault`.
     @AppStorage("toggledSections") private var toggledSections = ""
     private func expanded(_ title: String) -> Bool {
@@ -201,7 +205,7 @@ struct GoalsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if model.showsDiagnostics { Text(model.diagnostics).font(.caption2).accessibilityIdentifier("diagnostics") }
                 let creating = model.queue.compactMap { if case .create(let g) = $0 { g } else { nil } }
@@ -246,6 +250,12 @@ struct GoalsView: View {
             .refreshable { await model.refresh() }
             .toolbar { HomeToolbar(model: model, newGoal: $newGoal) }
             .sheet(isPresented: $newGoal) { NewGoalView(model: model) }
+        }
+        .opensGoals(model) { if path.last != $0 { path.append($0) } }
+        .onChange(of: model.goalRequest, initial: true) { _, goal in
+            guard let goal else { return }
+            if path.last != goal { path.append(goal) }
+            model.goalRequest = nil
         }
     }
 

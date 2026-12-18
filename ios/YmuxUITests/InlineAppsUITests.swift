@@ -7,7 +7,14 @@ final class InlineAppsUITests: FixtureUITestCase {
     static let goal = "Sort the reading list"
     static let resultPhrase = "projects; keep the other"
 
+    static let request = "Choose what to archive in the app below"
+
     override func prepareFixture() throws {
+        if name.contains("Request") {
+            // #484: the lead asks the user to answer in the app, which names that request.
+            XCTAssertEqual(call("/app", ["goal": Self.goal, "request": Self.request]), "posted")
+            return
+        }
         XCTAssertEqual(call("/app", ["goal": Self.goal]), "posted")
         if name.contains("OlderMac") {
             XCTAssertEqual(call("/withhold", ["features": "apps"]), "withheld apps")
@@ -108,6 +115,23 @@ final class InlineAppsUITests: FixtureUITestCase {
         let composer = app.textFields["composer"]
         until(10) { (composer.value as? String)?.contains(Self.resultPhrase) == true }
         XCTAssertTrue(call("/app-state", ["goal": Self.goal]).hasSuffix("results=0"), "the draft isn't sent")
+    }
+
+    /// #484: the app's Send is the reply to the request it was posted for, which leaves the list.
+    func testSendAnswersTheRequestTheAppIsFor() {
+        openGoal()
+        let web = openPane(from: card("Open"))
+        web.buttons["Send choices"].tap()
+        let note = element("inlineAppSendNote")
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        XCTAssertTrue(note.label.contains(Self.request), note.label)
+        shot("after-04-send-answers-request")
+        app.buttons["Send"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Archive candidates"].waitForNonExistence(timeout: 10))
+        until(20) { self.call("/last-reply", ["goal": Self.goal]).hasPrefix(Self.request + " => ") }
+        XCTAssertTrue(call("/last-reply", ["goal": Self.goal]).contains(Self.resultPhrase))
+        XCTAssertFalse(call("/requests", ["goal": Self.goal]).contains(Self.request), "the request is answered")
+        shot("after-05-request-answered")
     }
 
     func testAnOlderMacShowsANote() {

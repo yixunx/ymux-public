@@ -22,6 +22,9 @@ public struct GoalLedgerEntry: Codable, Identifiable, Equatable, Sendable {
     var sentToSessionID: String?
     // Host-only correlation for a provider receipt that arrives after the post.
     var contextTurnID: String?
+    /// A retry must not reopen a second time after the goal closes again and
+    /// the bounded tool-result cache has dropped this receipt.
+    var reopenCallID: String?
     public var createdAt = Date()
     public var revision: Int?
     public var editedAt: Date?
@@ -74,15 +77,18 @@ extension Goal {
         do { try persist("goal.ledger_initialized") } catch { state = before; throw error }
     }
 
-    func appendGoalLedgerEvent(_ id: String, body: String, now: Date = Date(), bySystem: Bool = false) {
+    func appendGoalLedgerEvent(_ id: String, body: String, now: Date = Date(), bySystem: Bool = false, reopenCallID: String? = nil) {
         guard let i = state.goals?.firstIndex(where: { $0.id == id }), var goal = state.goals?[i] else { return }
         initializeLedger(&goal, now: now)
-        goal.ledgerEntries?.append(GoalLedgerEntry(author: bySystem ? "ymux" : "You", authorID: bySystem ? "ymux" : "human", kind: "status", body: body, createdAt: now))
+        var entry = GoalLedgerEntry(author: bySystem ? "ymux" : "You", authorID: bySystem ? "ymux" : "human", kind: "status", body: body, createdAt: now)
+        entry.reopenCallID = reopenCallID
+        goal.ledgerEntries?.append(entry)
         state.goals?[i] = goal
     }
 
 
-    func recordGoalLedgerUpdate(_ goal: inout Goal, previous: Goal?, message: String?, now: Date) {
+    /// `requests`: what an app's `action` in `message` may name (`InlineAppFiles.prepare`).
+    func recordGoalLedgerUpdate(_ goal: inout Goal, previous: Goal?, message: String?, requests: [String]? = nil, now: Date) {
         let session = state.sessions.first { $0.id == goal.managerID }
         let author = session?.title ?? "Manager"
         let dropped = (previous?.humanActions ?? []).filter { !goal.humanActions.contains($0) }
@@ -96,7 +102,7 @@ extension Goal {
         let finished = goal.status == "done" && previous?.status != "done"
         if let message, !message.isEmpty {
             // Its apps' files are copied into the discussion's folder now (#356), on the host that owns the goal.
-            let message = InlineAppFiles.prepare(message, directory: goal.ledgerDirectory.map { URL(fileURLWithPath: $0) }, namespace: goal.id)
+            let message = InlineAppFiles.prepare(message, directory: goal.ledgerDirectory.map { URL(fileURLWithPath: $0) }, namespace: goal.id, requests: requests)
             let entry = Self.asking(GoalLedgerEntry(author: author, authorID: goal.managerID, kind: "message", body: message, actions: added, createdAt: now), goal, by: session)
             goal.ledgerEntries?.append(entry)
         } else if !added.isEmpty || finished || changedDescription {

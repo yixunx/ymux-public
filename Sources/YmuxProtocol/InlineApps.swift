@@ -43,18 +43,30 @@ public enum InlineApp {
     /// The snapshot's and the state's file names inside their folder, `assets/<namespace>/<UUID>/`.
     public static let snapshotName = "app.html", stateName = "state.json"
 
-    /// A block's JSON. `path`, `title` and `height` are the agent's; `snapshot` (the copy, an
-    /// `assets/…` path in the discussion's folder) and `error` (why there's no copy) are the
-    /// host's, written when it saves the entry. Anything an agent writes in them is replaced.
+    /// A block's JSON. `path`, `title`, `height` and `action` are the agent's; `snapshot` (the
+    /// copy, an `assets/…` path in the discussion's folder), `error` (why there's no copy) and
+    /// `request` are the host's, written when it saves the entry. Anything an agent writes in them
+    /// is replaced.
     public struct Block: Codable, Equatable, Sendable {
         public var path: String
         public var title: String?
         public var height: Int?
+        /// The request the app answers (#484): its 0-based index in the lead's `human_actions` of
+        /// the call that posts the app, or in the goal's current list when the call has none.
+        public var action: Int?
         public var snapshot: String?
         public var error: String?
-        public init(path: String, title: String? = nil, height: Int? = nil, snapshot: String? = nil, error: String? = nil) {
-            self.path = path; self.title = title; self.height = height; self.snapshot = snapshot; self.error = error
+        /// The text of the request `action` named when the host saved the entry. While the goal
+        /// still has that request open, the app's Send is the reply to it.
+        public var request: String?
+        public init(path: String, title: String? = nil, height: Int? = nil, action: Int? = nil, snapshot: String? = nil, error: String? = nil, request: String? = nil) {
+            self.path = path; self.title = title; self.height = height; self.action = action; self.snapshot = snapshot; self.error = error; self.request = request
         }
+        /// The request the app's Send answers: its `request` while it's among the goal's open `requests`.
+        public func openRequest(in requests: [String]) -> String? {
+            request.flatMap { requests.contains($0) ? $0 : nil }
+        }
+        private struct ActionField: Decodable { let action: Int? }
         /// The title to show: the block's, or the file's name.
         public var displayTitle: String {
             if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return String(title.prefix(120)) }
@@ -64,7 +76,7 @@ public enum InlineApp {
         /// The app's height, within `heights`.
         public var displayHeight: Int { min(InlineApp.heights.upperBound, max(InlineApp.heights.lowerBound, height ?? InlineApp.defaultHeight)) }
         /// The block as the agent wrote it, without the host's fields: what an edit compares.
-        public var authored: Block { Block(path: path, title: title, height: height) }
+        public var authored: Block { Block(path: path, title: title, height: height, action: action) }
         /// Compact JSON with sorted keys, as the host writes it back.
         public var json: String {
             let encoder = JSONEncoder()
@@ -76,7 +88,10 @@ public enum InlineApp {
         public static func parse(_ json: String) -> Block? {
             guard let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any], let path = object["path"] as? String else { return nil }
             let height = (object["height"] as? NSNumber).map { Int(truncating: $0) }
-            return Block(path: path, title: object["title"] as? String, height: height, snapshot: object["snapshot"] as? String, error: object["error"] as? String)
+            // A whole number only, never `true` (an NSNumber as well), on every platform.
+            let action = object["action"] == nil ? nil : (try? JSONDecoder().decode(ActionField.self, from: Data(json.utf8)))?.action
+            return Block(path: path, title: object["title"] as? String, height: height, action: action, snapshot: object["snapshot"] as? String,
+                         error: object["error"] as? String, request: object["request"] as? String)
         }
     }
 
@@ -178,12 +193,12 @@ public enum InlineApp {
         guard case .goal(let id) = surface else { return true }
         return snapshot.split(separator: "/")[1].caseInsensitiveCompare(id) == .orderedSame
     }
-    /// `markdown` with the host's fields (`snapshot`, `error`) taken out of its blocks: agent text
-    /// that isn't prepared (a goal's new description in the discussion) can't name a copy.
+    /// `markdown` with the host's fields (`snapshot`, `error`, `request`) taken out of its blocks:
+    /// agent text that isn't prepared (a goal's new description in the discussion) can't name a copy.
     public static func strippingHostFields(_ markdown: String) -> String {
         rewriting(markdown) { fence in
-            guard var block = fence.block, block.snapshot != nil || block.error != nil else { return nil }
-            block.snapshot = nil; block.error = nil
+            guard var block = fence.block, block.snapshot != nil || block.error != nil || block.request != nil else { return nil }
+            block.snapshot = nil; block.error = nil; block.request = nil
             return block
         }
     }

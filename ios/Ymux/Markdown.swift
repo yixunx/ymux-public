@@ -36,7 +36,7 @@ enum MarkdownText {
 
     private static func parse(_ source: String) -> AttributedString? {
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
-        return try? MarkdownEmphasis.parse(source, options: options)
+        return (try? MarkdownEmphasis.parse(source, options: options)).map { GoalMentionMarks.mark($0, source: source) }
     }
 
     /// A run with its block structure removed, keeping inline styles and links.
@@ -148,7 +148,7 @@ struct MarkdownView: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(segments.indices, id: \.self) { index in
                 switch segments[index] {
-                case .text(let text): Text(text).textSelection(.enabled)
+                case .text(let text): MentionText(text).textSelection(.enabled)
                 case .table(let table): MarkdownTableView(table: table)
                 }
             }
@@ -159,10 +159,18 @@ struct MarkdownView: View {
 struct MarkdownTableView: View {
     let table: MarkdownTable
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(AppModel.self) private var model: AppModel?
+    /// The table as it reads with the titles of the goals it mentions (#478), for its columns' widths.
+    private var measured: MarkdownTable {
+        guard (table.header + table.rows.joined()).contains(where: MentionText.mentionsGoals) else { return table }
+        let goals = model?.goalMentions
+        func shown(_ cells: [AttributedString]) -> [AttributedString] { cells.map { MentionText.plain($0, goals: goals, marks: true) } }
+        return MarkdownTable(header: shown(table.header), rows: table.rows.map(shown), alignments: table.alignments)
+    }
     var body: some View {
         // Each column gets a definite width, so a cell's text wraps where it's measured and drawn.
         // (Unsized text in a sideways scroll view drew wrapped lines over the next row.)
-        let widths = MarkdownTableLayout.columnWidths(table)
+        let widths = MarkdownTableLayout.columnWidths(measured)
         ScrollView(.horizontal) {
             Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
                 if !table.header.isEmpty {
@@ -195,7 +203,7 @@ struct MarkdownTableView: View {
         case .trailing: horizontal = .trailing; textAlignment = .trailing
         }
         let alignment = SwiftUI.Alignment(horizontal: horizontal, vertical: .top)
-        return Text(text ?? AttributedString())
+        return MentionText(text ?? AttributedString())
             .font(header ? .callout.bold() : .callout)
             .multilineTextAlignment(textAlignment)
             .fixedSize(horizontal: false, vertical: true)

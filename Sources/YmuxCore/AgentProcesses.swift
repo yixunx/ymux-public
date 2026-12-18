@@ -60,14 +60,12 @@ enum AgentProcess {
     }
 
     /// Whether `pid` is `ancestor` or was started, directly or not, by it.
-    static func isDescendant(_ pid: pid_t, of ancestor: pid_t) -> Bool {
-        var current = pid
-        for _ in 0..<32 {
-            if current == ancestor { return true }
-            guard current > 1, let parent = parent(current), parent != current else { return false }
-            current = parent
-        }
-        return false
+    static func isDescendant(_ pid: pid_t, of ancestor: pid_t) -> Bool { ancestry(pid).contains(ancestor) }
+    /// `pid`, the process that started it, and so on.
+    static func ancestry(_ pid: pid_t) -> [pid_t] {
+        var chain = [pid]
+        while let last = chain.last, last > 1, let parent = parent(last), parent > 0, !chain.contains(parent) { chain.append(parent) }
+        return chain
     }
 
     #if canImport(Darwin)

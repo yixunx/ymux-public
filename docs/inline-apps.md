@@ -19,6 +19,7 @@ Agents don't carry these details on every turn ([#394](https://github.com/yixunx
 
    `path` is the file's real absolute path on the host that runs the agent, with no symbolic link in it (on macOS `/private/tmp/…`, not `/tmp/…`). `title` and `height` (120–1600 points, default 420) are optional. `height` sets the inline height on the Mac. Up to 4 apps per message.
 3. ymux copies the file into the discussion's folder when it saves the entry. Later changes to the file show only after the user's **Reload app source**.
+4. To ask the user to answer in the app with a request in `human_actions`, add `"action"` to the block: the request's 0-based index in the same call's `human_actions`, or in the goal's current list when the call doesn't send one ([#484](https://github.com/yixunx/ymux/issues/484)). ymux writes the request's text into the block as `request` when it saves the entry. While that request is open, the app's sent message is the user's reply to it: the request closes, as with a typed reply or a fixed answer, and the lead's inbox names the request it answers. Once the request is answered, removed or reworded, a Send is an ordinary reply and no other request changes. An index that names no line is reported in `app_actions_dropped`, and the app's Send is an ordinary reply. Without `action`, a Send is an ordinary reply, as before.
 
 `docs/examples/inline-app-archive-review.html` is a complete app: 70 projects in groups, keep or archive and a note each, saved as the user goes, and one Send with every choice. Copy it and replace `ITEMS`.
 
@@ -29,7 +30,7 @@ Agents don't carry these details on every turn ([#394](https://github.com/yixunx
 | `ymux.state` | The JSON value the app last saved for this message, or `null`. |
 | `ymux.setState(value)` | Saves a JSON value (at most 256 KiB), kept with the message on the host that owns the discussion: the Mac and the phone see the same state, also after a restart. Call it on every change; ymux writes it shortly after the last call. Returns a promise. |
 | `ymux.theme`, `ymux.onThemeChange(callback)` | `{dark, background, text, secondaryText, accent, border, font, monoFont, fontSize}`. The same values are CSS variables: `--ymux-background`, `--ymux-text`, `--ymux-secondary-text`, `--ymux-accent`, `--ymux-border`, `--ymux-font`, `--ymux-mono-font`, `--ymux-font-size`. A `ymux:themechange` event also fires on `window`. |
-| `ymux.sendMessage({text, data, title})` | Asks the user, showing the text and the data. They can **Send** it, **Put in Reply Box** or **Cancel**; the promise resolves to `"sent"`, `"composer"` or `"cancelled"`. A sent message is the user's own reply: `text`, then `data` as a ` ```ymux-app-result ` JSON block, at most 32,000 characters together. It reaches the agent as any reply does (a goal's lead gets it in its inbox with `origin=user`). The app can't start a turn without the user. |
+| `ymux.sendMessage({text, data, title})` | Asks the user, showing the text and the data. They can **Send** it, **Put in Reply Box** or **Cancel**; the promise resolves to `"sent"`, `"composer"` or `"cancelled"`. A sent message is the user's own reply: `text`, then `data` as a ` ```ymux-app-result ` JSON block, at most 32,000 characters together. It reaches the agent as any reply does (a goal's lead gets it in its inbox with `origin=user`), or as the reply to the request the block's `action` names while that request is open. The app can't start a turn without the user. |
 | `ymux.openLink(url)` | Asks the user, then opens an `http`, `https` or `mailto` link. A click on a link in the app does the same. |
 | `ymux.ready` | Resolved: everything above is there when the app's scripts run. |
 | `ymux.title`, `ymux.version` | The block's title, and the bridge's version. |
@@ -45,6 +46,7 @@ No network of any kind: `fetch`, XHR, WebSocket, EventSource, beacons, preconnec
 - **Reload app source** (↻ on the Mac, the app pane's ⋯ menu on iPhone) copies the agent's file again and clears its saved state. On iPhone, tap the card again to start the new copy.
 - Editing the agent's message keeps the app's copy. Changing the block (its title, height or path) starts the state over; removing the block or deleting the message removes the copy and the state. Clearing the goal manager or quick chat removes theirs.
 - Each message's apps are copied into the discussion's folder (in a vault, `_ymux/goals/assets/`, which Obsidian syncs): up to 4 × 10 MiB per message, and a new copy on each Reload. There is no total quota yet.
+- When the agent's request asks you to answer in an app, the app's **Send** answers that request and it leaves your list. The confirmation says so.
 - A remote goal's app is copied and kept on its host. A Mac or phone connected to an older ymux or `ymuxd` shows a note to update it instead of the app.
 
 ## How it works

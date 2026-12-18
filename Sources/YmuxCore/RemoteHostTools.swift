@@ -64,7 +64,7 @@ import YmuxProtocol
         else if !action.isEmpty { throw YmuxError.message("Pass human_action only with work_state human") }
         let goal = try host.createGoal(title: title, detail: detail, projectIDs: projectIDs, workState: workState, humanAction: action, modelChoice: choice, newProject: newProject, consumingDraft: nil, id: nil)
         if case .offline = host.link {
-            return ["host_id": host.config.id, "goal_id": goal.id, "status": "queued",
+            return ["host_id": host.config.id, "goal_id": goal.id, "goal_link": goal.discussionLink, "status": "queued",
                     "note": "\(name) is offline, so the goal waits in this Mac's queue for it, as New goal's does, and is created when the host reconnects. Don't create it again; ymux_read_host_goals shows it as queued until then."]
         }
         // The host answers in its own time; wait briefly so a refusal reaches the manager, not only the window.
@@ -72,11 +72,11 @@ import YmuxProtocol
         while Date() < deadline {
             if case .failed(let failure)? = await host.client.outcomes[goal.id] { throw YmuxError.message("\(name) didn't create the goal: \(failure.message)") }
             if host.view.state.goals?.contains(where: { $0.id == goal.id && $0.ownerSetupError != Self.waitingToSend }) == true {
-                return ["host_id": host.config.id, "goal_id": goal.id, "status": "created"]
+                return ["host_id": host.config.id, "goal_id": goal.id, "goal_link": goal.discussionLink, "status": "created"]
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        return ["host_id": host.config.id, "goal_id": goal.id, "status": "sent",
+        return ["host_id": host.config.id, "goal_id": goal.id, "goal_link": goal.discussionLink, "status": "sent",
                 "note": "\(name) hasn't confirmed it yet; the command stays queued. Check with ymux_read_host_goals before creating it again."]
     }
 
@@ -112,7 +112,7 @@ import YmuxProtocol
         let goals = view.orderedGoals
         let goalID = string(args["goal_id"])
         func summary(_ goal: Goal) -> Object {
-            var info: Object = ["goal_id": goal.id, "title": goal.title, "status": goal.status, "phase": view.phase(of: goal).title,
+            var info: Object = ["goal_id": goal.id, "goal_link": goal.discussionLink, "title": goal.title, "status": goal.status, "phase": view.phase(of: goal).title,
                                 "work_state": view.goalWorkState(goal).rawValue, "project_ids": goal.projectIDs ?? [],
                                 "parent_goal_id": goal.parentGoalID ?? NSNull(), "needs_you": view.needsYouCount(goal),
                                 "updated_at": ISO8601DateFormatter().string(from: goal.updatedAt)]

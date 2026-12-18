@@ -21,6 +21,7 @@ import YmuxProtocol
         guard let tidy = goal("Tidy up"), let sandbox = goal("Sandbox check") else { step("FAIL fixture goals missing"); return }
         let phase = ProcessInfo.processInfo.environment["YMUX_CAPTURE_INLINE_APPS"] ?? "first"
         step("phase \(phase)")
+        if phase == "request" { return await requests(model, window: window, show: show, step: step) }
 
         show(.goal(tidy.id))
         guard let app = await running(in: window, .goal(tidy.id), step: step) else { return }
@@ -112,6 +113,47 @@ import YmuxProtocol
                 step("manager draft: " + (UserDefaults.standard.string(forKey: "managerComposerDraft") ?? "").prefix(160))
                 UserDefaults.standard.removeObject(forKey: "managerComposerDraft")
             }
+        }
+    }
+
+    /// `request` (#484): an app posted for a request answers it when the user sends from the app;
+    /// an app without one (the goal "Old-style app") posts an ordinary reply and its goal's
+    /// request stays. Real clicks on the app's Send; the confirmation is answered in process
+    /// (the window stays behind, which shows no sheet) and drawn to a file.
+    static func requests(_ model: Coordinator, window: NSWindow?, show: @escaping (Destination) -> Void, step: @escaping (String) -> Void) async {
+        guard let linked = model.view.state.goals?.first(where: { $0.title.hasPrefix("Plan the next") }),
+              let old = model.view.state.goals?.first(where: { $0.title.hasPrefix("Old-style") }) else { step("FAIL fixture goals missing"); return }
+        var question = ""
+        InlineAppController.captureAnswer = { alert in
+            question = alert.messageText + " | " + alert.informativeText
+            alert.layout()
+            if let view = alert.window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds), let out = H.out {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("confirm-\(question.contains("leaves your list") ? "linked" : "unlinked").png"))
+            }
+            return alert.messageText.hasPrefix("Send this") ? .alertFirstButtonReturn : .cancel
+        }
+        defer { InlineAppController.captureAnswer = nil }
+        for (goal, name) in [(linked, "linked"), (old, "unlinked")] {
+            show(.goal(goal.id))
+            guard let app = await running(in: window, .goal(goal.id), step: step) else { continue }
+            await H.wait(1)
+            let entry = model.goalLedger(goal.id).last { $0.authorID != "human" && !InlineApp.snapshots(in: $0.body).isEmpty }
+            step("\(name): block request=\(entry.flatMap { InlineApp.fences(in: $0.body).first?.block?.request } ?? "nil")")
+            step("\(name): requests before=\(model.view.state.goals?.first { $0.id == goal.id }?.humanActions ?? [])")
+            await H.shot("12_\(name)_before")
+            step("\(name): click archive: \(await click(app, selector: ".row[data-id='chess-openings'] button.archive", in: window))")
+            question = ""
+            step("\(name): click send: \(await click(app, selector: "#send", in: window))")
+            for _ in 0..<20 where question.isEmpty { await H.wait(0.2) }
+            await H.wait(1.5)
+            step("\(name): confirmation: \(question)")
+            let after = model.view.state.goals?.first { $0.id == goal.id }
+            step("\(name): requests after=\(after?.humanActions ?? [])")
+            if let reply = model.goalLedger(goal.id).last { step("\(name): last entry kind=\(reply.kind) quoted=\(reply.quotedAction ?? "nil") result=\(reply.body.contains("```ymux-app-result"))") }
+            let inbox = (model.state.supervisorUpdates ?? []).filter { $0.goalID == goal.id }.last
+            step("\(name): lead inbox=\(inbox.map { "\($0.kind): " + $0.detail.prefix(260) } ?? "none")")
+            await H.shot("13_\(name)_after")
         }
     }
 

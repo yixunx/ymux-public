@@ -25,19 +25,19 @@ final class GoalReadingUITests: FixtureUITestCase {
     /// below the screen: once the description shows, a short scroll down brings it up.
     @discardableResult private func scrollToFirstPost() -> XCUIElement {
         let first = text(containing: "Where things stand")
-        // A loop with `where` would test its condition all 150 times; stop once it's there (#299).
+        // Loading earlier posts now keeps the current ones in place. The first post can
+        // already be in the accessibility tree many screens above the reading position.
         for _ in 0..<150 {
-            guard !onScreen(first), !first.exists else { break }
-            app.swipeDown(velocity: 6000)
-            let more = app.buttons["showOlder"]
-            if more.exists, more.isHittable, ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 18 { more.tap() }
-        }
-        // Once it has loaded, fast swipes can pass it and stop at the top of the page, where the
-        // goal's requests, its description and the first requests' entry push it just below
-        // the screen. Bring it into view slowly.
-        for _ in 0..<12 {
-            guard first.exists, !onScreen(first) else { break }
-            if first.frame.minY > app.windows.firstMatch.frame.maxY / 2 { app.swipeUp(velocity: .slow) } else { app.swipeDown(velocity: 6000) }
+            if onScreen(first) { break }
+            if first.exists, first.frame.minY > app.windows.firstMatch.frame.maxY / 2 {
+                app.swipeUp(velocity: .slow)
+            } else {
+                app.swipeDown(velocity: 6000)
+            }
+            if ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 18 {
+                let more = app.buttons["showOlder"]
+                if more.exists, more.isHittable { more.tap() }
+            }
         }
         return first
     }

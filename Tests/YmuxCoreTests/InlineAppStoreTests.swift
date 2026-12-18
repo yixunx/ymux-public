@@ -212,7 +212,7 @@ import YmuxProtocol
         XCTAssertEqual(blocks(s.c.goalLedger(s.goalID).last!).first?.snapshot, second)
     }
 
-    func testTheGoalManagersAnswerCopiesItsAppAndClearRemovesIt() async throws {
+    func testTheGoalManagersAnswerCopiesItsAppWhichStaysUntilItsConversationIsDeleted() async throws {
         let s = try fixture()
         var manager = Session(projectID: "meta", title: "Goal manager", workspace: s.root.path, manager: true); manager.threadID = "manager-thread"; manager.activity = "Idle"
         s.c.state.sessions.append(manager)
@@ -227,7 +227,15 @@ import YmuxProtocol
         try await s.c.reloadInlineApp(ref)
         let reloaded = try XCTUnwrap(blocks(s.c.managerDiscussion.last!).first?.snapshot)
         XCTAssertNotEqual(reloaded, snapshot)
-        s.c.clearSessionDiscussion(top.id)
+        s.c.clearSessionDiscussion(top)
+        // Read in Past Sessions (#479), it still runs, with its state; it can't be reloaded there.
+        let saved = try await s.c.pastSessions(.goalManager)
+        do { _ = try await s.c.inlineAppSnapshot(ref, snapshot: reloaded); XCTFail("Not open yet") } catch {}
+        _ = try await s.c.pastSessionEntries(try XCTUnwrap(saved.first).id)
+        let html = try await s.c.inlineAppSnapshot(ref, snapshot: reloaded)
+        XCTAssertFalse(html.isEmpty)
+        do { try await s.c.reloadInlineApp(ref); XCTFail("Reloaded a past app") } catch { XCTAssertTrue(error.localizedDescription.contains("Restore this conversation"), error.localizedDescription) }
+        try await s.c.deletePastSessions(saved.map(\.id), kind: .goalManager)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(InlineApp.snapshotFolder(reloaded)!).path))
     }
 
@@ -243,6 +251,76 @@ import YmuxProtocol
         let update = try XCTUnwrap(s.c.state.supervisorUpdates?.last { $0.goalID == s.goalID })
         XCTAssertTrue(update.isUserOrigin)
         XCTAssertTrue(update.detail.contains("```ymux-app-result") && update.detail.contains("\"archive\""), update.detail)
+    }
+
+    // MARK: Answering a request (#484)
+
+    /// The lead's `ymux_update_goal` with `args`, as the tool runs it: the saved goal's last entry and the tool's result.
+    @discardableResult private func update(_ s: Setup, _ args: Object) throws -> (entry: GoalLedgerEntry, info: Object) {
+        var call = args
+        call["goal_id"] = s.goalID; call["expected_revision"] = s.c.state.goals!.first { $0.id == s.goalID }!.revision
+        let info = try XCTUnwrap(s.c.goalTool("ymux_update_goal", managerID: s.owner, args: call) as? Object)
+        return (s.c.goalLedger(s.goalID).last!, info)
+    }
+    private func requests(_ s: Setup) -> [String] { s.c.state.goals!.first { $0.id == s.goalID }!.humanActions }
+    private let pick = "Choose what to archive in the app above"
+
+    /// The app and its request in one call: Send answers the request, as a typed reply to it does,
+    /// also after the lead reordered its list. The lead's inbox says which request it answers.
+    func testAnAppsSendAnswersTheRequestPostedWithIt() throws {
+        let s = try fixture()
+        let (entry, info) = try update(s, ["ledger_message": "Choose:\n\n" + block(try app(s).path, extra: ",\"action\":1,\"request\":\"Review the PR\""),
+                                          "human_actions": ["Review the PR", pick], "work_state": "human"])
+        XCTAssertNil(info["app_actions_dropped"])
+        let saved = try XCTUnwrap(blocks(entry).first)
+        XCTAssertEqual(saved.request, pick, "the host writes the request the index names; an agent's own is replaced")
+        XCTAssertNotNil(saved.snapshot)
+        try update(s, ["human_actions": [pick, "Review the PR"]])
+        XCTAssertEqual(s.c.inlineAppRequest(s.goalID, block: saved), pick)
+
+        let message = try InlineApp.resultMessage(text: "My choices", dataJSON: #"{"archive":["old"]}"#)
+        try s.c.answerHumanAction(s.goalID, action: pick, text: message, requestID: UUID().uuidString)
+        XCTAssertEqual(requests(s), ["Review the PR"], "only the app's request closes")
+        let reply = s.c.goalLedger(s.goalID).last!
+        XCTAssertEqual(reply.kind, "reply"); XCTAssertEqual(reply.quotedAction, pick); XCTAssertEqual(reply.body, message)
+        let inbox = try XCTUnwrap(s.c.state.supervisorUpdates?.last { $0.goalID == s.goalID })
+        XCTAssertEqual(inbox.kind, "Human action reply")
+        XCTAssertTrue(inbox.detail.contains(pick) && inbox.detail.contains("ymux-app-result"), inbox.detail)
+        XCTAssertNil(s.c.inlineAppRequest(s.goalID, block: saved), "answered: a second Send is an ordinary reply")
+    }
+
+    /// An app posted after its request names it in the current list; when the request is gone the
+    /// app's Send is an ordinary reply and no other request closes. An index that names no request
+    /// is reported to the lead, and an app without `action` answers none.
+    func testAnAppLinksOnlyToARequestThatsOpen() throws {
+        let s = try fixture()
+        try update(s, ["human_actions": ["Review the PR", pick], "work_state": "human"])
+        let later = try XCTUnwrap(blocks(try update(s, ["ledger_message": block(try app(s).path, extra: ",\"action\":1")]).entry).first)
+        XCTAssertEqual(later.request, pick)
+        try update(s, ["human_actions": ["Review the PR", "Choose again in the new app"]])
+        XCTAssertNil(s.c.inlineAppRequest(s.goalID, block: later), "the request it answered was replaced")
+
+        let (wrong, info) = try update(s, ["ledger_message": block(try app(s, "b.html").path, extra: ",\"action\":5") + "\n\n" + block(try app(s, "c.html").path)])
+        XCTAssertEqual(blocks(wrong).map(\.request), [nil, nil])
+        XCTAssertEqual(info["app_actions_dropped"] as? [String], ["app 0: action must be the index of a line in human_actions; its Send is an ordinary reply"])
+        XCTAssertNil(s.c.inlineAppRequest(s.goalID, block: blocks(wrong)[1]))
+        XCTAssertEqual(requests(s), ["Review the PR", "Choose again in the new app"])
+    }
+
+    /// The Mac showing a remote goal's app: Send answers the request on the host that owns the goal.
+    func testARemoteGoalsAppAnswersItsRequestOnItsHost() async throws {
+        let s = try fixture()
+        let entry = try update(s, ["ledger_message": block(try app(s).path, extra: ",\"action\":0"), "human_actions": [pick, "Other"], "work_state": "human"]).entry
+        let link = Link()
+        let host = RemoteHost(config: RemoteHostConfig(id: "apps-host", name: "Coder", command: "x"), cacheDirectory: s.root.appendingPathComponent("mac-cache"),
+                              baseSettings: { Settings() }, connector: link.connector(HostService(model: s.c, hostName: "coder", ymuxVersion: "9.9.9")))
+        host.start(); defer { host.stop() }
+        await eventually("connected") { host.link == .connected && host.view.goalLedger(s.goalID).contains { $0.id == entry.id } }
+        let mirrored = try XCTUnwrap(InlineApp.fences(in: host.view.goalLedger(s.goalID).first { $0.id == entry.id }!.body).first?.block)
+        let request = try XCTUnwrap(host.inlineAppRequest(s.goalID, block: mirrored))
+        try host.answerHumanAction(s.goalID, action: request, text: "From the app", requestID: UUID().uuidString)
+        await eventually("answered on the host") { self.requests(s) == ["Other"] }
+        XCTAssertEqual(s.c.goalLedger(s.goalID).last?.quotedAction, pick)
     }
 
     // MARK: Host API

@@ -229,7 +229,7 @@ struct InboxRail: View {
                     .id(item.id)
             }
             if !over, !inbox.isAway, item.id == inbox.current?.id, let host = inbox.host(item), let denied = inbox.deniedCall(item) {
-                DeniedCallView(model: host, goalID: goalID, action: action, request: denied, decline: { inbox.answer($0, for: item) }).id(item.id)
+                DeniedCallView(model: host, goalID: goalID, request: denied, decline: { inbox.answer($0, for: item) }).id(item.id)
             }
         case .attention(let sessionID, let attentionID):
             if let host = inbox.host(item), let request = host.view.attention.first(where: { $0.id == attentionID }) {
@@ -552,7 +552,7 @@ struct InboxActionText: View {
             }
         } else {
             HStack(alignment: .top, spacing: 6) {
-                Text(LedgerMarkdown.attributedInline(action)).font(.title3.weight(.medium)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).tint(theme.inboxInk(.link, over: backdrop))
+                GoalMentionText(action, model: host).font(.title3.weight(.medium)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).tint(theme.inboxInk(.link, over: backdrop))
                     .environment(\.openURL, OpenURLAction { url in
                         if ReviewLinks.open(url) { return .handled }
                         if let safe = LedgerMarkdown.linkURL(url.absoluteString) { LocalLinks.openGoalLink(safe, model: host, goalID: goalID) }
@@ -595,7 +595,7 @@ struct InboxProblem: View {
     var body: some View {
         if let goal = host.view.goal(goalID), let problem = goal.backgroundProblems?.first(where: { $0.key == key }) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(problem.reason).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Text(GoalMentionHosts.shared.titles(in: problem.reason, on: host)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 HStack(spacing: 6) {
                     // Nothing else reaches a lead that isn't connected (#405, #406).
                     if host.view.leadNeedsTerminal(goal) {

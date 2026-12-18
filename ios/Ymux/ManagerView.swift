@@ -3,8 +3,8 @@ import YmuxProtocol
 
 /// The Manager tab (#280): the Mac's goal manager page on the phone, laid out as a goal is
 /// (`GoalView`). Its discussion, a reply box that messages the goal manager (or steers it
-/// while it works), and Clear in the toolbar and its ⋯ menu, which empties the discussion and starts the
-/// goal manager a new conversation. Shown when the Mac lists `managerDiscussion`.
+/// while it works), and Clear in the toolbar and its ⋯ menu, which starts the goal manager a new
+/// conversation; the Mac keeps the old one in Past Sessions (#479). Shown when the Mac lists `managerDiscussion`.
 struct ManagerView: View {
     let model: AppModel
     @State private var draft = ""
@@ -16,6 +16,7 @@ struct ManagerView: View {
     @State private var shown = DiscussionWindow.page
     @State private var loadingOlder = false
     @State private var editing: HostClient.Command?
+    @State private var path: [String] = []
     @FocusState private var composing: Bool
 
     private var manager: HostAPI.ManagerState? { model.manager }
@@ -23,7 +24,7 @@ struct ManagerView: View {
     private var queued: [HostClient.Command] { model.queue.filter(\.isManager) }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
@@ -69,6 +70,7 @@ struct ManagerView: View {
             .safeAreaInset(edge: .bottom) { if manager != nil { composer } }
             .navigationTitle("Goal manager")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: String.self) { GoalView(model: model, goalID: $0).toolbar(.hidden, for: .tabBar) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { ConnectionButton(model: model) }
                 if manager != nil {
@@ -78,7 +80,7 @@ struct ManagerView: View {
                             .accessibilityIdentifier("managerClear")
                             .disabled(clearBlocker != nil)
                         Menu {
-                            Button("Clear Goal Manager", role: .destructive, action: clearConversation)
+                            Button("Clear Goal Manager", action: clearConversation)
                                 .disabled(clearBlocker != nil)
                             if let clearBlocker { Text(clearBlocker) }
                         } label: { Label("Goal manager actions", systemImage: BarSymbol.more) }
@@ -113,6 +115,7 @@ struct ManagerView: View {
                 }
             }
         }
+        .opensGoals(model) { if path.last != $0 { path.append($0) } }
     }
 
     private var clearBlocker: String? { model.managerClearBlocker }

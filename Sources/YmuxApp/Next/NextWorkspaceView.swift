@@ -76,7 +76,7 @@ struct NextWorkspaceView: View {
         let localSelection: WorkspaceUIState.WindowSelection
         let remoteHostID: String?
         let remoteSelection: WorkspaceUIState.WindowSelection?
-        let managerTab: ManagerTab
+        let conversationTab: ConversationTab
         let inspectorShown: Bool
         let agentPanel: AgentPanelMemory
     }
@@ -99,8 +99,9 @@ struct NextWorkspaceView: View {
     @State private var goalTabsWidth: CGFloat = 310
     @State private var tab: GoalTab = .discussion
     @State private var discussionReveal: GoalDiscussionReveal?
-    /// The goal manager page's tab (#280); it opens on the discussion.
-    @State private var managerTab: ManagerTab = .discussion
+    /// The goal manager's (#280) or quick chat's tab; either page opens on its discussion.
+    @State private var conversationTab: ConversationTab = .discussion
+    @State private var pastSessions = PastSessionsBrowsers()
     @State private var clearingConversations: Set<SessionDiscussionKind> = []
     /// The tab each goal was left on in this window, which it opens on again (#197).
     @State private var goalTabs = GoalTabMemory()
@@ -298,10 +299,12 @@ struct NextWorkspaceView: View {
             commands.keyboard.escape = {
                 if agentPanelMode != .agent { agentPanelMode = .agent; return true }
                 if inbox.active { exitInbox(); return true }
+                // Back to the list from a past conversation (#479).
+                if conversationTab == .pastSessions, let past = pastSessions(on: destination), past.reading != nil { past.reading = nil; return true }
                 return false
             }
-            // ⌘R on the manager's Routing tab returns to its Discussion and reply box (#345).
-            commands.keyboard.revealsReply = { destination == .manager && managerTab != .discussion && model.view.topManager != nil }
+            // ⌘R on the manager's or quick chat's other tabs returns to the Discussion and its reply box (#345).
+            commands.keyboard.revealsReply = { conversationTab != .discussion && (destination == .quickChat || destination == .manager && model.view.topManager != nil) }
         }
         .onDisappear {
             if inbox.active { exitInbox() }
@@ -353,9 +356,10 @@ struct NextWorkspaceView: View {
                 case .goal(let id): workspace.selectGoal(id, on: pageModel); PerfMarks.mark("selected")
                 case .review(let id, _): workspace.selectGoal(id, on: pageModel)
                 case .manager:
-                    managerTab = .discussion
+                    conversationTab = .discussion
                     if let id = workspaceView.topManager?.id { model.ui.openConversation(id) }
                 case .quickChat:
+                    conversationTab = .discussion
                     if let id = workspaceView.quickChat?.id { model.ui.openConversation(id) }
                     else if workspaceView.quickChatProject != nil, model.view.canStartNewWork { model.ui.perform { _ = try await model.ui.openQuickChat() } }
                 default: break
@@ -446,7 +450,7 @@ struct NextWorkspaceView: View {
         let discussion = GoalDiscussion(entries: entries, openActions: goal.humanActions)
         let thread = NextThreadHTML.thread(pageModel, goal: goal, entries: entries, discussion: discussion)
         PerfMarks.mark("web.prepare")
-        let started = commands.discussion.show(identity: id, thread: thread, entryCount: discussion.entryCount, assets: pageModel.goalLedgerURL(id)?.deletingLastPathComponent()) {
+        let started = commands.discussion.show(identity: id, thread: thread, entryCount: discussion.entryCount, assets: pageModel.goalLedgerURL(id)?.deletingLastPathComponent(), host: pageModel) {
             // A later pick, or a move elsewhere meanwhile, wins.
             if request == showRequest, sidebarSelection == value { destination = value }
         }
@@ -483,8 +487,8 @@ struct NextWorkspaceView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .keyboardRegion(.review)
             case .overview: NextCanvas(model: model, scope: .all)
-            case .manager: NextManagerPage(model: model, tab: $managerTab, clear: { try await runClearConversation(.goalManager) })
-            case .quickChat: NextQuickChatPage(model: model, clear: { try await runClearConversation(.quickChat) })
+            case .manager: NextManagerPage(model: model, tab: $conversationTab, past: pastSessions.goalManager, clear: { try await runClearConversation(.goalManager) }, restored: showRestored)
+            case .quickChat: NextQuickChatPage(model: model, tab: $conversationTab, past: pastSessions.quickChat, clear: { try await runClearConversation(.quickChat) }, restored: showRestored)
             case .scheduledGoals: NextScheduledGoalsPage(model: model)
             case .project(let id): NextProjectPage(model: model, projectID: id, destination: $destination)
             case .newGoal, nil:
@@ -495,6 +499,15 @@ struct NextWorkspaceView: View {
                 }
             }
         }
+    }
+
+    private func pastSessions(on destination: Destination?) -> PastSessionsBrowser? {
+        destination == .manager ? pastSessions.goalManager : destination == .quickChat ? pastSessions.quickChat : nil
+    }
+    /// A restored conversation is the current one: show it, ready for a reply.
+    private func showRestored() {
+        conversationTab = .discussion
+        commands.keyboard.focus(.reply)
     }
 
     private var title: String {
@@ -578,8 +591,15 @@ struct NextWorkspaceView: View {
 
     // The middle pane can reach 380 pt even in a wide window with both side panes open.
     private var compactGoalTabs: Bool { detailWidth < 480 }
+    private var showsConversationTabs: Bool { destination == .quickChat || destination == .manager && workspaceView.topManager != nil }
     private var toolbarLayout: (titleWidth: CGFloat, compactStatus: Bool) {
         let goal = goalHead
+        if showsConversationTabs {
+            // The tabs stay; then Clear and ⋯ beside a readable title, or else their overflow chevron.
+            let available = detailWidth - goalTabsWidth - 48
+            let budget = available >= 160 ? available - 80 : available - 36
+            return (min(360, max(20, (budget / 16).rounded(.down) * 16)), false)
+        }
         if goal == nil {
             guard let guide = review?.guide, guide.hiddenAt == nil, guide.removedAt == nil else { return (360, false) }
         }
@@ -616,12 +636,15 @@ struct NextWorkspaceView: View {
             }
             if #available(macOS 26.1, *) { tabs.visibilityPriority(.high) } else { tabs }
         }
-        if destination == .manager, workspaceView.topManager != nil {
-            ToolbarItem(placement: .principal) {
-                Picker("View", selection: $managerTab) {
-                    ForEach(ManagerTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        if showsConversationTabs {
+            let tabs = ToolbarItem(placement: .principal) {
+                Picker("View", selection: $conversationTab) {
+                    ForEach(ConversationTab.all(destination == .manager ? .goalManager : .quickChat), id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .transformEnvironment(\.controlSize) { if compactGoalTabs { $0 = .small } }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { goalTabsWidth = $0 }
             }
+            if #available(macOS 26.1, *) { tabs.visibilityPriority(.high) } else { tabs }
         }
         // Goal actions sit at the middle pane's trailing edge, away from the centred tabs (#108).
         if #available(macOS 26.0, *) { ToolbarSpacer(.flexible, placement: .primaryAction) }
@@ -891,8 +914,8 @@ struct NextWorkspaceView: View {
                 } else if review == nil { NSSound.beep(); return }
             case .agent: showInspector = true
             case .reply:
-                // The manager's Routing tab has no reply box; reveal Discussion first (#345).
-                if destination == .manager { managerTab = .discussion }
+                // Only Discussion has the reply box (#345).
+                if destination == .manager || destination == .quickChat { conversationTab = .discussion }
                 // ⌘R again in a goal's reply box: answer its next request (#228).
                 if keyboard.replyBoxFocused, let goal { GoalActions.cycleReplyTarget(pageModel, goal.id); return }
             }
@@ -985,7 +1008,7 @@ struct NextWorkspaceView: View {
         let place = currentPlace(), remote = pageModel as? RemoteHost
         inboxOrigin = InboxOrigin(place: place, columns: columns, sidebarSelection: sidebarSelection,
                                   localSelection: workspace.selection(on: model), remoteHostID: remote?.config.id,
-                                  remoteSelection: remote?.ui.windowSelection, managerTab: managerTab,
+                                  remoteSelection: remote?.ui.windowSelection, conversationTab: conversationTab,
                                   inspectorShown: showInspector, agentPanel: agentPanel)
         commands.keyboard.history.enterInbox(from: place)
         inbox.enter(local: local, scope: scope)
@@ -1021,7 +1044,7 @@ struct NextWorkspaceView: View {
                 // A buffered sidebar pick can highlight a different row from the page.
                 restoredSidebarSelection = sidebarSelection != origin.sidebarSelection && origin.sidebarSelection != target.destination
                 sidebarSelection = origin.sidebarSelection
-                managerTab = origin.managerTab
+                conversationTab = origin.conversationTab
                 setInspectorForNavigation(origin.inspectorShown)
                 agentPanel = origin.agentPanel
                 // Back can restore the preference without changing the visible panel.
@@ -2498,7 +2521,7 @@ extension NextWorkspaceView {
         manager.threadID = ""
         model.state.sessions.append(manager)
         await check("manager_discussion")
-        managerTab = .routing
+        conversationTab = .routing
         await check("manager_routing")
         var aside = Session(projectID: project.id, title: "Side chat", workspace: project.path)
         aside.sideChatGoalID = plan.id; aside.standalone = true
@@ -2793,6 +2816,40 @@ extension NextWorkspaceView {
         if PerfProbe.enabled {
             PerfProbe.sidebarSelect = { sidebarSelection = .goal($0) }
             await PerfProbe.run(model: model) { destination = .goal($0); tab = .discussion }; return
+        }
+        if PastSessionsCapture.enabled {
+            await PastSessionsCapture.run(out: out) { command, value in
+                let past = pastSessions(on: destination)
+                switch command {
+                case "manager": destination = .manager
+                case "quick": destination = .quickChat
+                case "overview": destination = .overview
+                case "tab": conversationTab = ConversationTab(rawValue: value) ?? .discussion
+                case "search": past?.query = value
+                case "select": past?.move(Int(value) ?? 1)
+                case "open": past?.readSelected()
+                case "back": past?.reading = nil
+                case "restore":
+                    guard let past, let id = past.reading?.session.id else { return false }
+                    do { try await past.restore(id, model); showRestored() } catch { try? error.localizedDescription.write(to: out.appendingPathComponent("error.txt"), atomically: true, encoding: .utf8); return false }
+                case "send": _ = destination == .manager ? try? await model.messageGoalManager(value) : try? await model.messageQuickChat(value)
+                case "delete": past.flatMap { past in past.sessions?.first { $0.id == past.selected } }.map { past?.deleting = .init(sessions: [$0]) }
+                case "alert": return PastSessionsCapture.clickAlert(value, text: out.appendingPathComponent("alert.txt"))
+                case "theme": model.state.settings.theme = value
+                // The menu's Find and Reply, and Escape, as the keyboard sends them.
+                case "find": NotificationCenter.default.post(name: .discussionFind, object: DiscussionFindOperation.open)
+                case "reply": commands.send(.focus(.reply))
+                case "escape": _ = commands.keyboard.escape?()
+                case "state":
+                    let responder = PastSessionsCapture.window?.firstResponder
+                    let text = (responder as? NSTextView).map { ($0.delegate as? NSTextField)?.placeholderString ?? $0.accessibilityLabel() ?? "" } ?? ""
+                    try? "tab=\(conversationTab.rawValue) reading=\(past?.reading?.session.title ?? "-") query=\(past?.query ?? "-") focus=\(responder.map { String(describing: type(of: $0)) } ?? "-") \(text) title=\(model.restoreBlocker(past?.kind ?? .quickChat) ?? "restorable") entries=\(past?.kind == .goalManager ? model.view.managerDiscussion.count : model.view.quickChatDiscussion.count)\n".write(to: out.appendingPathComponent("state.txt"), atomically: true, encoding: .utf8)
+                    return true
+                default: return false
+                }
+                await H.wait(1.5); return true
+            }
+            return
         }
         if ProcessInfo.processInfo.environment["YMUX_CAPTURE_INLINE_APPS"] != nil {
             await InlineAppCapture.run(model, out: out) { destination = $0; if case .goal = $0 { tab = .discussion } }; return

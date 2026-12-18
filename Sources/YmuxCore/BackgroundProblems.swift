@@ -216,9 +216,34 @@ extension GoalCheck {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.backgroundReconcileQueued = false
+                self.reconcileBackgroundGoalsWithProjection()
+            }
+        }
+    }
+
+    /// Runs `reconcileBackgroundGoals` for a change, with the sidebar's projection it reads. While
+    /// the user types, that projection waits for a pause in typing, or at most `ViewRefresh.maxDelay`
+    /// (#121); reconciling at once would rebuild it after every agent's change and undo that wait
+    /// (#485). So the reconcile waits with it, and runs right after its next rebuild.
+    func reconcileBackgroundGoalsWithProjection() {
+        guard hasBackgroundGoalState else { backgroundReconcileWaits = false; return }
+        guard projection.isStale, viewRefresh.typing else { backgroundReconcileWaits = false; reconcileBackgroundGoals(); return }
+        if !backgroundReconcileFollowsProjection {
+            backgroundReconcileFollowsProjection = true
+            projection.addRebuildHandler { [weak self] in
+                guard let self, self.backgroundReconcileWaits else { return }
+                self.backgroundReconcileWaits = false
                 self.reconcileBackgroundGoals()
             }
         }
+        backgroundReconcileWaits = true
+        // As the run-loop observer would: rebuilds now if it has waited long enough, else checks again at a pause.
+        projection.applyIfStale(deferringWhileTyping: true)
+    }
+
+    /// Whether any goal is in Background or has its problems stored: otherwise there's nothing to reconcile.
+    var hasBackgroundGoalState: Bool {
+        (state.goals ?? []).contains { $0.background == true || $0.backgroundProblems != nil || $0.dismissedBackgroundProblemKeys != nil }
     }
 
     public var canDismissBackgroundProblems: Bool { true }
@@ -245,13 +270,15 @@ extension GoalCheck {
     /// occurrence (another failed turn) has a new key. When the last
     /// problem goes, an entry says the goal went back to Background. Returns whether it changed anything.
     @discardableResult public func reconcileBackgroundGoals(now: Date = Date()) -> Bool {
+        let began = ProcessInfo.processInfo.systemUptime
+        defer { perfCounters.record("reconcileBackgroundGoals", since: began) }
         do { return try reconcileBackgroundGoals(now: now, dismissal: nil) }
         catch { errorMessage = "Background goals: " + error.localizedDescription; return false }
     }
 
     /// Save the dismissal, presentation, and history together so they agree after relaunch.
     private func reconcileBackgroundGoals(now: Date, dismissal: (rootID: String, key: String)?) throws -> Bool {
-        guard let goals = state.goals, goals.contains(where: { $0.background == true || $0.backgroundProblems != nil || $0.dismissedBackgroundProblemKeys != nil }) else { return false }
+        guard hasBackgroundGoalState, let goals = state.goals else { return false }
         let view = self.view
         // Each goal's phase and busy signal, as the sidebar computed them for this change (one
         // pass over each family), rather than computing them again here.
@@ -260,6 +287,8 @@ extension GoalCheck {
         let checkSources = Dictionary(goals.enumerated().compactMap { index, goal in goal.checkRetryFailureKey.map { ($0, index) } },
                                       uniquingKeysWith: { first, _ in first })
         var updated = goals, alerts: [(goalID: String, entry: GoalLedgerEntry)] = []
+        // Whether `updated` differs from `goals`: comparing every goal again at the end costs more.
+        var changed = false
         for (i, goal) in goals.enumerated() where goal.background == true || goal.backgroundProblems != nil || goal.dismissedBackgroundProblemKeys != nil {
             let open = goal.parentGoalID == nil && goal.background == true && goal.status == "active"
             let summary = open ? summaries[goal.id] : nil
@@ -277,7 +306,7 @@ extension GoalCheck {
                 row.since = since ?? now
                 next.append(row)
                 if since == nil { added.append(row) }
-                if let source, announced == nil { updated[source].checkRetryFailureAnnouncedAt = row.since }
+                if let source, announced == nil { updated[source].checkRetryFailureAnnouncedAt = row.since; changed = true }
             }
             var g = updated[i]
             if let dismissedNow {
@@ -311,9 +340,9 @@ extension GoalCheck {
                     g.ledgerEntries?.append(GoalLedgerEntry(author: "ymux", authorID: "ymux", kind: "status", body: body, createdAt: now))
                 }
             }
-            updated[i] = g
+            if g != updated[i] { updated[i] = g; changed = true }
         }
-        guard updated != goals else { return false }
+        guard changed else { return false }
         let before = state.goals
         state.goals = updated
         do { try persist(dismissal == nil ? "goal.background_problems" : "goal.background_problem_dismissed") }

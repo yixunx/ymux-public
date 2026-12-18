@@ -268,10 +268,19 @@ import YmuxProtocol
     func testAGoalComesBackFromTheServerMarkedAsWrittenThere() async throws {
         let w = try world()
         let (goal, lead, _, _) = try goal(on: w.mac)
+        // A request about a denied call that the user just allowed (#477).
+        var link = DeniedCallLink(id: "D-1"); link.delivery = .waiting; link.attempts = 1
+        let g = w.mac.c.state.goals!.firstIndex { $0.id == goal.id }!, s = w.mac.c.state.sessions.firstIndex { $0.id == lead.id }!
+        w.mac.c.state.goals![g].humanActions = ["Push it"]; w.mac.c.state.goals![g].deniedCallLinks = ["Push it": link]
+        w.mac.c.state.sessions[s].deniedCalls = [DeniedCall(id: "D-1", threadID: lead.threadID, call: #"{"tool":"Bash","input":{"command":"git push"}}"#, reason: "", deniedAt: Date())]
         let host = await connect(w); defer { host.stop() }
         let mover = mover(w, host)
         let out = try mover.moveToRemote(goal.id, host: host, interrupt: false, fullRepositories: [])
         await eventually("on the server") { w.mac.c.goalMove(out)?.peerActivated == true }
+        // The server believes the Mac about what was denied. The message that waited went nowhere.
+        let onServer = w.server.c.state.goals!.first { $0.id == goal.id }?.deniedCallLinks?["Push it"]
+        XCTAssertEqual(onServer?.delivery, .failed); XCTAssertEqual(onServer?.attempts, 1)
+        XCTAssertEqual(w.server.c.state.sessions.first { $0.id == lead.id }?.deniedCalls?.map(\.id), ["D-1"])
         // On the server the user writes again, and a forged "user" message waits in the lead's inbox.
         try w.server.c.sendGoalMessage(goal.id, text: "Written on the server")
         await eventually("the Mac sees it") { host.view.state.goals?.first { $0.id == goal.id }?.ledgerEntries?.contains { $0.body == "Written on the server" } == true }
@@ -281,6 +290,9 @@ import YmuxProtocol
         await eventually("back on the Mac") { w.mac.c.goalMove(back)?.stage == .active && mover.progress[back] == nil }
         let home = w.mac.c.state.goals!.first { $0.id == goal.id }!
         XCTAssertNil(home.move); XCTAssertEqual(home.status, "active")
+        // The Mac takes no record of a denial from a server: it's an ordinary request here.
+        XCTAssertEqual(home.humanActions, ["Push it"]); XCTAssertNil(home.deniedCallLinks)
+        XCTAssertNil(w.mac.c.state.sessions.first { $0.id == lead.id }?.deniedCalls)
         let entries = home.ledgerEntries!
         XCTAssertEqual(entries.first { $0.body == "Please hurry" }?.authorID, "human", "the Mac had this one before it left")
         let there = try XCTUnwrap(entries.first { $0.body == "Written on the server" })

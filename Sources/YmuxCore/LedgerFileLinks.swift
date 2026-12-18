@@ -50,6 +50,16 @@ extension LedgerMarkdown {
         return nil
     }
 
+    /// Review text and older posts can still contain raw folder paths. Keep this
+    /// fallback local to Markdown so it doesn't change URL validation or code links.
+    static func markdownLinkURL(_ target: String) -> URL? {
+        guard target.hasPrefix("/"), !target.hasPrefix("//") else { return linkURL(target) }
+        guard let decoded = target.removingPercentEncoding, let path = normalizedFileLinkPath(decoded) else { return nil }
+        var directory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue else { return nil }
+        return encodedFileLink(path)
+    }
+
     // These characters keep the generated destination literal inside Markdown.
     private static let markdownPathCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/")
 

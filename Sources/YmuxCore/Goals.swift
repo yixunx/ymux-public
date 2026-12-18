@@ -608,7 +608,7 @@ public enum GoalAttentionKind: String {
         let editedDescriptionID = previousGoal.map { $0.detail != goal.detail } == true ? goal.syncLedgerDescription(now: now) : nil
         let ledgerCount = goal.ledgerEntries?.count ?? 0
         let previous = state
-        recordGoalLedgerUpdate(&goal, previous: previousGoal ?? goal, message: ledgerMessage, now: now)
+        recordGoalLedgerUpdate(&goal, previous: previousGoal ?? goal, message: ledgerMessage, requests: Self.appRequests(args, goal: goal), now: now)
         if goal.managerID == managerID, let lead = goalOwner(previousGoal ?? goal),
            let last = goal.ledgerEntries?.indices.last, last >= ledgerCount {
             let earlier = goal.ledgerEntries![..<last]
@@ -680,13 +680,23 @@ public enum GoalAttentionKind: String {
         scheduleGoalWork(id)
     }
     public func setGoalStatus(_ id: String, status: String, until: Date? = nil, now: Date = Date()) throws {
+        try changeGoalStatus(id, status: status, until: until, now: now, followUp: nil)
+    }
+
+    /// A lead's follow-up is part of the same snapshot as Reopen, before any wake or RPC.
+    func changeGoalStatus(_ id: String, status: String, until: Date? = nil, now: Date = Date(),
+                          followUp: (source: Goal, message: SupervisorUpdate, callID: String)?) throws {
         try ensureGoalNotMoving(id)
         guard ["active", "snoozed", "done"].contains(status), let i = state.goals?.firstIndex(where: { $0.id == id }) else { throw YmuxError.message("Unknown goal or status") }
         if status == "snoozed", until == nil || until! <= now { throw YmuxError.message("Choose a future snooze time") }
         if status == "done" { try validateGoalCompletion(id) }
         if status == "active", goalAncestors(id)?.contains(where: { $0.status == "done" }) == true { throw YmuxError.message("Reopen the parent goal before reopening this subgoal") }
         let before = state
-        if state.goals?[i].status != status { appendGoalLedgerEvent(id, body: status == "done" ? Goal.closedByUserEntry : status == "snoozed" ? "Snoozed the goal until " + until!.formatted(date: .abbreviated, time: .shortened) + "." : "Reopened or resumed the goal.", now: now) }
+        let reopening = status == "active" && state.goals?[i].status == "done"
+        if let followUp {
+            appendGoalLedgerEvent(followUp.source.id, body: "Reopened side goal \(state.goals![i].discussionLink).", now: now, bySystem: true)
+            appendGoalLedgerEvent(id, body: "Reopened by goal \(followUp.source.discussionLink) for a follow-up.", now: now, bySystem: true, reopenCallID: followUp.callID)
+        } else if state.goals?[i].status != status { appendGoalLedgerEvent(id, body: status == "done" ? Goal.closedByUserEntry : status == "snoozed" ? "Snoozed the goal until " + until!.formatted(date: .abbreviated, time: .shortened) + "." : "Reopened or resumed the goal.", now: now) }
         if status == "done", state.goals?[i].status != "done" {
             state.goals?[i].completedAt = now
             // Closing a goal cancels its requests for local tasks (#313); the Mac stops a running one.
@@ -699,6 +709,18 @@ public enum GoalAttentionKind: String {
         state.goals?[i].revision += 1; state.goals?[i].updatedAt = now
         // A send under way settles by itself.
         if state.goals?[i].reviewState != "sending" { state.goals?[i].reviewState = "none" }
+        if reopening { restoreLeadOnReopen(i, now: now) }
+        if var message = followUp?.message {
+            // Requests from the closed round stay in its discussion, not in Needs you.
+            state.goals?[i].humanActions = []
+            state.goals?[i].pruneActionChoices()
+            state.goals?[i].workState = "agent"
+            // Before a first assignment or during replacement, ensureGoalOwner binds
+            // goal-addressed mail to the next lead. Never wake the outgoing lead.
+            message.managerID = goalOwner(state.goals![i])?.id ?? ""
+            if state.supervisorUpdates == nil { state.supervisorUpdates = [] }
+            state.supervisorUpdates?.append(message)
+        }
         if status == "active" { queueGoalReview(id, reason: "Goal resumed"); queueDescendantReviews(id, reason: "Parent resumed; reconcile held evidence") }
         if let parent = state.goals?[i].parentGoalID { queueGoalReview(parent, reason: "Subgoal status changed", evidence: true) }
         if status == "done" {
@@ -756,8 +778,11 @@ public enum GoalAttentionKind: String {
         expireClaudeStartingTurns(now: now)
         // A check ask in a maintenance wake would fail (#412): the check stays due until a full wake.
         let fullyAwake = systemFullyAwake?() != false
-        for goal in state.goals ?? [] {
-            guard let i = state.goals?.firstIndex(where: { $0.id == goal.id }) else { continue }
+        for (position, goal) in (state.goals ?? []).enumerated() {
+            // Goals keep their places in this loop; look further only if one moved (#485).
+            let i: Int
+            if let goals = state.goals, goals.indices.contains(position), goals[position].id == goal.id { i = position }
+            else if let found = state.goals?.firstIndex(where: { $0.id == goal.id }) { i = found } else { continue }
             if goal.status == "snoozed", let until = goal.snoozedUntil, until <= now {
                 state.goals?[i].status = "active"; state.goals?[i].snoozedUntil = nil
                 queueGoalReview(goal.id, reason: "Snooze ended"); queueDescendantReviews(goal.id, reason: "Parent snooze ended"); changed = true
@@ -766,7 +791,7 @@ public enum GoalAttentionKind: String {
             let waitsOnUser = goal.automaticOwner == true && goalWorkState(goal) == .human
             let activeWork = goalWork(goal)
             let checksMayWake = goal.automaticOwner != true || (goalWorkState(goal) != .agent && dueCheckBlockers(goal).isEmpty)
-            let lead = state.sessions.first { $0.id == goal.managerID }
+            let lead = stateCaches.sessionPositions(state.sessions)[goal.managerID].map { state.sessions[$0] }
             let leadIsFree = state.goals?[i].reviewState == "none" && lead?.activity == "Idle" && lead?.activeTurn == nil && !inFlight.contains(goal.managerID)
             for j in goal.checks.indices where checksMayWake && fullyAwake && goal.checks[j].nextCheck <= now {
                 var check = goal.checks[j]
@@ -1121,11 +1146,18 @@ public enum GoalAttentionKind: String {
     static func callActions(_ args: Object) -> [String]? {
         (args["human_actions"] as? [String])?.map { LedgerMarkdown.linkingLocalPaths($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
+    /// What an app's `action` in the call's `ledger_message` names (#484): the call's
+    /// `human_actions` line by line, or the goal's list when the call has none, each only while it's open.
+    static func appRequests(_ args: Object, goal: Goal) -> [String] {
+        (callActions(args) ?? goal.humanActions).map { goal.humanActions.contains($0) ? $0 : "" }
+    }
     /// The call's `denied_calls` (#477), for a goal as it was before the call or as it's being changed.
     private func parseDeniedCalls(_ args: Object, goal: Goal) -> DeniedCallRules.Parsed {
         guard Self.offersDeniedCalls else { return .init() }
         return DeniedCallRules.parse(args["denied_calls"], actions: Self.callActions(args) ?? goal.humanActions, calls: view.deniedCalls(of: goal).map(\.call), previous: goal.deniedCallLinks)
     }
+    /// With `goal_link` (#478): the Markdown an agent pastes to mention the goal to the user.
+    private func linked(_ info: Object, _ goal: Goal) -> Object { info.merging(["goal_link": goal.discussionLink]) { $1 } }
     /// The `ymux_update_goal` arguments that change a goal's artifacts.
     static let artifactUpdateKeys = ["artifacts", "add_artifacts", "remove_artifacts", "finish_artifacts", "unfinish_artifacts", "pin_artifacts", "unpin_artifacts"]
     func goalTool(_ name: String, managerID: String, args: Object) throws -> Any {
@@ -1137,14 +1169,14 @@ public enum GoalAttentionKind: String {
             let after = string(args["after_id"]), limit = max(1, min(50, args["limit"] as? Int ?? 20))
             let matches = goalsReadable(by: managerID, status: status, query: string(args["query"])).filter { after.isEmpty || $0.id > after }
             let page = Array(matches.prefix(limit))
-            var result: Object = ["goals": page.map { otherGoalInfo(goalInfo($0), $0, reader: managerID) }, "next_id": matches.count > page.count ? page.last!.id as Any : NSNull()]
+            var result: Object = ["goals": page.map { linked(otherGoalInfo(goalInfo($0), $0, reader: managerID), $0) }, "next_id": matches.count > page.count ? page.last!.id as Any : NSNull()]
             if page.contains(where: { isOtherGoal($0, reader: managerID) }) { result["note"] = Self.otherGoalNote }
             return result
         case "ymux_read_goal":
             let goal = try goalForReading(string(args["goal_id"]), managerID: managerID)
             var info = otherGoalInfo(goalInfo(goal, details: true, afterWorkerID: string(args["after_worker_id"]), limit: args["limit"] as? Int ?? 20, afterChildID: string(args["after_child_id"]), evidenceBeforeID: string(args["evidence_before_id"]), evidenceSessionID: string(args["evidence_session_id"]), evidenceID: string(args["evidence_id"]), fullArtifactDescriptions: args["full_artifact_descriptions"] as? Bool ?? false, includeFinishedArtifacts: args["include_finished_artifacts"] as? Bool ?? false), goal, reader: managerID)
             if info["other_goal"] != nil { info["other_goal_note"] = Self.otherGoalNote }
-            return info
+            return linked(info, goal)
         case "ymux_read_goal_ledger":
             let goal = try goalForReading(string(args["goal_id"]), managerID: managerID)
             var page = try goalLedgerPage(goal.id, afterID: string(args["after_id"]), beforeID: string(args["before_id"]), limit: args["limit"] as? Int ?? 10)
@@ -1167,8 +1199,10 @@ public enum GoalAttentionKind: String {
             if !dropped.isEmpty { info["action_choices_dropped"] = dropped }
             let denied = parsedDeniedCalls.dropped
             if !denied.isEmpty { info["denied_calls_dropped"] = denied }
+            let unlinked = (args["ledger_message"] as? String).map { InlineAppFiles.unlinkedActions(in: $0, requests: Self.appRequests(args, goal: goal)) } ?? []
+            if !unlinked.isEmpty { info["app_actions_dropped"] = unlinked }
+            if Self.omitsGoalID(args) { info = linked(info, goal) }
             if Self.omitsGoalID(args), goal.spunOffFrom != nil {
-                info["goal_link"] = goal.discussionLink
                 info["note"] = "Created. The goal's link was posted in your discussion."
             }
             return info
@@ -1239,7 +1273,7 @@ public enum GoalAttentionKind: String {
             tool("ymux_message_goal", "Queue a bounded instruction (up to 8,000 characters) directly to a goal you own or delegated, without occupying your conversation while it runs. It is manager evidence, not a new user permission. The goal coordinator handles it when eligible. A goal's lead can also message another active goal on this Mac by its goal_id: ymux delivers it to that goal's current lead, as agent evidence from your goal with your goal's ID and title, so its lead can answer the same way. Done, snoozed and paused goals aren't woken; goals on remote hosts can't be reached. reply_to: optional, the inbox message ID you are answering.", ["goal_id": text, "message": text, "reply_to": text], ["goal_id", "message"]),
             tool("ymux_list_goals", "List goals you own or delegated as compact summaries; a goal's lead lists every goal on this Mac, other leads' goals marked other_goal (read-only for you). Default active; status active/snoozed/done/all, optional title query. Summaries include sidebar_group and sidebar_order; sort within a parent/group by sidebar_order to inspect the visible order. API pagination stays ID-based: use next_id as after_id (limit 1–50).", ["status": text, "query": text, "after_id": text, "limit": integer]),
             tool("ymux_read_goal", "Read one of your owned or delegated goals (a goal's lead can read any goal on this Mac; another lead's goal is marked other_goal, read-only for you and agent evidence), its next steps, saved artifacts, guided reviews in their current order, and up to 20 compact session summaries. Read the discussion with ymux_read_goal_ledger and acknowledge contextual feedback through the inbox tools. worker_evidence indexes the goal's retained worker results newest first, the newest three as their beginning and end and older ones as short previews; they outlive inbox acknowledgement. Page older results using next_before_id as evidence_before_id; evidence_session_id keeps one session's results. An entry marked truncated is shortened here; pass its id as evidence_id to read that result whole. Inspect relevant sessions separately for current output; paginate workers using next_worker_id as after_worker_id and direct subgoals using next_child_id as after_child_id (limit, 1–20, sizes those two pages only). Artifact descriptions over 300 characters appear as description_preview; pass full_artifact_descriptions=true to read them whole. An artifact sent back without description keeps its saved one. artifacts lists current entries only; finished_artifact_count counts the finished ones (artifact_count counts both), and include_finished_artifacts=true lists them too as finished_artifacts. Fields named in unchanged_fields are identical to an earlier result in this conversation and are omitted.", ["goal_id": text, "after_worker_id": text, "after_child_id": text, "evidence_before_id": text, "evidence_session_id": text, "evidence_id": text, "full_artifact_descriptions": ["type": "boolean"], "include_finished_artifacts": ["type": "boolean"], "limit": integer], ["goal_id"]),
-            tool("ymux_update_goal", "Omit goal_id to create with title, description (the full request; the lead reads it first) and optional project_ids and provider/model/effort from ymux_list_models; ymux provisions the owner. For a lead this opens a side goal (see goal_id). Managers can set parent_goal_id. work_state is agent, human or external: human needs human_actions and external needs external_checks in the same call, unless the goal already has one. Update your active goal with goal_id/expected_revision (latest revision from ymux_read_goal, ymux_update_goal or inbox goals). Lead or manager can change fresh_lead and fresh_lead_threshold (100k–2M tokens). On delegated goals managers send these alone. A submanager explicitly assigned goal_id creates children of that goal automatically; never infer parentage from reporting relationships. Existing parent links change only through ymux_set_goal_parent. Use ledger_message for a meaningful user-facing Markdown reply, material progress, decision, question or outcome (1–32000 characters). Omit ledger_message for automatic bookkeeping, unchanged active/waiting status or what a review comment's thread already says; consuming a review does not require a discussion post. Answer actual user replies even if the underlying status is unchanged. New human actions appear in the discussion automatically. Each human action is one line of Markdown: link what the user must open or review, e.g. [the PR](https://…) or [the report](/absolute/path/report.html) (wrap a path with spaces in <…>); ymux turns a file path into a link the user can click (an Obsidian link inside a vault), and the result shows the saved text. Omitted fields remain. project_ids is an ordered array of 0–20 distinct catalog project IDs; the first is primary. Set the actual work projects, independent of the manager home. An empty project_ids requests automatic routing; the routing owner chooses or creates a project before execution. Changing the primary replaces the owner after its current turn settles, preserving discussion and work. If owner_replacement_pending is true, end your turn immediately; include useful handoff context in ledger_message with the project update. Other empty arrays clear. Artifact entries have a title (1–200 chars), optional description (up to 2000 chars; omitted keeps an existing entry's), and exactly one url (HTTP(S) or obsidian://open?vault=...&file=...), path (absolute existing file, converted to an open link) or worktree (absolute path of a linked git worktree made with git worktree add). add_artifacts adds entries, or updates the entry with the same url or worktree in place; remove_artifacts removes entries by the url or worktree that ymux_read_goal shows. artifacts replaces the list of current entries; use it only to reorder or rewrite the list, and not together with add_artifacts/remove_artifacts. Never invent URLs. Read and acknowledge contextual inbox feedback before updating the goal; acknowledge_ids acknowledges messages you already read (for example in your prompt) in the same call. Returns the saved revision, state, human_actions, external_checks, owner_replacement_pending and artifact counts (plus only what changed when you change artifacts; see add_artifacts), not the whole goal; read it with ymux_read_goal when you need more. External checks need condition, check_method and ISO8601 next_check_at at least 60s in the future; incomplete checks become human clarification actions. Only the human closes a top-level goal (except agent-created subgoals and background goals, as your instructions say): set status=done only when ymux_read_goal shows agent_can_complete=true, and follow the goal completion rules in your instructions. Omit status to retain active state. Cannot resume/snooze goals.", ["goal_id": ["type": "string", "description": "The goal to update. A lead omits it only to open a side goal, as its instructions say."], "parent_goal_id": text,
+            tool("ymux_update_goal", "Omit goal_id to create with title, description (the full request; the lead reads it first) and optional project_ids and provider/model/effort from ymux_list_models; ymux provisions the owner. For a lead this opens a side goal (see goal_id). Managers can set parent_goal_id. work_state is agent, human or external: human needs human_actions and external needs external_checks in the same call, unless the goal already has one. Update your active goal with goal_id/expected_revision (latest revision from ymux_read_goal, ymux_update_goal or inbox goals). Lead or manager can change fresh_lead and fresh_lead_threshold (100k–2M tokens). On delegated goals managers send these alone. A submanager explicitly assigned goal_id creates children of that goal automatically; never infer parentage from reporting relationships. Existing parent links change only through ymux_set_goal_parent. Use ledger_message for a meaningful user-facing Markdown reply, material progress, decision, question or outcome (1–32000 characters). Omit ledger_message for automatic bookkeeping, unchanged active/waiting status or what a review comment's thread already says; consuming a review does not require a discussion post. Answer actual user replies even if the underlying status is unchanged. New human actions appear in the discussion automatically. Each human action is one line of Markdown: link what the user must open or review, e.g. [the PR](https://…) or [the report](/absolute/path/report.html) (wrap a path with spaces in <…>); ymux links existing folders in Finder and files in their vault or default app, and the result shows the saved text. Omitted fields remain. project_ids is an ordered array of 0–20 distinct catalog project IDs; the first is primary. Set the actual work projects, independent of the manager home. An empty project_ids requests automatic routing; the routing owner chooses or creates a project before execution. Changing the primary replaces the owner after its current turn settles, preserving discussion and work. If owner_replacement_pending is true, end your turn immediately; include useful handoff context in ledger_message with the project update. Other empty arrays clear. Artifact entries have a title (1–200 chars), optional description (up to 2000 chars; omitted keeps an existing entry's), and exactly one url (HTTP(S) or obsidian://open?vault=...&file=...), path (absolute existing file or folder, converted to an open link) or worktree (absolute path of a linked git worktree made with git worktree add). add_artifacts adds entries, or updates the entry with the same url or worktree in place; remove_artifacts removes entries by the url or worktree that ymux_read_goal shows. artifacts replaces the list of current entries; use it only to reorder or rewrite the list, and not together with add_artifacts/remove_artifacts. Never invent URLs. Read and acknowledge contextual inbox feedback before updating the goal; acknowledge_ids acknowledges messages you already read (for example in your prompt) in the same call. Returns the saved revision, state, human_actions, external_checks, owner_replacement_pending and artifact counts (plus only what changed when you change artifacts; see add_artifacts), not the whole goal; read it with ymux_read_goal when you need more. External checks need condition, check_method and ISO8601 next_check_at at least 60s in the future; incomplete checks become human clarification actions. Only the human closes a top-level goal (except agent-created subgoals and background goals, as your instructions say): set status=done only when ymux_read_goal shows agent_can_complete=true, and follow the goal completion rules in your instructions. Omit status to retain active state. Cannot resume/snooze goals.", ["goal_id": ["type": "string", "description": "The goal to update. A lead omits it only to open a side goal, as its instructions say."], "parent_goal_id": text,
                                                                                                                                  "background": ["type": "boolean", "description": "When creating a top-level goal the user asked to run in the background: it stays in Background unless it needs them, and its lead may close it. A lead may set this when creating a side goal."], "new_project": ["type": "boolean", "description": "Side goal only: the work goes in a new project, which its own lead creates. Omit project_ids."], "fresh_lead": freshLead, "fresh_lead_threshold": freshLeadThreshold, "expected_revision": integer, "provider": text, "model": text, "effort": text, "title": text, "description": ["type": "string", "description": "Only when creating (no goal_id): the goal's full text, up to 8000 characters, as New goal's description. It is the discussion's first entry."], "replace_description": ["type": "string", "description": "Replace the full description of an existing goal. Use ledger_message for progress."], "ledger_message": ["type": "string", "description": "Markdown for the goal discussion. When the user must decide many items one by one, it can show an interactive app: read ymux_guide with topic inline_apps first."], "project_ids": strings, "work_state": ["type": "string", "enum": ["agent", "human", "external"], "description": "Who moves the goal next. human requires human_actions (sent in this call, or already open on the goal); external requires external_checks; otherwise agent."], "human_actions": ["type": "array", "items": ["type": "string"], "description": "The goal's whole list of open requests to the user, one Markdown line each; it replaces the list and [] clears it. Send it in the call that sets work_state=human."], "action_choices": actionChoices, "denied_calls": deniedCalls, "artifacts": replaceArtifacts, "add_artifacts": addArtifacts, "remove_artifacts": strings, "finish_artifacts": finishArtifacts, "unfinish_artifacts": unfinishArtifacts, "pin_artifacts": pinArtifacts, "unpin_artifacts": unpinArtifacts, "external_checks": ["type": "array", "items": check], "completion_evidence": text, "status": ["type": "string", "enum": ["active", "done"]], "acknowledge_ids": strings]),
             tool("ymux_assign_goal", "Associate your direct report with an active goal. Reassign existing associations only while confirmed idle.", ["session_id": text, "goal_id": text, "expected_revision": integer], ["session_id", "goal_id", "expected_revision"]),
             tool("ymux_reorder_reviews", "The user can ask the goal's lead to reorder its guided reviews, for example to review a stack of pull requests. Run this on the goal's host as its owner. Read ymux_read_goal first. Use the guide_id of every review in its current reviews array as expected_order, in the array's order. Pass all the same IDs exactly once in the desired order as guide_ids, including reviews that are hidden or marked done. Rejects stale order, deleted guides and changed membership. New guides go at the end and new versions stay in place. This order is shown in the sidebar, the goal's Reviews tab and Inbox.", ["goal_id": text, "guide_ids": strings, "expected_order": strings], ["goal_id", "guide_ids", "expected_order"]),

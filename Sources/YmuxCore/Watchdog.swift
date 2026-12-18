@@ -11,11 +11,13 @@ import Foundation
 /// it's reconnecting, and how many times ymux has tried.
 @MainActor extension Coordinator {
     func watchdogTick() {
+        let began = ProcessInfo.processInfo.systemUptime
+        defer { perfCounters.record("watchdogTick", since: began) }
         let now = hibernation.clocks().awake
         // Ticks come every few seconds; one that comes late (the app was busy) doesn't count more than that.
         let step = watchdogClock.map { min(max(now - $0, 0), 30) } ?? 0
         watchdogClock = now
-        let waiting = Set(state.sessions.filter(watchdogWaits).map(\.id))
+        let waiting = watchdogWaiting()
         for id in watchdog.keys where !waiting.contains(id) { watchdog[id] = nil }
         for id in reconnectAttempts.keys where !waiting.contains(id) && !restartingAgents.contains(id) { reconnectAttempts[id] = nil }
         guard systemFullyAwake?() != false else { return }
@@ -32,24 +34,62 @@ import Foundation
             }
         }
     }
-    /// Whether the agent has work waiting for it and isn't connected, so that nothing reaches it, and
-    /// a restart could help.
-    func watchdogWaits(_ s: Session) -> Bool {
+    /// The agents with work waiting for them that aren't connected, so that nothing reaches them,
+    /// and a restart could help. One pass over the sessions: what doesn't depend on the session
+    /// (the goal manager, which agents have a goal review or mail waiting, each provider's
+    /// problem) is worked out once, not once per session (#485).
+    func watchdogWaiting() -> Set<String> {
+        let context = WatchdogContext(self)
+        var waiting: Set<String> = []
+        for s in state.sessions where watchdogWaits(s, context) { waiting.insert(s.id) }
+        return waiting
+    }
+    /// Whether this one agent is waiting, as `watchdogWaiting` decides it.
+    func watchdogWaits(_ s: Session) -> Bool { watchdogWaits(s, WatchdogContext(self)) }
+
+    /// What `watchdogWaits` needs that's the same for every session in one tick.
+    @MainActor final class WatchdogContext {
+        let now = Date()
+        let topManagerID: String?
+        /// Owners of active goals with a review pending.
+        let reviewsWaiting: Set<String>
+        /// Recipients of messages that start a turn of an idle agent (`pushesToIdleRecipient`).
+        let mailWaiting: Set<String>
+        private var problems: [AgentProvider: Bool] = [:]
+        private unowned let model: Coordinator
+        init(_ model: Coordinator) {
+            self.model = model
+            let view = model.view
+            topManagerID = view.topManager?.id
+            reviewsWaiting = Set((model.state.goals ?? []).lazy.filter { $0.reviewState == "pending" && view.goalIsEffectivelyActive($0) }.compactMap { view.goalOwner($0)?.id })
+            mailWaiting = Set((model.state.supervisorUpdates ?? []).lazy.filter { $0.retiredAt == nil && model.pushesToIdleRecipient($0) }.map(\.managerID))
+        }
+        /// `providerProblem`, asked once per provider (it looks for the CLI on disk).
+        func hasProblem(_ provider: AgentProvider) -> Bool {
+            if let known = problems[provider] { return known }
+            let problem = model.providerProblem(provider) != nil
+            problems[provider] = problem
+            return problem
+        }
+    }
+
+    /// Whether the agent has work waiting for it and isn't connected. The cheap tests come first;
+    /// every test must hold, so their order doesn't change the answer.
+    func watchdogWaits(_ s: Session, _ context: WatchdogContext) -> Bool {
         let id = s.id
         guard s.provider.terminalHosted, !s.archived, !s.isHistoryOnly, !s.threadID.isEmpty,
-              !(claudeReady.contains(id) && Date().timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10),
+              !(claudeReady.contains(id) && context.now.timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10),
               !restartingAgents.contains(id), hibernation.wakes[id] == nil, movingMark(ofSession: id) == nil else { return false }
         // A hibernated agent that wasn't asked to start yet isn't waiting: its wake comes with the work.
         if s.isHibernated, hibernation.failures[id] == nil, !claudeNotConnected.contains(id) { return false }
-        // A goal manager or quick chat that isn't running isn't started for its mail (#393).
-        if (topManager?.id == id || s.isStandalone), terminals?.isRunning(id) != true { return false }
-        // What only the user can fix; the goal says what to do.
-        if providerProblem(s.provider) != nil || lostConversationIDs.contains(id) { return false }
-        if ClaudeStartDialog.seen(on: terminals?.screenText(id)) != nil { return false }
         // A turn whose process went away mid-way is work too: the restart records how it ended and goes on.
-        return s.activeTurn != nil
-            || (state.goals ?? []).contains { goalOwner($0)?.id == id && $0.reviewState == "pending" && goalIsEffectivelyActive($0) }
-            || (state.supervisorUpdates ?? []).contains { $0.managerID == id && $0.retiredAt == nil && pushesToIdleRecipient($0) }
+        guard s.activeTurn != nil || context.reviewsWaiting.contains(id) || context.mailWaiting.contains(id) else { return false }
+        // A goal manager or quick chat that isn't running isn't started for its mail (#393).
+        if (context.topManagerID == id || s.isStandalone), terminals?.isRunning(id) != true { return false }
+        // What only the user can fix; the goal says what to do.
+        if context.hasProblem(s.provider) || lostConversationIDs.contains(id) { return false }
+        if ClaudeStartDialog.seen(on: terminals?.screenText(id)) != nil { return false }
+        return true
     }
 }
 

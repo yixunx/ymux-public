@@ -410,6 +410,56 @@ final class BackgroundGoalProblemsTests: XCTestCase {
         XCTAssertEqual(alerts(c, g).count, 2); XCTAssertEqual(heard.entries.count, 2)
     }
 
+    /// #485: a change queues a reconcile, which reads the sidebar's projection. While the user
+    /// types, the projection waits for a pause, and the reconcile waits with it instead of
+    /// rebuilding it after every change; then it runs and finds the same problem.
+    @MainActor func testWhileTypingTheReconcileWaitsForTheProjectionsRebuild() async throws {
+        let (c, g, lead, heard) = try fixture()
+        c.reconcileBackgroundGoals(); c.projection.applyIfStale()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let rebuilds = c.projection.rebuilds
+        c.viewRefresh.keyPressed()
+        fail(c, lead, turn: "turn-1", message: "rate limit reached")
+        for _ in 0..<4 { c.viewRefresh.keyPressed(); try await Task.sleep(nanoseconds: 30_000_000) }
+        XCTAssertEqual(c.projection.rebuilds, rebuilds, "no rebuild while typing")
+        XCTAssertNil(goal(c, g).backgroundProblems, "the reconcile waits for the rebuild")
+        XCTAssertTrue(c.backgroundReconcileWaits)
+        // A pause in typing: the projection rebuilds, and the reconcile runs right after.
+        for _ in 0..<100 where goal(c, g).backgroundProblems == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(goal(c, g).backgroundProblems?.map(\.kind), [BackgroundProblem.agentStopped])
+        XCTAssertGreaterThan(c.projection.rebuilds, rebuilds)
+        XCTAssertEqual(alerts(c, g).count, 1); XCTAssertEqual(heard.entries.count, 1)
+        XCTAssertFalse(c.backgroundReconcileWaits)
+        XCTAssertFalse(inBackground(c, g))
+    }
+
+    /// Typing without a pause holds the projection, and so the reconcile, for at most `maxDelay`.
+    @MainActor func testTypingWithoutAPauseHoldsTheReconcileOnlyAsLongAsTheProjection() async throws {
+        let (c, g, lead, _) = try fixture()
+        c.reconcileBackgroundGoals(); c.projection.applyIfStale()
+        c.viewRefresh.maxDelay = 0.3
+        c.viewRefresh.keyPressed()
+        fail(c, lead, turn: "turn-1", message: "rate limit reached")
+        let start = Date()
+        while goal(c, g).backgroundProblems == nil, Date().timeIntervalSince(start) < 3 {
+            c.viewRefresh.keyPressed(); try await Task.sleep(nanoseconds: 20_000_000)
+            // What the run loop does before each frame.
+            c.projection.applyIfStale(deferringWhileTyping: true)
+        }
+        XCTAssertTrue(c.viewRefresh.typing, "still typing")
+        XCTAssertEqual(goal(c, g).backgroundProblems?.map(\.kind), [BackgroundProblem.agentStopped])
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5)
+    }
+
+    /// Not typing: a change's reconcile runs at once, as before.
+    @MainActor func testWithoutTypingAChangesReconcileRunsAtOnce() async throws {
+        let (c, g, lead, _) = try fixture()
+        c.reconcileBackgroundGoals()
+        fail(c, lead, turn: "turn-1", message: "rate limit reached")
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(goal(c, g).backgroundProblems?.map(\.kind), [BackgroundProblem.agentStopped])
+    }
+
     /// "Notify once" is kept in the saved goal: reopening ymux with the same problem adds no
     /// entry and notifies nothing.
     @MainActor func testAProblemDoesntNotifyAgainAfterARelaunch() throws {

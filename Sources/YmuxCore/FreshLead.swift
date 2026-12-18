@@ -230,11 +230,15 @@ enum ClaudeContextReading: Equatable { case tokens(Int), compacted }
     func requestFreshLead(_ id: String, reason: String) throws {
         guard let i = state.goals?.firstIndex(where: { $0.id == id }), let goal = state.goals?[i], let owner = goalOwner(goal) else { return }
         let before = state
+        markForFreshLead(i, owner: owner, reason: reason)
+        do { try persist("goal.fresh_lead_requested") } catch { state = before; throw error }
+        scheduleGoalWork(id)
+    }
+
+    func markForFreshLead(_ i: Int, owner: Session, reason: String) {
         state.goals?[i].ownerReplacementGeneration = owner.coordinatorGeneration
         state.goals?[i].ownerReplacementModelChoice = nil
         state.goals?[i].ownerReplacementReason = reason
         state.goals?[i].revision += 1
-        do { try persist("goal.fresh_lead_requested") } catch { state = before; throw error }
-        scheduleGoalWork(id)
     }
 }

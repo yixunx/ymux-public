@@ -94,16 +94,34 @@ public enum InlineAppFiles {
 
     /// An agent's new entry with each block's file copied. Snapshots and errors an agent wrote
     /// are replaced; a block without a file, or past `maximumAppsPerEntry`, gets an `error`.
+    /// `requests` are a goal's lead's: the call's `human_actions` line by line ("" for a line the
+    /// goal doesn't keep open), or the goal's list when the call has none. A block's `action`
+    /// names one of them, whose text becomes its `request` (#484); without `requests` it has none.
     /// Without `directory`, or without blocks, the text is unchanged.
-    public static func prepare(_ markdown: String, directory: URL?, namespace: String) -> String {
+    public static func prepare(_ markdown: String, directory: URL?, namespace: String, requests: [String]? = nil) -> String {
         guard let directory, InlineApp.mayContainBlock(markdown) else { return markdown }
         return InlineApp.rewriting(markdown) { fence in
             guard var block = fence.block else { return nil }
             block.snapshot = nil; block.error = nil
+            block.request = request(block, in: requests)
             guard fence.index < InlineApp.maximumAppsPerEntry else { block.error = "A message can show at most \(InlineApp.maximumAppsPerEntry) apps"; return block }
             do { block.snapshot = try storeSnapshot(try readSource(block.path), directory: directory, namespace: namespace) }
             catch { block.error = error.localizedDescription }
             return block
+        }
+    }
+
+    private static func request(_ block: InlineApp.Block, in requests: [String]?) -> String? {
+        guard let requests, let index = block.action, requests.indices.contains(index), !requests[index].isEmpty else { return nil }
+        return requests[index]
+    }
+    /// For `ymux_update_goal`'s result: the blocks in the lead's `markdown` whose `action` names no
+    /// request in `requests` (as in `prepare`), so their Send is an ordinary reply.
+    static func unlinkedActions(in markdown: String, requests: [String]) -> [String] {
+        InlineApp.fences(in: markdown).compactMap { fence in
+            guard let object = (try? JSONSerialization.jsonObject(with: Data(fence.json.utf8))) as? [String: Any], object["action"] != nil,
+                  fence.block.map({ request($0, in: requests) == nil }) ?? false else { return nil }
+            return "app \(fence.index): action must be the index of a line in human_actions; its Send is an ordinary reply"
         }
     }
 
@@ -165,9 +183,11 @@ extension InlineAppFiles {
         let characters = grouped.string(from: InlineApp.maximumMessageCharacters as NSNumber) ?? String(InlineApp.maximumMessageCharacters)
         let language = InlineApp.language, heights = InlineApp.heights
         return """
-        Interactive apps: when the user must decide many items one by one (keep or archive, which findings to fix, approve or reject, pick between options, order a list, tune parameters), you can show a small app instead of asking for a typed list. Write one self-contained .html file (inline <script> and <style> only), then put a fenced block in \(place) whose info string is \(language) and whose content is JSON: ```\(language)\n{"path":"/absolute/path/app.html","title":"Short title","height":\(InlineApp.defaultHeight)}\n```. Use the file's real absolute path on this machine, with no symbolic link in it (on macOS /private/tmp, not /tmp). title and height are optional; height is the app's height on the Mac in points, \(heights.lowerBound)–\(heights.upperBound), default \(InlineApp.defaultHeight). ymux copies the file when it saves the message (later changes to the file show only after the user's Reload) and shows the app inline on the Mac and the iPhone, with the rest of your Markdown around it. The page sees `window.ymux`: `ymux.state` (the JSON the app last saved for this message, or null), `ymux.setState(value)` (saves JSON up to \(InlineApp.maximumStateBytes / 1024) KiB, kept with the message across reopen and restart; call it on every change), `ymux.theme` and CSS variables (\(InlineApp.themeVariables.joined(separator: ", ")); `ymux.onThemeChange(callback)`), `ymux.sendMessage({text, data, title})` (ymux asks the user, who can send it, put it in the reply box or cancel; resolves to "sent", "composer" or "cancelled"), `ymux.openLink(url)` (http, https or mailto; asks the user first), `ymux.ready` (already resolved when the app's scripts run), `ymux.title` (the block's title) and `ymux.version`. A sent message arrives as the user's own reply: the text, then the data as a ```\(InlineApp.resultLanguage) JSON block; together at most \(characters) characters. The app runs sandboxed: no network of any kind (fetch, images, fonts, scripts and stylesheets from URLs all fail), no navigation, iframes, workers, eval, alert/confirm/prompt or file access; put data, images (as data: URLs) and code in the file itself. Limits: \(InlineApp.maximumHTMLBytes / 1024 / 1024) MiB per file, \(InlineApp.maximumAppsPerEntry) apps per message. Don't use an app for a question one line of text answers.
+        Interactive apps: when the user must decide many items one by one (keep or archive, which findings to fix, approve or reject, pick between options, order a list, tune parameters), you can show a small app instead of asking for a typed list. Write one self-contained .html file (inline <script> and <style> only), then put a fenced block in \(place) whose info string is \(language) and whose content is JSON: ```\(language)\n{"path":"/absolute/path/app.html","title":"Short title","height":\(InlineApp.defaultHeight)}\n```. Use the file's real absolute path on this machine, with no symbolic link in it (on macOS /private/tmp, not /tmp). title and height are optional; height is the app's height on the Mac in points, \(heights.lowerBound)–\(heights.upperBound), default \(InlineApp.defaultHeight). ymux copies the file when it saves the message (later changes to the file show only after the user's Reload) and shows the app inline on the Mac and the iPhone, with the rest of your Markdown around it. The page sees `window.ymux`: `ymux.state` (the JSON the app last saved for this message, or null), `ymux.setState(value)` (saves JSON up to \(InlineApp.maximumStateBytes / 1024) KiB, kept with the message across reopen and restart; call it on every change), `ymux.theme` and CSS variables (\(InlineApp.themeVariables.joined(separator: ", ")); `ymux.onThemeChange(callback)`), `ymux.sendMessage({text, data, title})` (ymux asks the user, who can send it, put it in the reply box or cancel; resolves to "sent", "composer" or "cancelled"), `ymux.openLink(url)` (http, https or mailto; asks the user first), `ymux.ready` (already resolved when the app's scripts run), `ymux.title` (the block's title) and `ymux.version`. A sent message arrives as the user's own reply: the text, then the data as a ```\(InlineApp.resultLanguage) JSON block; together at most \(characters) characters. The app runs sandboxed: no network of any kind (fetch, images, fonts, scripts and stylesheets from URLs all fail), no navigation, iframes, workers, eval, alert/confirm/prompt or file access; put data, images (as data: URLs) and code in the file itself. Limits: \(InlineApp.maximumHTMLBytes / 1024 / 1024) MiB per file, \(InlineApp.maximumAppsPerEntry) apps per message. Don't use an app for a question one line of text answers.\(place.contains("ledger_message") ? " " + requestGuide : "")
         """
     }
+    /// For a block in a goal's `ledger_message` (#484).
+    static let requestGuide = "When a request in human_actions asks the user to answer in the app, add \"action\" to the block: the request's 0-based index in the same call's human_actions (or in the current list when the call has none). The app's sent message is then the reply to that request and closes it, like a typed reply; once the request is answered, reworded or removed, a Send is an ordinary reply."
 }
 
 extension LedgerMarkdown {
@@ -175,6 +195,15 @@ extension LedgerMarkdown {
     /// agent's entry its apps' snapshots (#356).
     public static func readableTargets(_ entry: GoalLedgerEntry, surface: InlineApp.Surface) -> [String] {
         attachmentTargets(in: entry.body) + (InlineApp.entryShowsApps(authorID: entry.authorID, kind: entry.kind) ? InlineApp.snapshots(in: entry.body).filter { InlineApp.snapshot($0, belongsTo: surface) } : [])
+    }
+}
+
+@MainActor extension WorkspaceHost {
+    /// The request an app's confirmed Send answers (#484): the one its block names, while the
+    /// goal is unfinished and still has it open. Nil makes the Send an ordinary reply.
+    public func inlineAppRequest(_ goalID: String, block: InlineApp.Block) -> String? {
+        guard let goal = view.state.goals?.first(where: { $0.id == goalID }), goal.status != "done" else { return nil }
+        return block.openRequest(in: goal.humanActions)
     }
 }
 
@@ -208,7 +237,9 @@ extension LedgerMarkdown {
         case .manager: entries = managerDiscussion
         case .quickChat: entries = quickChatDiscussion
         }
-        guard let entry = entries.first(where: { $0.id == ref.entryID && $0.deletedAt == nil }), InlineApp.entryShowsApps(authorID: entry.authorID, kind: entry.kind),
+        // The past conversation being read (#479) shows its apps too.
+        let past = ref.surface == .manager || ref.surface == .quickChat ? readPastEntries : []
+        guard let entry = entries.first(where: { $0.id == ref.entryID && $0.deletedAt == nil }) ?? past.first(where: { $0.id == ref.entryID }), InlineApp.entryShowsApps(authorID: entry.authorID, kind: entry.kind),
               let fence = InlineApp.fences(in: entry.body).first(where: { $0.index == ref.index }), let block = fence.block,
               let snapshot = block.snapshot, InlineApp.snapshot(snapshot, belongsTo: ref.surface), let directory = inlineAppDirectory(ref.surface) else {
             throw InlineAppError("This app is no longer in the discussion")
@@ -239,6 +270,7 @@ extension LedgerMarkdown {
     /// new revision, so every client redraws it.
     @discardableResult func reloadInlineAppNow(_ ref: InlineApp.Ref, now: Date = Date()) throws -> GoalLedgerEntry {
         let app = try inlineAppEntry(ref)
+        guard !readPastEntries.contains(where: { $0.id == ref.entryID }) else { throw InlineAppError("Restore this conversation to reload its apps") }
         let namespace: String
         switch ref.surface {
         case .goal(let id): namespace = id

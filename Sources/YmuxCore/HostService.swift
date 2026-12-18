@@ -4,10 +4,10 @@ import YmuxProtocol
 import Combine
 #endif
 
-/// Who sent a request. Transports attach it; for now every caller is the human
-/// over a trusted transport, and commands keep the human's user-origin semantics.
+/// Who sent a request. Transports attach it. A human's commands keep their user-origin
+/// semantics; a program that an agent on this host started may only read.
 public struct HostCaller: Sendable, Equatable {
-    public enum Kind: String, Sendable { case human }
+    public enum Kind: String, Sendable { case human, agent }
     public var kind: Kind
     /// The transport that authenticated the caller, such as "test", "tailscale" or "ssh".
     public var transport: String
@@ -61,12 +61,16 @@ public struct HostCaller: Sendable, Equatable {
     /// The features this host lists in `hello`.
     var features: [String] {
         HostAPI.features.filter { (![HostAPI.Feature.terminals.rawValue, HostAPI.Feature.terminalAppearance.rawValue].contains($0) || ptyBackend != nil) && ($0 != HostAPI.Feature.hostRestart.rawValue || restarter != nil)
+            && ($0 != HostAPI.Feature.goalDeniedCalls.rawValue || allowsDeniedCalls)
             && ($0 != HostAPI.Feature.goalMove.rawValue || acceptsMoves) && ($0 != HostAPI.Feature.goalLocalTasks.rawValue || model.offersLocalTasks)
             && !withheldFeatures.contains($0) }
     }
     /// The host takes part in moving goals to and from a Mac (`move.*`, #307). Only ymuxd
     /// sets it: the Mac app never takes a goal over the network (docs/goal-handover.md).
     public var acceptsMoves = false
+    /// A Mac's window can allow this host's denied calls (`goal.allowDeniedCall`, #477). Only ymuxd
+    /// sets it: the Mac app's own goals are allowed in its own window, and the phone never asks.
+    public var allowsDeniedCalls = false
     /// How the app restarts itself (`host.restart`, #289); only the Mac app sets one.
     public var restarter: HostRestarter?
     /// Features left out of `hello`, so a client can be tested against an older host
@@ -162,9 +166,18 @@ public struct HostCaller: Sendable, Equatable {
         case terminalAppearance(HostAPI.TerminalAppearance)
         case move(HostMoveRequest)
         case localTask(HostLocalTaskRequest)
+        case allowDeniedCall(HostAPI.DeniedCallPermission)
         /// Reads the sidebar's projection, which must be current first.
         var readsProjection: Bool {
             switch self { case .subscribe, .goalsList, .goalGet: true; default: false }
+        }
+        /// Changes nothing, so an agent's own program may ask for it.
+        var onlyReads: Bool {
+            switch self {
+            case .hello, .subscribe, .goalsList, .goalGet, .discussion, .projects, .models, .attachment, .scheduledGoals, .runningAgents, .triggers,
+                 .manager, .managerDiscussion, .managerAttachment, .appState, .restartInfo, .workspace, .reviewAvailability: true
+            default: false
+            }
         }
     }
     enum Decoded: Sendable { case request(id: String, Request, version: Int), invalid(id: String?, HostAPI.Failure) }
@@ -235,6 +248,7 @@ public struct HostCaller: Sendable, Equatable {
                 request = .move(try HostMoveRequest(method, data: data, decoder: decoder))
             case .localTaskList, .localTaskClaim, .localTaskComplete, .localTaskDecline, .localTaskCancel:
                 request = .localTask(try HostLocalTaskRequest(method, data: data, decoder: decoder))
+            case .goalAllowDeniedCall: request = .allowDeniedCall(try params(HostAPI.DeniedCallPermission.self))
             }
             return .request(id: id, request, version: method.version)
         } catch { return .invalid(id: id, .init(.badRequest, "Invalid params for \(name): \(error)")) }
@@ -269,10 +283,11 @@ public struct HostCaller: Sendable, Equatable {
                 throw HostAPI.Failure(.unsupportedProtocol, "This host speaks protocol versions \(HostAPI.versions)")
             }
             state.protocolVersion = version
+            if allowsDeniedCalls, version >= 2, caller.kind == .human { model.noteDeniedCallClient(hasButtons: hello.features?.contains(HostAPI.Feature.goalDeniedCalls.rawValue) == true) }
             return HostAPI.HelloResult(protocol: version, hostName: hostName, ymuxVersion: ymuxVersion, hostID: hostID, instanceID: instanceID, revision: revision, features: features)
         }
         guard state.protocolVersion != nil else { throw HostAPI.Failure(.helloRequired, "Send hello first") }
-        guard caller.kind == .human else { throw HostAPI.Failure(.forbidden, "Only the user can use this host") }
+        guard caller.kind == .human || request.onlyReads else { throw HostAPI.Failure(.forbidden, "Only the user can do this. An agent on this host can read here, but not act as the user.") }
         switch request {
         case .hello: fatalError("handled above")
         case .subscribe:
@@ -387,7 +402,17 @@ public struct HostCaller: Sendable, Equatable {
         case .restart(let p): return try restart(p, caller: caller)
         case .move(let r): return try await move(r)
         case .localTask(let r): return try localTask(r)
+        case .allowDeniedCall(let p): return try allowDeniedCall(p)
         }
+    }
+
+    /// The user pressed Allow in a Mac's window (#477). Answered as soon as it's under way: it may
+    /// wait for the agent's turn to end, and the workspace shows how it goes.
+    private func allowDeniedCall(_ p: HostAPI.DeniedCallPermission) throws -> HostAPI.CommandResult {
+        guard features.contains(HostAPI.Feature.goalDeniedCalls.rawValue) else { throw HostAPI.Failure(.unknownMethod, "This host doesn't allow denied calls") }
+        _ = try goal(p.goalID)
+        let sending = try model.startAllowing(p.goalID, call: p.callID, attempt: p.attempt, similar: p.similar, shown: p.text)
+        return HostAPI.CommandResult(outcome: "allowed", duplicate: sending == nil, goalID: p.goalID)
     }
 
     // MARK: Terminals

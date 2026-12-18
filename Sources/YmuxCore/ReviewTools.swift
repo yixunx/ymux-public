@@ -1149,7 +1149,8 @@ import CoreFoundation
     nonisolated static let reopenReviewToolRevision = 13
     nonisolated static let goalGuideToolRevision = 14
     nonisolated static let deniedCallsToolRevision = 15
-    nonisolated static let reviewToolRevision = deniedCallsToolRevision
+    nonisolated static let reopenGoalToolRevision = 16
+    nonisolated static let reviewToolRevision = reopenGoalToolRevision
 
     private static func hasReopenReviewOption(_ session: Session) -> Bool {
         session.provider != .codex || (session.reviewToolRevision ?? 0) >= reopenReviewToolRevision

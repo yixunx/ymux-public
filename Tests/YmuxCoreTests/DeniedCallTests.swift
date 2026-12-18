@@ -5,73 +5,7 @@ import YmuxProtocol
 /// A call that an agent's permission system denied becomes a request the user can allow (#477):
 /// what ymux records, which requests may name it, the exact text that goes out in the user's name,
 /// and that only the user's click sends it, once.
-@MainActor final class DeniedCallTests: XCTestCase {
-    nonisolated(unsafe) private var roots: [URL] = []
-    override func tearDown() { for root in roots { try? FileManager.default.removeItem(at: root) }; roots = [] }
-
-    private let push = #"{"tool":"Bash","input":{"command":"git push --force origin main"}}"#
-    private let ask = "Force-push the rebased branch, so the pull request shows the two fixes"
-    private let allowed = "I allow this command: `git push --force origin main`\nGo ahead and run it exactly as written."
-
-    private struct World { let c: Coordinator, root: URL; var lead: Session, worker: Session, other: Session }
-    /// A goal with a Claude lead and worker, and another goal with its own lead.
-    private func world(provider: AgentProvider = .claude, leadRevision: Int? = Coordinator.reviewToolRevision) async throws -> World {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ymux-denied-" + UUID().uuidString); roots.append(root)
-        let c = try Coordinator(directory: root)
-        c.state.settings.claudeExecutable = "/usr/bin/true"; c.claudeProjectsDirectory = root.appendingPathComponent("projects"); c.deniedCallPoll = 5_000_000
-        func session(_ title: String, manager: Bool) -> Session {
-            var s = Session(projectID: root.path, title: title, workspace: root.path, manager: manager)
-            s.threadID = UUID().uuidString; s.activity = "Idle"; s.modelChoice = ModelChoice(provider: provider, model: "m", effort: "low"); s.reviewToolRevision = leadRevision
-            return s
-        }
-        var lead = session("Goal · Ship it", manager: true), worker = session("Release worker", manager: false), other = session("Goal · Other", manager: true)
-        lead.coordinatorGoalID = "G1"; lead.coordinatorGeneration = 1; worker.goalID = "G1"; worker.parentID = lead.id
-        other.coordinatorGoalID = "G2"; other.coordinatorGeneration = 1
-        var goal = Goal(managerID: lead.id, title: "Ship it"), second = Goal(managerID: other.id, title: "Other")
-        goal.id = "G1"; goal.projectIDs = [root.path]; goal.coordinatorGeneration = 1; second.id = "G2"; second.projectIDs = [root.path]; second.coordinatorGeneration = 1
-        c.state.sessions = [lead, worker, other]; c.state.goals = [goal, second]
-        for s in provider == .claude ? [lead, worker] : [] { try await connect(c, s) }
-        return World(c: c, root: root, lead: lead, worker: worker, other: other)
-    }
-    @discardableResult private func connect(_ c: Coordinator, _ s: Session) async throws -> Object {
-        c.claudePlugins[s.id] = c.directory.appendingPathComponent("binding")
-        let response = try await c.claudeRequest(s.id, operation: "ready", body: ["threadId": s.threadID, "binding": "binding", "features": ["verbatim"]])
-        return response
-    }
-    private func goal(_ c: Coordinator, _ id: String = "G1") -> Goal { c.state.goals!.first { $0.id == id }! }
-    private func session(_ c: Coordinator, _ id: String) -> Session { c.state.sessions.first { $0.id == id }! }
-    @discardableResult private func deny(_ w: World, _ s: Session, _ call: String? = nil, reason: String = "[Git Destructive]") async throws -> Object {
-        try await w.c.claudeRequest(s.id, operation: "denied-call", body: ["threadId": s.threadID, "binding": "binding", "call": call ?? push, "reason": reason])
-    }
-    private func tool(_ c: Coordinator, _ s: Session, _ name: String, _ args: Object) async -> (ok: Bool, result: Object, text: String) {
-        let response = await c.executeTool(id: 1, params: ["threadId": s.threadID, "callId": UUID().uuidString, "tool": name, "arguments": args])
-        let text = string(((response["contentItems"] as? [Object]) ?? []).first?["text"])
-        return (response["success"] as? Bool == true, (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? Object ?? [:], text)
-    }
-    @discardableResult private func request(_ w: World, _ actions: [String]? = nil, denied: [Object]) async -> (ok: Bool, result: Object, text: String) {
-        await tool(w.c, w.lead, "ymux_update_goal", ["goal_id": "G1", "expected_revision": goal(w.c).revision, "work_state": "human", "human_actions": actions ?? [ask], "denied_calls": denied])
-    }
-    /// The denial of `s`, linked to the request.
-    @discardableResult private func linked(_ w: World, _ s: Session, _ call: String? = nil) async throws -> String {
-        let id = string(try await deny(w, s, call)["id"])
-        let r = await request(w, denied: [["action": 0, "id": id]])
-        XCTAssertTrue(r.ok, r.text); XCTAssertNil(r.result["denied_calls_dropped"], r.text)
-        return id
-    }
-    private func shown(_ c: Coordinator) -> DeniedCallRequest? { c.view.deniedCallRequest(goal(c), ask) }
-    private func beat(_ c: Coordinator, _ ids: [String]) -> Task<Void, Never> {
-        Task { @MainActor in while !Task.isCancelled { for id in ids { c.claudeHeartbeats[id] = Date() }; try? await Task.sleep(for: .milliseconds(20)) } }
-    }
-    private func command(_ c: Coordinator, _ id: String) async throws -> Object {
-        for _ in 0..<400 { if let first = c.claudeCommands[id]?.first { return first }; try await Task.sleep(for: .milliseconds(5)) }
-        throw YmuxError.message("no command")
-    }
-    private func ack(_ c: Coordinator, _ id: String, _ command: Object, error: String? = nil) async throws {
-        var body: Object = ["id": string(command["id"]), "binding": "binding"]
-        if let error { body["error"] = error } else { body["result"] = ["queued": true] }
-        _ = try await c.claudeRequest(id, operation: "ack", body: body)
-    }
-
+@MainActor final class DeniedCallTests: DeniedCallTestCase {
     // MARK: Recording
 
     func testADenialIsRecordedForTheAgentItsLeadAndTheGoal() async throws {
@@ -133,7 +67,7 @@ import YmuxProtocol
             try await change(w)
             XCTAssertNil(shown(w.c), name)
             XCTAssertEqual(goal(w.c).humanActions, [ask], name)
-            do { try await w.c.allowDeniedCall("G1", action: ask, similar: false, shown: allowed); XCTFail(name) } catch {}
+            do { try await allow(w.c, shown: allowed); XCTFail(name) } catch {}
             XCTAssertNil(w.c.claudeCommands[w.worker.id]?.first, name)
         }
         // A new turn changes nothing.
@@ -293,7 +227,7 @@ import YmuxProtocol
         let w = try await world(), c = w.c
         let heart = beat(c, [w.lead.id, w.worker.id]); defer { heart.cancel() }
         let id = try await linked(w, w.worker)
-        let sending = Task { try await c.allowDeniedCall("G1", action: ask, similar: true, shown: allowed + "\n" + DeniedCall.similarLine) }
+        let sending = Task { try await allow(c, similar: true, shown: allowed + "\n" + DeniedCall.similarLine) }
         let sent = try await command(c, w.worker.id)
         XCTAssertEqual(string(sent["operation"]), "verbatim"); XCTAssertEqual(string(sent["text"]), allowed + "\n" + DeniedCall.similarLine)
         XCTAssertEqual(shown(c)?.link.delivery, .sending); XCTAssertEqual(goal(c).humanActions, [ask], "Open until the worker has it")
@@ -320,7 +254,7 @@ import YmuxProtocol
         let second = await request(w, denied: [["action": 0, "id": id]])
         XCTAssertNil(second.result["denied_calls_dropped"], second.text)
         XCTAssertNil(shown(c)?.text); XCTAssertTrue(shown(c)?.terminalOnly?.contains("Denied again") == true)
-        do { try await c.allowDeniedCall("G1", action: ask, similar: false, shown: allowed); XCTFail("no second click") } catch {}
+        do { try await allow(c, shown: allowed); XCTFail("no second click") } catch {}
         XCTAssertNil(c.claudeCommands[w.worker.id]?.first)
     }
 
@@ -329,7 +263,7 @@ import YmuxProtocol
         let heart = beat(c, [w.lead.id]); defer { heart.cancel() }
         try await linked(w, w.lead)
         XCTAssertEqual(shown(c)?.agent, "the lead agent")
-        let sending = Task { try await c.allowDeniedCall("G1", action: ask, similar: false, shown: allowed) }
+        let sending = Task { try await allow(c, shown: allowed) }
         let sent = try await command(c, w.lead.id); XCTAssertEqual(string(sent["text"]), allowed)
         try await ack(c, w.lead.id, sent); try await sending.value
         XCTAssertEqual(goal(c).humanActions, []); XCTAssertEqual(c.state.supervisorUpdates ?? [], [], "Nothing else goes to the lead")
@@ -352,7 +286,7 @@ import YmuxProtocol
         let w = try await world(), c = w.c
         let heart = beat(c, [w.worker.id]); defer { heart.cancel() }
         try await linked(w, w.worker)
-        let clicks = (0..<3).map { n in Task { try await c.allowDeniedCall("G1", action: ask, similar: false, shown: allowed) } }
+        let clicks = (0..<3).map { n in Task { try await allow(c, shown: allowed) } }
         let sent = try await command(c, w.worker.id)
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(c.claudeCommands[w.worker.id]?.count, 1)
@@ -360,7 +294,7 @@ import YmuxProtocol
         for click in clicks { try await click.value }
         XCTAssertNil(c.claudeCommands[w.worker.id]?.first)
         XCTAssertEqual(c.goalLedger("G1").filter { $0.sentToSessionID != nil }.count, 1)
-        do { try await c.allowDeniedCall("G1", action: ask, similar: false, shown: allowed); XCTFail("it's answered") } catch {}
+        do { try await allow(c, shown: allowed); XCTFail("it's answered") } catch {}
     }
 
     /// The request is found by the call's ID, so rewording it on the way neither loses it nor sends twice.
@@ -368,11 +302,11 @@ import YmuxProtocol
         let w = try await world(), c = w.c
         let heart = beat(c, [w.worker.id, w.lead.id]); defer { heart.cancel() }
         let id = try await linked(w, w.worker)
-        let sending = Task { try await c.allowDeniedCall("G1", action: ask, similar: false, shown: allowed) }
+        let sending = Task { try await allow(c, shown: allowed) }
         let sent = try await command(c, w.worker.id)
         await request(w, ["Push it"], denied: [["action": 0, "id": id]])
         XCTAssertEqual(goal(c).deniedCallLinks?["Push it"]?.delivery, .sending)
-        try await c.allowDeniedCall("G1", action: "Push it", similar: false, shown: allowed)
+        try await allow(c, shown: allowed)
         XCTAssertEqual(c.claudeCommands[w.worker.id]?.count, 1)
         try c.editHumanAction("G1", action: "Push it", to: "Push it now")
         try await ack(c, w.worker.id, sent); try await sending.value
@@ -384,7 +318,7 @@ import YmuxProtocol
         let w = try await world()
         try await linked(w, w.worker)
         for text in ["I allow everything.", allowed + " ", allowed + "\n" + DeniedCall.similarLine] {
-            do { try await w.c.allowDeniedCall("G1", action: ask, similar: false, shown: text); XCTFail(text) } catch {}
+            do { try await allow(w.c, shown: text); XCTFail(text) } catch {}
         }
         XCTAssertNil(w.c.claudeCommands[w.worker.id]?.first); XCTAssertNil(shown(w.c)?.link.delivery)
     }
@@ -393,7 +327,7 @@ import YmuxProtocol
         let w = try await world(), c = w.c
         let heart = beat(c, [w.worker.id]); defer { heart.cancel() }
         try await linked(w, w.worker)
-        let sending = Task { try await c.allowDeniedCall("G1", action: ask, similar: false, shown: allowed) }
+        let sending = Task { try await allow(c, shown: allowed) }
         try await ack(c, w.worker.id, try await command(c, w.worker.id), error: "Error: a prompt hook\nrefused it\n\n\nOriginal prompt: " + allowed); try await sending.value
         XCTAssertEqual(shown(c)?.link.delivery, .failed); XCTAssertEqual(shown(c)?.link.problem, "a prompt hook refused it")
         XCTAssertEqual(shown(c)?.text, allowed, "The user can press it again")
@@ -442,7 +376,7 @@ import YmuxProtocol
         let id = try XCTUnwrap(c.noteDeniedCall(w.worker.id, call: push, reason: "")).id
         await request(w, denied: [["action": 0, "id": id]])
         c.state.sessions[1].activeTurn = "t1"; c.state.sessions[1].activity = "Running"
-        let dropped = Task { try await c.allowDeniedCall("G1", action: ask, similar: false, shown: allowed) }
+        let dropped = Task { try await allow(c, shown: allowed) }
         for _ in 0..<200 where shown(c)?.link.delivery != .waiting { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(shown(c)?.link.delivery, .waiting)
         try c.answerHumanAction("G1", action: ask, text: "Don’t do this.", requestID: UUID().uuidString)
@@ -450,7 +384,7 @@ import YmuxProtocol
 
         c.state.supervisorUpdates = nil
         await request(w, denied: [["action": 0, "id": id]])
-        let waiting = Task { try await c.allowDeniedCall("G1", action: ask, similar: false, shown: allowed) }
+        let waiting = Task { try await allow(c, shown: allowed) }
         try await Task.sleep(for: .milliseconds(80))
         XCTAssertEqual(shown(c)?.link.delivery, .waiting)
         XCTAssertEqual(((try? sent()) ?? []).count, 0)
@@ -468,22 +402,32 @@ import YmuxProtocol
         try await c.client.connect(endpoint: server.endpoint, token: "test"); defer { c.client.disconnect() }
         let id = try XCTUnwrap(c.noteDeniedCall(w.worker.id, call: push, reason: "")).id
         await request(w, denied: [["action": 0, "id": id]])
-        try await c.allowDeniedCall("G1", action: ask, similar: false, shown: allowed)
+        try await allow(c, shown: allowed)
         XCTAssertEqual(shown(c)?.link.delivery, .unconfirmed); XCTAssertTrue(shown(c)?.link.problem?.contains("before sending it again") == true)
         XCTAssertEqual(goal(c).humanActions, [ask])
     }
 
     // MARK: Only the user
 
-    /// No agent tool, CLI operation, host API command or background work can give the user's permission.
+    /// No agent tool, CLI operation or background work can give the user's permission: the window's
+    /// button does, and for a server host the one host API command behind it.
     func testNothingButTheWindowsButtonSendsIt() async throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
-        var callers: [String] = []
-        for path in try FileManager.default.subpathsOfDirectory(atPath: sources.path) where path.hasSuffix(".swift") {
-            let file = sources.appendingPathComponent(path), text = try String(contentsOf: file, encoding: .utf8)
-            if text.contains("allowDeniedCall(") { callers.append(file.lastPathComponent) }
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        var callers: [String: [String]] = [:]
+        for folder in ["Sources", "ios"] {
+            let root = repository.appendingPathComponent(folder)
+            for path in (try? FileManager.default.subpathsOfDirectory(atPath: root.path)) ?? [] where path.hasSuffix(".swift") {
+                let text = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+                for name in ["model.allowDeniedCall(", "client.allowDeniedCall(", "allowDeniedCall(", "startAllowing(", "sendPermission(", "goalAllowDeniedCall"] where text.contains(name) { callers[name, default: []].append(path) }
+            }
         }
-        XCTAssertEqual(callers.sorted(), ["DeniedCallViews.swift", "DeniedCalls.swift"])
+        XCTAssertEqual(callers["model.allowDeniedCall("], ["YmuxApp/Next/DeniedCallViews.swift"])
+        XCTAssertEqual(callers["client.allowDeniedCall("], ["YmuxCore/RemoteHostDeniedCalls.swift"])
+        XCTAssertEqual(callers["startAllowing("]?.sorted(), ["YmuxCore/DeniedCalls.swift", "YmuxCore/HostService.swift"])
+        XCTAssertEqual(callers["sendPermission("], ["YmuxCore/DeniedCalls.swift"])
+        XCTAssertEqual(callers["goalAllowDeniedCall"]?.sorted(), ["YmuxCore/HostService.swift", "YmuxProtocol/HostDeniedCalls.swift", "YmuxProtocol/HostProtocol.swift"])
+        XCTAssertEqual(callers["allowDeniedCall("]?.sorted(), ["YmuxApp/Next/DeniedCallViews.swift", "YmuxCore/DeniedCalls.swift", "YmuxCore/HostService.swift", "YmuxCore/RemoteHostDeniedCalls.swift",
+                                                                "YmuxCore/WorkspaceHost.swift", "YmuxProtocol/HostDeniedCalls.swift"])
         // An agent's own words, from any tool, only make a request.
         let w = try await world()
         let id = try await linked(w, w.worker)

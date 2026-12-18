@@ -7,7 +7,7 @@ import XCTest
 
 /// #325: files pasted or attached to the goal manager, quick chat, an agent messaged directly
 /// and a goal's lead reach the agent as absolute paths it can read; the goal manager's and quick
-/// chat's are kept in their own folders, which Clear empties of what the discussion linked.
+/// chat's are kept in their own folders, until their conversation is deleted from Past Sessions (#479).
 final class DiscussionAttachmentTests: XCTestCase {
     private struct Setup {
         let c: Coordinator, root: URL, manager: Session, chat: Session
@@ -50,7 +50,7 @@ final class DiscussionAttachmentTests: XCTestCase {
     }
     @MainActor private func intent(_ c: Coordinator, _ id: String) -> String { c.state.sessions.first { $0.id == id }?.intent ?? "" }
 
-    @MainActor func testTheGoalManagerGetsItsFilesPathsAndClearRemovesThem() async throws {
+    @MainActor func testTheGoalManagerGetsItsFilesPathsAndDeletingItsConversationRemovesThem() async throws {
         let s = try fixture(); defer { s.cleanup() }
         let peer = try WebSocketFixture(); defer { withExtendedLifetime(peer) {} }
         try await s.c.client.connect(endpoint: peer.endpoint, token: "test")
@@ -73,10 +73,15 @@ final class DiscussionAttachmentTests: XCTestCase {
         _ = try await s.c.messageGoalManager("Thanks")
         XCTAssertEqual(intent(s.c, s.manager.id), "Thanks")
 
-        // A file pasted into the box and not sent yet survives Clear; the sent ones don't.
+        // Clear keeps them with the conversation; deleting that removes them, but not a file
+        // pasted into the box and not sent yet.
         let pending = try LedgerAttachments.storeFile(Data("draft".utf8), named: "draft.txt", directory: directory, namespace: UUID().uuidString)
-        s.c.clearSessionDiscussion(s.manager.id)
+        s.c.clearSessionDiscussion(s.c.state.sessions[0])
         XCTAssertTrue(s.c.managerDiscussion.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: picturePath) && FileManager.default.fileExists(atPath: filePath))
+        let saved = try await s.c.pastSessions(.goalManager)
+        XCTAssertGreaterThan(try XCTUnwrap(saved.first).bytes, try png().count, "what it takes on disk counts its files")
+        try await s.c.deletePastSessions(saved.map(\.id), kind: .goalManager)
         XCTAssertFalse(FileManager.default.fileExists(atPath: picturePath))
         XCTAssertFalse(FileManager.default.fileExists(atPath: filePath))
         XCTAssertFalse(FileManager.default.fileExists(atPath: URL(fileURLWithPath: filePath).deletingLastPathComponent().deletingLastPathComponent().path), "and the folders left empty")
@@ -84,7 +89,7 @@ final class DiscussionAttachmentTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "the original is the user's")
     }
 
-    @MainActor func testQuickChatHasItsOwnFolderAndClearRemovesOnlyItsFiles() async throws {
+    @MainActor func testQuickChatHasItsOwnFolderAndDeletingRemovesOnlyItsFiles() async throws {
         let s = try fixture(); defer { s.cleanup() }
         let peer = try WebSocketFixture(); defer { withExtendedLifetime(peer) {} }
         try await s.c.client.connect(endpoint: peer.endpoint, token: "test")
@@ -104,10 +109,11 @@ final class DiscussionAttachmentTests: XCTestCase {
         XCTAssertEqual(intent(s.c, s.chat.id), "And this? " + managerFiles.file)
         _ = try await s.c.messageGoalManager("Mine " + managerFiles.picture)
 
-        s.c.clearSessionDiscussion(s.chat.id)
+        s.c.clearSessionDiscussion(s.c.state.sessions[1])
+        try await s.c.deletePastSessions(try await s.c.pastSessions(.quickChat).map(\.id), kind: .quickChat)
         XCTAssertFalse(FileManager.default.fileExists(atPath: chatDirectory.appendingPathComponent(target(chatFiles.file)).path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: chatDirectory.appendingPathComponent(target(chatFiles.picture)).path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: managerDirectory.appendingPathComponent(target(managerFiles.file)).path), "quick chat's Clear leaves the manager's files")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: managerDirectory.appendingPathComponent(target(managerFiles.file)).path), "deleting quick chat's conversation leaves the manager's files")
         XCTAssertTrue(FileManager.default.fileExists(atPath: managerDirectory.appendingPathComponent(target(managerFiles.picture)).path))
     }
 

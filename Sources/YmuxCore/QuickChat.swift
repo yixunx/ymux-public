@@ -11,15 +11,21 @@ import Foundation
     public func setQuickChatProject(_ id: String) throws {
         guard projects.contains(where: { $0.id == id }) else { throw YmuxError.message("Choose a catalog project") }
         guard state.settings.quickChatProjectID != id else { return }
+        // Its conversation goes to Past Sessions (#479).
+        if let current = quickChat, current.projectID != id { try keepCurrentConversation(current.id) }
         let previous = state
-        if let current = quickChat, current.projectID != id, let i = state.sessions.firstIndex(where: { $0.id == current.id }) {
-            state.sessions[i].quickChat = nil; state.sessions[i].title = "Earlier quick chat"
-            state.sessions[i].replacedQuickChat = true
-        }
+        if let current = quickChat, current.projectID != id { retireQuickChat(current.id) }
         state.settings.quickChatProjectID = id
         unarchiveProjects([id])
         do { try persist("quick_chat.project") } catch { state = previous; throw error }
         cleanupReplacedQuickChats()
+    }
+
+    /// Another session becomes the quick chat; this one is archived once its work is settled.
+    func retireQuickChat(_ id: String) {
+        guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { return }
+        state.sessions[i].quickChat = nil; state.sessions[i].title = "Earlier quick chat"
+        state.sessions[i].replacedQuickChat = true
     }
 
     /// Includes old versions' generated Earlier quick chat records. Unknown or busy

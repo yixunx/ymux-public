@@ -278,12 +278,13 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
         }
         return info
     }
-    /// A link to a local file: an Obsidian link inside a vault, otherwise a file URL.
+    /// Only files inside a vault use Obsidian. Folders always keep a file URL.
     static func localFileURL(_ path: String) throws -> URL {
-        guard path.hasPrefix("/"), path.count <= 4096 else { throw YmuxError.message("Use an absolute path to an existing file") }
+        guard path.hasPrefix("/"), path.count <= 4096 else { throw YmuxError.message("Use an absolute path to an existing file or folder") }
         let file = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory), !isDirectory.boolValue else { throw YmuxError.message("The artifact file does not exist or is a directory") }
+        guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory) else { throw YmuxError.message("The artifact file or folder does not exist") }
+        if isDirectory.boolValue { return file }
         var ancestor = file.deletingLastPathComponent()
         while ancestor.path != "/" {
             var directory: ObjCBool = false

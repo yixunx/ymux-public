@@ -2,11 +2,10 @@ import SwiftUI
 import YmuxCore
 
 /// A request about a call that an agent's permission system denied (#477): the exact text that
-/// Allow sends in the user's name, and the buttons. Only this Mac's own goals have them.
+/// Allow sends in the user's name, and the buttons. A remote host sends it itself.
 struct DeniedCallView: View {
     let model: any WorkspaceHost
     let goalID: String
-    let action: String
     let request: DeniedCallRequest
     let decline: (String) -> Void
     @Environment(\.workspaceTheme) private var theme
@@ -27,6 +26,7 @@ struct DeniedCallView: View {
                 Text(reason).font(.callout).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("denied-call-terminal-only")
             }
             if let status { status.accessibilityIdentifier("denied-call-status") }
+            if request.text != nil, !request.link.isUnderWay, let blocker { Text(blocker).font(.callout).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("denied-call-blocker") }
             ChoiceFlow(spacing: 6) {
                 if let text = request.text {
                     button("Allow", "denied-call-allow", help: "Sends \(request.agent) the text above as your message, once its turn has ended") { allow(text, similar: false) }
@@ -41,6 +41,7 @@ struct DeniedCallView: View {
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier("denied-call")
     }
+    private var blocker: String? { model.deniedCallBlocker }
     /// How sending the user's permission goes.
     private var status: AnyView? {
         switch request.link.delivery {
@@ -61,10 +62,9 @@ struct DeniedCallView: View {
         Text(text).font(.caption).foregroundStyle(backdrop.map { theme.inboxInk(.secondaryText, over: $0) } ?? theme.secondaryTextColor).fixedSize(horizontal: false, vertical: true)
     }
     private func button(_ title: String, _ id: String, help: String, act: @escaping () -> Void) -> some View {
-        Button(title, action: act).disabled(id.hasPrefix("denied-call-allow") && request.link.isUnderWay).help(help).accessibilityIdentifier(id)
+        Button(title, action: act).disabled(id.hasPrefix("denied-call-allow") && (request.link.isUnderWay || blocker != nil)).help(help).accessibilityIdentifier(id)
     }
     private func allow(_ text: String, similar: Bool) {
-        guard let local = model as? Coordinator else { return }
-        model.ui.perform { try await local.allowDeniedCall(goalID, action: action, similar: similar, shown: text) }
+        model.ui.perform { try await model.allowDeniedCall(goalID, call: request.call.id, similar: similar, shown: text) }
     }
 }

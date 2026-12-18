@@ -101,8 +101,15 @@ enum AppVersion {
     var snoozeMenu: NSMenu?
     private var networkPath: AnyObject?
     private var quitting = false
+    private var watchdog: MainThreadWatchdog?
+    private var stalls: MainThreadStallRecorder?
     func applicationDidFinishLaunching(_ notification: Notification) {
         let base = AppData.directory
+        // Records a main thread blocked for 30 s or more, with every thread's stack (#481).
+        let watchdog = MainThreadWatchdog(log: base.appendingPathComponent("main-thread.log")); self.watchdog = watchdog
+        SurfaceReaper.shared.onSlow = { [weak watchdog] in watchdog?.note($0) }
+        // And stalls of 100 ms or more, which pause typing, with the main thread's stack (#485).
+        let stalls = MainThreadStallRecorder(log: base.appendingPathComponent("main-thread-stalls.log")); self.stalls = stalls
         let restartedBy = AppRestart.takeRestartedBy()
         if let restartedBy { RestartLog.append("ymux \(AppRestart.version(AppVersion.version, AppVersion.build)) started from \(Bundle.main.bundlePath) after a restart requested by \(restartedBy)", to: restart.log) }
         do { model = try Coordinator(directory: base, ymuxVersion: AppVersion.version) }
@@ -111,6 +118,11 @@ enum AppVersion {
             if WindowPresentation.staysBehind { NSLog("%@: %@", alert.messageText, alert.informativeText) }
             else { alert.runModal() }
             NSApp.terminate(nil); return
+        }
+        let refresh = model?.viewRefresh
+        stalls.context = { [weak refresh] duration in
+            let typed = refresh.map { Date().timeIntervalSince($0.lastKeyAt) < duration + 0.25 } ?? false
+            return "ymux in front: \(NSApp.isActive ? "yes" : "no"), typing: \(typed ? "yes" : "no")"
         }
         #if DEBUG || YMUX_PROBE
         // Restore-timing checks compare concurrency levels (docs/development.md).

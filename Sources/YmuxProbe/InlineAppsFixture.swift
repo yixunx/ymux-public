@@ -26,7 +26,9 @@ extension Probe {
         try fm.copyItem(at: example, to: review)
         let check = apps.appendingPathComponent("sandbox-check.html")
         try sandboxCheckApp(port: port).write(to: check, atomically: true, encoding: .utf8)
-        func block(_ file: URL, title: String, height: Int) -> String { "```ymux-app\n{\"path\":\"\(file.path)\",\"title\":\"\(title)\",\"height\":\(height)}\n```" }
+        func block(_ file: URL, title: String, height: Int, action: Int? = nil) -> String {
+            "```ymux-app\n{\"path\":\"\(file.path)\",\"title\":\"\(title)\",\"height\":\(height)\(action.map { ",\"action\":\($0)" } ?? "")}\n```"
+        }
         let post = """
         `ymux_list_projects` now returns about 60 KB, so I looked for projects to archive. These 70 have had no goal or edit for months, or only finished goals. I suggest archiving the first two groups.
 
@@ -60,6 +62,14 @@ extension Probe {
         let tidy = try c.updateGoal(managerID: mac.id, args: ["title": "Tidy up the project catalog", "detail": "ymux_list_projects returns about 60 KB. Find projects to archive and ask me.", "project_ids": [project], "ledger_message": post])
         let sandbox = try c.updateGoal(managerID: mac.id, args: ["title": "Sandbox check", "detail": "An app that tries to reach the network, files and ymux.", "project_ids": [project],
                                                                 "ledger_message": "This app tries every way out of its sandbox and lists what happened.\n\n" + block(check, title: "Sandbox check", height: 460)])
+        // #484: an app posted for a request, which its Send answers, beside another request; and
+        // an app without `action` whose goal's request stays when the app sends.
+        let ask = "Choose what to archive in the app below"
+        let linked = try c.updateGoal(managerID: mac.id, args: ["title": "Plan the next archive pass", "detail": "Ask me which projects to archive, in an app.", "project_ids": [project],
+                                                               "ledger_message": "Before the next pass I need your choices.\n\n" + block(review, title: "Archive candidates", height: 520, action: 1),
+                                                               "human_actions": ["Confirm the backup of the catalog finished", ask], "work_state": "human"])
+        let old = try c.updateGoal(managerID: mac.id, args: ["title": "Old-style app", "detail": "The same app, posted without naming its request.", "project_ids": [project],
+                                                            "ledger_message": "Choose what to archive.\n\n" + block(review, title: "Archive candidates", height: 520), "human_actions": [ask], "work_state": "human"])
         try c.acknowledgeInbox(mac.id, ids: (c.state.supervisorUpdates ?? []).map(\.id))
         // The lead stays, idle, so the user's replies (and an app's Send) reach its inbox; as a
         // goal's lead (coordinatorGoalID) it isn't taken for the goal manager.
@@ -98,7 +108,7 @@ extension Probe {
         r.state.sessions[hostIndex].activity = "Idle"; r.state.sessions[hostIndex].coordinatorGoalID = remote.id
         for g in r.state.goals!.indices { r.state.goals![g].unseenUpdateAt = nil }
         try r.persist("fixture.inline_apps")
-        print("GOALS tidy=\(tidy.id) sandbox=\(sandbox.id) remote=\(remote.id)")
+        print("GOALS tidy=\(tidy.id) sandbox=\(sandbox.id) remote=\(remote.id) linked=\(linked.id) old=\(old.id)")
         print(root.appendingPathComponent("data").path)
     }
 

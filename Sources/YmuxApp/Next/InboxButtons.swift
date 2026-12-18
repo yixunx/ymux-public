@@ -137,7 +137,7 @@ private struct InboxShortcut: View {
     }
     static func undoTitle(_ done: InboxSession.PendingDone, name: String?) -> String {
         if !done.completes, let name { return "Approved: " + name }
-        return (done.guideID == nil ? "Done: " : "Approved: ") + LedgerMarkdown.plainInline(done.action)
+        return (done.guideID == nil ? "Done: " : "Approved: ") + GoalMentionHosts.shared.plain(done.action, on: RemoteHosts.shared.host(forGoal: done.goalID))
     }
     /// Going on parks this review until its lead acts.
     static func parks(_ item: InboxItem?, _ session: InboxSession?) -> Bool {

@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 /// What a client reads of a host's workspace, as a value (docs/architecture.md, "Workspace view").
 ///
@@ -290,7 +291,7 @@ final class StateCaches {
     init(following previous: StateCaches, from old: Snapshot, to new: Snapshot) {
         // Equal arrays that weren't changed share storage, so these are quick when nothing changed.
         if old.goals == new.goals {
-            goalIndex = previous.goalIndex
+            goalIndex = previous.goalIndex; goalPrefixIndex = previous.goalPrefixIndex
             if old.goalOrder == new.goalOrder { tree = previous.hierarchy?.tree ?? previous.tree }
         }
         if old.sessions.count == new.sessions.count, zip(old.sessions, new.sessions).allSatisfy({ $0.id == $1.id }) { sessionIndex = previous.sessionIndex }
@@ -316,6 +317,13 @@ final class StateCaches {
         if let goalIndex { return goalIndex }
         let index = Dictionary(goals().enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         goalIndex = index; return index
+    }
+    private var goalPrefixIndex: [String: [Int]]?
+    /// The positions in `goals` of the goals whose UUID starts with each 8 characters (#478), in lowercase.
+    func goalPrefixes(_ goals: @autoclosure () -> [Goal]) -> [String: [Int]] {
+        if let goalPrefixIndex { return goalPrefixIndex }
+        let index = Dictionary(grouping: goals().enumerated().filter { GoalReference.isUUID($0.element.id.utf8) }, by: { $0.element.id.prefix(8).lowercased() }).mapValues { $0.map(\.offset) }
+        goalPrefixIndex = index; return index
     }
     /// Each session's position in `sessions`; the first one, should an ID repeat.
     func sessionPositions(_ sessions: @autoclosure () -> [Session]) -> [String: Int] {

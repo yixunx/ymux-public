@@ -15,8 +15,11 @@ import YmuxInlineApps
     var hostName: String?
     var apps: [String: (ref: InlineApp.Ref, block: InlineApp.Block)]
     var theme: InlineAppTheme
-    var send: (String) async throws -> Void
+    /// Posts an app's confirmed message; the block is the sending app's.
+    var send: (String, InlineApp.Block) async throws -> Void
     var compose: (String) -> Void
+    /// The open request an app's Send answers (#484), for the confirmation.
+    var request: (InlineApp.Block) -> String? = { _ in nil }
 }
 
 /// Apps running at once, on this Mac (`InlineApp.maximumRunning`). An app starts by itself
@@ -163,7 +166,11 @@ import YmuxInlineApps
         let alert = NSAlert()
         // The block's title, not one the app passes: the app can't word ymux's question.
         alert.messageText = "Send this from “\(block.displayTitle)”?"
-        alert.informativeText = "It's posted as your reply" + (ref.surface == .manager ? " to the goal manager" : ref.surface == .quickChat ? " to quick chat" : " in the goal's discussion") + ", as if you had typed it."
+        if let request = page.request(block) {
+            alert.informativeText = "It's posted in the goal's discussion as your reply to “\(request.count > 200 ? String(request.prefix(200)) + "…" : request)”, as if you had typed it, and that request leaves your list."
+        } else {
+            alert.informativeText = "It's posted as your reply" + (ref.surface == .manager ? " to the goal manager" : ref.surface == .quickChat ? " to quick chat" : " in the goal's discussion") + ", as if you had typed it."
+        }
         alert.accessoryView = Self.preview(text: text, dataJSON: dataJSON)
         alert.addButton(withTitle: "Send")
         alert.addButton(withTitle: "Put in Reply Box")
@@ -175,7 +182,7 @@ import YmuxInlineApps
         }
         switch await Self.present(alert, in: window) {
         case .alertFirstButtonReturn:
-            do { try await send(message); return "sent" }
+            do { try await send(message, block); return "sent" }
             catch {
                 let failure = NSAlert(); failure.messageText = "Couldn't send"; failure.informativeText = error.localizedDescription
                 _ = await Self.present(failure, in: window)
@@ -207,7 +214,14 @@ import YmuxInlineApps
 
     // MARK: Dialogs
 
+    #if DEBUG || YMUX_PROBE
+    /// For a capture in a window kept behind (#484): answers a question without showing it.
+    static var captureAnswer: ((NSAlert) -> NSApplication.ModalResponse)?
+    #endif
     static func present(_ alert: NSAlert, in window: NSWindow?) async -> NSApplication.ModalResponse {
+        #if DEBUG || YMUX_PROBE
+        if let answer = captureAnswer { return answer(alert) }
+        #endif
         guard !WindowPresentation.staysBehind else { return .cancel }
         guard let window else { return alert.runModal() }
         return await withCheckedContinuation { continuation in alert.beginSheetModal(for: window) { continuation.resume(returning: $0) } }
@@ -258,7 +272,7 @@ import YmuxInlineApps
     var page: InlineAppPage? {
         didSet {
             guard let page else { clear(); return }
-            for slot in slots.values { slot.controller.page.host = page.host; slot.controller.page.send = page.send; slot.controller.page.compose = page.compose; slot.controller.setTheme(page.theme) }
+            for slot in slots.values { slot.controller.page.host = page.host; slot.controller.page.send = page.send; slot.controller.page.compose = page.compose; slot.controller.page.request = page.request; slot.controller.setTheme(page.theme) }
         }
     }
     private var slots: [String: InlineAppSlotView] = [:]

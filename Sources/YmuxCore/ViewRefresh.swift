@@ -32,6 +32,9 @@ import Foundation
     /// The user typed a key without ⌘ or ⌃; the app's keystroke monitor calls this.
     public func keyPressed() { lastKey = Date() }
 
+    /// When the user last typed a key, for the stall log (#485).
+    public var lastKeyAt: Date { lastKey }
+
     /// Whether redraws should wait now.
     public var typing: Bool { Date().timeIntervalSince(lastKey) < Self.pause }
 }

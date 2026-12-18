@@ -170,7 +170,7 @@ import YmuxProtocol
 
         let normal = try result(await call(c, manager, ["title": "Manager-created goal", "detail": "Ordinary goal", "project_ids": [lead.projectID]]))
         XCTAssertNil(normal["spun_off_from"])
-        XCTAssertNil(normal["goal_link"])
+        XCTAssertEqual(normal["goal_link"] as? String, "[Manager-created goal](ymux://goal?id=\(string(normal["id"])))")  // #478
     }
 
     func testRemoteLeadCreatesOnItsHostAndWorkspaceSyncsBothLinks() async throws {

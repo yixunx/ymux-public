@@ -105,6 +105,8 @@ import YmuxProtocol
             XCTAssertEqual(string(read.result["topic"]), "inline_apps")
             XCTAssertTrue(guide.contains(place), guide)
             for part in appSpec + ["window.ymux", "sendMessage", "openLink", "no network"] { XCTAssertTrue(guide.contains(part), part) }
+            // #484: who can post in a goal's discussion learns how an app answers a request there.
+            XCTAssertEqual(guide.contains(InlineAppFiles.requestGuide), s.id != chat.id, s.title)
         }
         let review = await call(w.c, w.lead, "ymux_guide", ["topic": "pr_review"])
         XCTAssertTrue(review.ok, review.text)

@@ -51,11 +51,22 @@ public struct ReviewFeedbackRef: Codable, Equatable {
 
 public enum Hierarchy {
     public static func isDescendant(_ id: String, of ancestor: String, sessions: [Session]) -> Bool {
-        var cursor = sessions.first { $0.id == id }?.parentID
+        isDescendant(id, of: ancestor, parents: parents(sessions))
+    }
+    /// Each session's manager (`parentID`), by session ID; the first session, should an ID repeat.
+    /// Build it once to ask `isDescendant` about many sessions (#485).
+    public static func parents(_ sessions: [Session]) -> [String: String?] {
+        var parents: [String: String?] = [:]
+        parents.reserveCapacity(sessions.count)
+        for s in sessions where parents[s.id] == nil { parents[s.id] = .some(s.parentID) }
+        return parents
+    }
+    public static func isDescendant(_ id: String, of ancestor: String, parents: [String: String?]) -> Bool {
+        var cursor = parents[id] ?? nil
         var seen: Set<String> = [id]
         while let current = cursor, seen.insert(current).inserted {
             if current == ancestor { return true }
-            cursor = sessions.first { $0.id == current }?.parentID
+            cursor = parents[current] ?? nil
         }
         return false
     }

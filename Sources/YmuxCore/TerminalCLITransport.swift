@@ -10,58 +10,44 @@ import Network
     var onRequest: ((String, String, Object) async throws -> Object)?
     #if canImport(Network)
     private let listener: NWListener
-    private var connections: [UUID: NWConnection] = [:]
-    private var buffers: [UUID: Data] = [:]
+    /// Its connections, on a queue of their own: each agent's plugin polls several times a second,
+    /// each time on a new connection, and accepting, reading, parsing and answering them on the
+    /// main thread delayed typing (#485). Only the answer itself runs on the main actor.
+    nonisolated let connections: TerminalCLIConnections
     var endpoint: String { "http://127.0.0.1:\(listener.port!.rawValue)" }
     init() throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
-        listener.newConnectionHandler = { [weak self] c in Task { @MainActor in self?.accept(c) } }
-    }
-    func start() async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            var waiting = true
-            listener.stateUpdateHandler = { state in Task { @MainActor in
-                guard waiting else { return }
-                switch state {
-                case .ready: waiting = false; continuation.resume()
-                case .failed(let error): waiting = false; continuation.resume(throwing: error)
-                case .cancelled: waiting = false; continuation.resume(throwing: YmuxError.message("Claude connection cancelled"))
-                default: break
-                }
-            } }
-            listener.start(queue: .main)
-        }
-    }
-    func stop() { listener.cancel(); for c in connections.values { c.cancel() }; connections.removeAll(); buffers.removeAll() }
-    private func accept(_ c: NWConnection) {
-        guard connections.count < 128 else { c.cancel(); return }
-        let id = UUID(); connections[id] = c; c.start(queue: .main); receive(id)
-        Task { try? await Task.sleep(nanoseconds: 30_000_000_000); self.remove(id) }
-    }
-    private func remove(_ id: UUID) { connections.removeValue(forKey: id)?.cancel(); buffers[id] = nil }
-    private func receive(_ id: UUID) {
-        connections[id]?.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
+        connections = TerminalCLIConnections(token: token)
+        connections.handle = { [weak self] target, operation, body, reply in
             Task { @MainActor in
-                guard let self, self.connections[id] != nil else { return }
-                if let data { self.buffers[id, default: Data()].append(data) }
-                switch Self.parse(self.buffers[id] ?? Data(), token: self.token) {
-                case .invalid: self.remove(id); return
-                case .request(let target, let operation, let body):
-                    self.buffers[id] = nil
-                    self.respond(await self.answer(target, operation, body), id: id)
-                    return
-                case .incomplete: break
-                }
-                if done || error != nil { self.remove(id) } else { self.receive(id) }
+                guard let self else { reply(nil); return }
+                reply(UncheckedObject(await self.answer(target, operation, body.value)))
             }
         }
+        listener.newConnectionHandler = { [connections] c in connections.accept(c) }
     }
-    private func respond(_ value: Object, id: UUID) {
-        guard let connection = connections[id], let data = Self.response(value) else { remove(id); return }
-        connection.send(content: data, completion: .contentProcessed { [weak self] _ in Task { @MainActor in self?.remove(id) } })
+    func start() async throws {
+        let queue = connections.queue
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            // Runs on `queue` only, one call at a time.
+            final class Once: @unchecked Sendable { var waiting = true }
+            let once = Once()
+            listener.stateUpdateHandler = { state in
+                guard once.waiting else { return }
+                switch state {
+                case .ready: once.waiting = false; continuation.resume()
+                case .failed(let error): once.waiting = false; continuation.resume(throwing: error)
+                case .cancelled: once.waiting = false; continuation.resume(throwing: YmuxError.message("Claude connection cancelled"))
+                default: break
+                }
+            }
+            listener.start(queue: queue)
+        }
+        connections.startSweeping()
     }
+    func stop() { listener.cancel(); connections.stop() }
     #else
     // Linux (ymuxd): the same listener on POSIX sockets.
     private let server: LoopbackHTTPServer
@@ -130,6 +116,97 @@ import Network
         return root
     }
 }
+
+#if canImport(Network)
+/// A JSON object that crosses from the connections' queue to the main actor and back; neither
+/// side keeps it.
+struct UncheckedObject: @unchecked Sendable {
+    let value: Object
+    init(_ value: Object) { self.value = value }
+}
+
+/// `TerminalCLITransport`'s open connections (#485). Everything here runs on `queue`: accepting
+/// a connection, reading its request, parsing it, and sending the answer. `handle` gets each
+/// whole request and calls its reply once with the answer, or nil to close without one.
+final class TerminalCLIConnections: @unchecked Sendable {
+    let queue = DispatchQueue(label: "ymux.terminal-cli.connections", qos: .userInitiated)
+    let token: String
+    var maxConnections = 128
+    /// A connection still open this long after it was accepted is closed.
+    var lifetime: TimeInterval = 30
+    var handle: (@Sendable (String, String, UncheckedObject, @escaping @Sendable (UncheckedObject?) -> Void) -> Void)?
+    private var open: [UUID: (connection: NWConnection, accepted: TimeInterval)] = [:]
+    private var buffers: [UUID: Data] = [:]
+    private var sweeper: DispatchSourceTimer?
+
+    init(token: String) { self.token = token }
+
+    /// How many connections are open, and how many whole requests were read, for tests.
+    var count: Int { queue.sync { open.count } }
+    var requestsRead: Int { queue.sync { read } }
+    private var read = 0
+
+    func accept(_ c: NWConnection) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard open.count < maxConnections else { c.cancel(); return }
+        let id = UUID()
+        open[id] = (c, ProcessInfo.processInfo.systemUptime)
+        c.start(queue: queue)
+        receive(id)
+    }
+    /// Closes connections older than `lifetime`, checking a few times within it; one timer for
+    /// all of them rather than one per connection.
+    func startSweeping() {
+        queue.async { [self] in
+            guard sweeper == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            let every = max(0.05, lifetime / 6)
+            timer.schedule(deadline: .now() + every, repeating: every, leeway: .milliseconds(Int(every * 100)))
+            timer.setEventHandler { [weak self] in self?.sweep() }
+            sweeper = timer
+            timer.resume()
+        }
+    }
+    private func sweep() {
+        let now = ProcessInfo.processInfo.systemUptime
+        for (id, entry) in open where now - entry.accepted >= lifetime { remove(id) }
+    }
+    func stop() {
+        queue.sync {
+            sweeper?.cancel(); sweeper = nil
+            for entry in open.values { entry.connection.cancel() }
+            open.removeAll(); buffers.removeAll()
+        }
+    }
+    private func remove(_ id: UUID) { open.removeValue(forKey: id)?.connection.cancel(); buffers[id] = nil }
+    private func receive(_ id: UUID) {
+        open[id]?.connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
+            guard let self, self.open[id] != nil else { return }
+            if let data { self.buffers[id, default: Data()].append(data) }
+            switch TerminalCLITransport.parse(self.buffers[id] ?? Data(), token: self.token) {
+            case .invalid: self.remove(id); return
+            case .request(let target, let operation, let body):
+                self.buffers[id] = nil; self.read += 1
+                guard let handle = self.handle else { self.remove(id); return }
+                handle(target, operation, UncheckedObject(body)) { [weak self] answer in
+                    guard let self else { return }
+                    self.queue.async { self.respond(answer?.value, id: id) }
+                }
+                return
+            case .incomplete: break
+            }
+            if done || error != nil { self.remove(id) } else { self.receive(id) }
+        }
+    }
+    private func respond(_ value: Object?, id: UUID) {
+        guard let connection = open[id]?.connection, let value, let data = TerminalCLITransport.response(value) else { remove(id); return }
+        connection.send(content: data, completion: .contentProcessed { [weak self] _ in
+            guard let self else { return }
+            self.queue.async { self.remove(id) }
+        })
+    }
+}
+#endif
 
 // Keep the original internal name for the Claude regression tests and socket parser.
 typealias ClaudeTransport = TerminalCLITransport

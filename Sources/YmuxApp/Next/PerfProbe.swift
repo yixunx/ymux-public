@@ -36,6 +36,10 @@ import YmuxMac
         if !switchesWithKeys, let rounds = env["YMUX_PERF_GOALSWITCH"].flatMap(Int.init) {
             await goalSwitching(model: model, rounds: rounds, log: log); return
         }
+        // The stall probe (#485) never takes the keyboard, so it runs behind other apps.
+        if let stallSeconds = env["YMUX_PERF_STALLS"].flatMap(Double.init) {
+            await stalls(model: model, seconds: stallSeconds, open: open, log: log); return
+        }
         // These two modes send events through AppKit's key window. Keep their
         // timings comparable by skipping them when the harness stays behind.
         guard WindowPresentation.automatic.allowsKeyWindow() else {

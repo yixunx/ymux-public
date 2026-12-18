@@ -25,7 +25,7 @@ struct DiscussionEntries<Row: View>: View {
                 if index > 0 { separator(EntrySeparation.boundary(entries[index - 1], entry)) }
                 row(entry)
             }
-        }
+        }.background(DiscussionPosition(entries: entries))
     }
 
     /// 1 pt rather than a hairline: on black the hairline was fainter than the gap between a
@@ -39,6 +39,37 @@ struct DiscussionEntries<Row: View>: View {
             // Two of your posts in a row: one band, split by the same text-wide rule.
             line.modifier(YourBand())
         case .turn: Color.clear.frame(height: EntrySeparation.turnSpace)
+        }
+    }
+}
+
+/// SwiftUI keeps the same scroll offset when older posts are inserted. The existing
+/// posts all move by the change in the stack's bottom edge, including any space
+/// freed by the Show earlier button. Apply that delta in the same layout pass.
+private struct DiscussionPosition: UIViewRepresentable {
+    let entries: [HostAPI.Entry]
+    func makeUIView(context: Context) -> Marker { Marker() }
+    func updateUIView(_ view: Marker, context: Context) {
+        view.entries = entries
+        view.setNeedsLayout()
+    }
+
+    final class Marker: UIView {
+        var entries: [HostAPI.Entry] = []
+        private var previous: (count: Int, first: String, last: String, bottom: CGFloat)?
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            var ancestor = superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            guard let scroll = ancestor as? UIScrollView, let first = entries.first, let last = entries.last else {
+                previous = nil
+                return
+            }
+            let bottom = convert(bounds, to: scroll).maxY
+            defer { previous = (entries.count, first.id, last.id, bottom) }
+            guard let old = previous, entries.count > old.count, old.last == last.id,
+                  entries[entries.count - old.count].id == old.first else { return }
+            scroll.contentOffset.y += bottom - old.bottom
         }
     }
 }
@@ -171,14 +202,14 @@ struct EntryView: View {
             if quiet {
                 Text("Update · in response to: " + (entry.quotedAction ?? "ymux")).font(.caption).foregroundStyle(.secondary)
             } else if let quoted = entry.quotedAction {
-                Text(MarkdownText.attributed(quoted)).font(.callout).foregroundStyle(.secondary).padding(.leading, 8)
+                MentionText(quoted).font(.callout).foregroundStyle(.secondary).padding(.leading, 8)
                     .overlay(alignment: .leading) { Rectangle().fill(.secondary.opacity(0.5)).frame(width: 2) }
             }
             if entry.deletedAt != nil { Text("Deleted").italic().foregroundStyle(.secondary) }
             else if quiet { EntryBody(entry: entry, goalID: goalID, model: model).foregroundStyle(.secondary) }
             else { EntryBody(entry: entry, goalID: goalID, model: model) }
             ForEach(entry.actions, id: \.self) { action in
-                Label { Text(MarkdownText.attributed(action)) } icon: { Image(systemName: "hand.raised") }.font(.callout).foregroundStyle(.orange)
+                Label { MentionText(action) } icon: { Image(systemName: "hand.raised") }.font(.callout).foregroundStyle(.orange)
                 if let model, let choices = openChoices[action] {
                     ChoiceButtons(model: model, goalID: goalID, action: action, choices: choices, compact: true, onSend: onChoiceSend)
                         .id(choices).padding(.leading, 28)

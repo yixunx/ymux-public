@@ -18,7 +18,7 @@ final class ReviewPageTests: XCTestCase {
         let store = diff.files.first { $0.path == "Sources/Store.swift" }!.units.map { "U\($0)" }
         let saved = try ReviewFixture.resolve(ReviewFixture.inputs([("First edit", [store[0] + ":1-2"]), ("The rest", [store[0] + ":3"] + diff.units.map(\.label).filter { $0 != store[0] })]), diff)
         var guide = ReviewGuide(goalID: "g", worktree: repo.root.path)
-        guide.versions = [ReviewGuideVersion(number: 1, base: base, head: head, summary: "**Bold** summary", leastCertain: "", notVerified: "", steps: saved.steps, authorID: "lead")]
+        guide.versions = [ReviewGuideVersion(number: 1, base: base, head: head, summary: "**Bold** summary [Folder](<\(repo.root.path)>)", leastCertain: "", notVerified: "", steps: saved.steps, authorID: "lead")]
         // Uncommitted and untracked changes.
         try repo.write("Sources/Draft.swift", ReviewFixture.lines("draft", 6) + "uncommitted\n")
         try repo.write("Scratch.txt", "untracked <b>\n")
@@ -45,7 +45,9 @@ final class ReviewPageTests: XCTestCase {
         let expanded = ReviewPage.html(p, view: .step(saved.steps[0].id), expansion: whole)
         XCTAssertTrue(plain(expanded).contains(">store 40<"), "the whole file can be shown")
         #if os(macOS)  // Linux: no Markdown parser (LinuxGap.markdown)
-        XCTAssertTrue(ReviewPage.html(p, view: .summary, expansion: ReviewExpansion()).contains("<strong>Bold</strong> summary"))
+        let summary = ReviewPage.html(p, view: .summary, expansion: ReviewExpansion())
+        XCTAssertTrue(summary.contains("<strong>Bold</strong> summary"))
+        XCTAssertTrue(summary.contains("href=\"ymux-file://"))
         #endif
         // Commit later (#194): the page keeps showing the version at its own head and only counts the commits.
         try repo.commit("more")

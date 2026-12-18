@@ -9,7 +9,7 @@ extension Coordinator {
     /// Every ymux tool's argument names, from the lists any role is offered. A name listed
     /// by several roles takes the union of their arguments.
     static let toolArgumentNames: [String: Set<String>] = argumentNames(in: tools + communicationTools + quickChatTools + sideChatTools
-                                                                            + handoffTools + localTaskTools + [legacyWaitTool])
+                                                                            + handoffTools + localTaskTools + [legacyWaitTool, reopenGoalTool])
 
     static func argumentNames(in tools: [Object]) -> [String: Set<String>] {
         var names: [String: Set<String>] = [:]

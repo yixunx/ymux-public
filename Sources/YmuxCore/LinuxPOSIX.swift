@@ -48,6 +48,13 @@ func getpeereid(_ fd: Int32, _ uid: UnsafeMutablePointer<uid_t>, _ gid: UnsafeMu
     gid.pointee = credentials.gid
     return 0
 }
+/// The process that connected a Unix socket; 0 if it's outside this container.
+func peerPID(_ fd: Int32) -> pid_t? {
+    var credentials = PeerCredentials()
+    var size = socklen_t(MemoryLayout<PeerCredentials>.size)
+    guard getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &size) == 0, credentials.pid >= 0 else { return nil }
+    return credentials.pid
+}
 
 /// The pseudo-terminal calls, which <stdlib.h> declares only with _XOPEN_SOURCE.
 private func libc<T>(_ name: String, _ type: T.Type) -> T? { dlsym(nil, name).map { unsafeBitCast($0, to: type) } }
@@ -71,6 +78,13 @@ func getpeereid(_ fd: Int32, _ uid: UnsafeMutablePointer<uid_t>, _ gid: UnsafeMu
     uid.pointee = credentials.uid
     gid.pointee = credentials.gid
     return 0
+}
+/// The process that connected a Unix socket; 0 if it's outside this container.
+func peerPID(_ fd: Int32) -> pid_t? {
+    var credentials = PeerCredentials()
+    var size = socklen_t(MemoryLayout<PeerCredentials>.size)
+    guard getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &size) == 0, credentials.pid >= 0 else { return nil }
+    return credentials.pid
 }
 /// musl's `si_pid` is a macro into its unions.
 extension siginfo_t {

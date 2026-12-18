@@ -89,6 +89,37 @@ public enum DiscussionSearch {
         return found
     }
 
+    /// Where a search found its words: the match with a little text on each side, on one line.
+    public struct Excerpt: Equatable, Sendable {
+        public var before: String, match: String, after: String
+        public init(before: String, match: String, after: String) { self.before = before; self.match = match; self.after = after }
+        public var text: String { before + match + after }
+    }
+    /// A query for text that isn't in a discussion now (#479), with the same rules.
+    struct TextQuery {
+        private let needle: Needle
+        init(_ query: String) { needle = Needle(query) }
+        func isIn(_ text: String) -> Bool { needle.isIn(text) }
+        /// Whether a message's UTF-8 can contain it. The words may still be in an app's block,
+        /// which isn't the discussion's text; `excerpt` tells.
+        func mayBeIn(_ text: UnsafeBufferPointer<UInt8>) -> Bool { needle.isIn(text) }
+        /// Nil when it isn't in the text a discussion shows for `body`.
+        func excerpt(in body: String, before: Int = 32, after: Int = 160) -> Excerpt? {
+            for case .markdown(let text) in InlineApp.segments(body) {
+                // `Needle` skips these inside a match, so they go before looking for its place.
+                let plain = needle.skipsMarkup ? String(String.UnicodeScalarView(text.unicodeScalars.filter { $0 != "*" && $0 != "`" })) : text
+                guard let range = plain.range(of: needle.query, options: .caseInsensitive) else { continue }
+                func line(_ part: Substring) -> String { part.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+                let head = plain[..<range.lowerBound], tail = plain[range.upperBound...]
+                let start = head.suffix(before), end = tail.prefix(after)
+                return Excerpt(before: (start.count < head.count ? "…" : "") + line(start) + (start.last?.isWhitespace == true && !line(start).isEmpty ? " " : ""),
+                               match: line(plain[range]),
+                               after: (end.first?.isWhitespace == true && !line(end).isEmpty ? " " : "") + line(end) + (end.count < tail.count ? "…" : ""))
+            }
+            return nil
+        }
+    }
+
     /// A long discussion is tens of megabytes, and Foundation's case-insensitive search
     /// took seconds over it. A query whose only cased characters are ASCII (English,
     /// Chinese, Japanese…) scans the UTF-8 bytes directly: ASCII case folding can't
@@ -114,6 +145,10 @@ public enum DiscussionSearch {
                 if case .markdown(let text) = $0 { return isIn(text) }
                 return false
             }
+        }
+        func isIn(_ text: UnsafeBufferPointer<UInt8>) -> Bool {
+            guard let bytes else { return slowlyIn(String(decoding: text, as: UTF8.self)) }
+            return Self.scan(text, for: bytes, skipsMarkup: skipsMarkup)
         }
         private static func folded(_ byte: UInt8) -> UInt8 { byte >= 65 && byte <= 90 ? byte + 32 : byte }
         func isIn(_ text: String) -> Bool {

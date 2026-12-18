@@ -1,0 +1,345 @@
+diff --git a/include/ghostty.h b/include/ghostty.h
+index 9b8eda7..3f621ed 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -1178,6 +1178,8 @@ GHOSTTY_API ghostty_surface_config_s ghostty_surface_config_new();
+ GHOSTTY_API ghostty_surface_t ghostty_surface_new(ghostty_app_t,
+                                                      const ghostty_surface_config_s*);
+ GHOSTTY_API void ghostty_surface_free(ghostty_surface_t);
++GHOSTTY_API void ghostty_surface_begin_free(ghostty_surface_t);
++GHOSTTY_API bool ghostty_surface_free_ready(ghostty_surface_t);
+ GHOSTTY_API void* ghostty_surface_userdata(ghostty_surface_t);
+ GHOSTTY_API ghostty_app_t ghostty_surface_app(ghostty_surface_t);
+ GHOSTTY_API ghostty_surface_config_s ghostty_surface_inherited_config(ghostty_surface_t, ghostty_surface_context_e);
+diff --git a/src/App.zig b/src/App.zig
+index 840dac6..781f86d 100644
+--- a/src/App.zig
++++ b/src/App.zig
+@@ -523,7 +523,9 @@ fn surfaceMessage(self: *App, surface: *Surface, msg: apprt.surface.Message) !vo
+     // We want to ensure our window is still active. Window messages
+     // are quite rare and we normally don't have many windows so we do
+     // a simple linear search here.
+-    if (self.hasSurface(surface)) {
++    // A surface that is closing (ymux #481) gets no more messages, as if it
++    // had been freed already.
++    if (self.hasSurface(surface) and !surface.closing.load(.acquire)) {
+         try surface.handleMessage(msg);
+     }
+ 
+diff --git a/src/Surface.zig b/src/Surface.zig
+index c9bc6e1..002d95d 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -140,6 +140,10 @@ io_thr: std.Thread,
+ /// the one waiting in deinit and nothing would drain the mailbox (ymux #208).
+ closing: std.atomic.Value(bool) = .init(false),
+ 
++/// Whether beginFree has asked this surface's threads to stop. Only
++/// used on the app thread (ymux #481).
++close_requested: bool = false,
++
+ /// Terminal inspector
+ inspector: ?*inspectorpkg.Inspector = null,
+ 
+@@ -831,26 +835,46 @@ pub fn init(
+     app.first = false;
+ }
+ 
+-pub fn deinit(self: *Surface) void {
++/// Start closing this surface without waiting for anything: stop
++/// delivering its messages, end its process, and ask its renderer and IO
++/// threads to stop. Call deinit once freeReady returns true, so that the
++/// app thread never waits on a renderer whose GPU work is stalled (a locked
++/// screen can stall it for good, ymux #481). Safe to call more than once.
++pub fn beginFree(self: *Surface) void {
++    if (self.close_requested) return;
++    self.close_requested = true;
++
+     // Let threads blocked on a full app mailbox return before we join them.
+     self.closing.store(true, .release);
+ 
++    // Stop both threads at once: the IO thread ends the subprocess as it
++    // exits, which must not wait for the renderer.
++    self.renderer_thread.stop.notify() catch |err|
++        log.err("error notifying renderer thread to stop, may stall err={}", .{err});
++    self.io_thread.stop.notify() catch |err|
++        log.err("error notifying io thread to stop, may stall err={}", .{err});
++}
++
++/// Whether deinit can run without waiting: both threads have exited (the
++/// subprocess is gone) and the GPU has finished every frame, so no
++/// completion handler can still reach this surface's memory.
++pub fn freeReady(self: *Surface) bool {
++    return self.close_requested and
++        self.renderer_thread.exited.load(.acquire) and
++        self.io_thread.exited.load(.acquire) and
++        self.renderer.frames_in_flight.load(.acquire) == 0;
++}
++
++pub fn deinit(self: *Surface) void {
++    self.beginFree();
++
+     // Stop search thread
+     if (self.search) |*s| s.deinit();
+ 
+-    // Stop rendering thread
+-    {
+-        self.renderer_thread.stop.notify() catch |err|
+-            log.err("error notifying renderer thread to stop, may stall err={}", .{err});
+-        self.renderer_thr.join();
+-    }
+-
+-    // Stop our IO thread
+-    {
+-        self.io_thread.stop.notify() catch |err|
+-            log.err("error notifying io thread to stop, may stall err={}", .{err});
+-        self.io_thr.join();
+-    }
++    // Join the rendering and IO threads. Freeing before freeReady can
++    // block here, as it always did upstream.
++    self.renderer_thr.join();
++    self.io_thr.join();
+ 
+     // We need to deinit AFTER everything is stopped, since there are
+     // shared values between the two threads.
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+index 1c49b6b..891f0ea 100644
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -1860,6 +1860,22 @@ pub const CAPI = struct {
+         ptr.app.closeSurface(ptr);
+     }
+ 
++    /// Start freeing the surface without waiting: its process is ended, its
++    /// threads are asked to stop, and no more callbacks are made for it.
++    /// Call ghostty_surface_free once ghostty_surface_free_ready returns
++    /// true, so that freeing never waits on a renderer whose GPU work is
++    /// stalled (ymux #481). Make no other calls on the surface meanwhile.
++    export fn ghostty_surface_begin_free(ptr: *Surface) void {
++        ptr.userdata = null;
++        ptr.core_surface.beginFree();
++    }
++
++    /// Whether ghostty_surface_free can run without waiting, after
++    /// ghostty_surface_begin_free.
++    export fn ghostty_surface_free_ready(ptr: *Surface) bool {
++        return ptr.core_surface.freeReady();
++    }
++
+     /// Returns the userdata associated with the surface.
+     export fn ghostty_surface_userdata(surface: *Surface) ?*anyopaque {
+         return surface.userdata;
+diff --git a/src/renderer/Thread.zig b/src/renderer/Thread.zig
+index 19d43f5..a319bca 100644
+--- a/src/renderer/Thread.zig
++++ b/src/renderer/Thread.zig
+@@ -82,6 +82,10 @@ mailbox: *Mailbox,
+ /// Configuration we need derived from the main config.
+ config: DerivedConfig,
+ 
++/// Set when threadMain returns, so that joining the thread can't block
++/// (ymux #481).
++exited: std.atomic.Value(bool) = .init(false),
++
+ flags: packed struct {
+     /// This is true when a blinking cursor should be visible and false
+     /// when it should not be visible. This is toggled on a timer by the
+@@ -190,6 +194,8 @@ pub fn deinit(self: *Thread) void {
+ 
+ /// The main entrypoint for the thread.
+ pub fn threadMain(self: *Thread) void {
++    defer self.exited.store(true, .release);
++
+     // Call child function so we can use errors...
+     self.threadMain_() catch |err| {
+         // In the future, we should expose this on the thread struct.
+diff --git a/src/renderer/generic.zig b/src/renderer/generic.zig
+index df70aa3..9d5853c 100644
+--- a/src/renderer/generic.zig
++++ b/src/renderer/generic.zig
+@@ -115,6 +115,23 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+         /// being modified, and also when it's being accessed in `drawFrame`.
+         draw_mutex: std.Io.Mutex = .init,
+ 
++        /// Frames committed to the GPU whose completion handler hasn't
++        /// finished. The handler points at this renderer, so the surface
++        /// must not be freed while this is above zero (ymux #481).
++        frames_in_flight: std.atomic.Value(u32) = .init(0),
++
++        /// Set when waiting for a free frame timed out, and cleared when a
++        /// frame completes. While set, draws don't wait for a frame at all.
++        frames_stalled: std.atomic.Value(bool) = .init(false),
++
++        /// A draw was skipped because every frame was still on the GPU:
++        /// the next frame completion wakes the render thread to redraw.
++        redraw_on_frame: std.atomic.Value(bool) = .init(false),
++
++        /// The render thread's wakeup, notified for `redraw_on_frame`.
++        /// Valid until the surface is freed.
++        frame_wakeup: ?*xev.Async = null,
++
+         /// The configuration we need derived from the main config.
+         config: DerivedConfig,
+ 
+@@ -338,11 +355,37 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                 for (&self.frames) |*frame| frame.deinit();
+             }
+ 
+-            /// Get the next frame state to draw to. This will wait on the
+-            /// semaphore to ensure that the frame is available. This must
+-            /// always be paired with a call to releaseFrame.
+-            pub fn nextFrame(self: *SwapChain) *FrameState {
+-                self.frame_sema.waitUncancelable(global.io());
++            /// Like deinit, but gives up after `timeout_ms` if frames are
++            /// still on the GPU and leaves the swap chain as it was. Returns
++            /// whether it was deinitialized. A stalled GPU may never finish
++            /// a frame, and the frames must outlive their completion
++            /// handlers (ymux #481).
++            pub fn tryDeinit(self: *SwapChain, timeout_ms: i64) bool {
++                const wait: std.Io.Timeout = .{ .duration = .{
++                    .raw = .fromMilliseconds(timeout_ms),
++                    .clock = .awake,
++                } };
++                const deadline = wait.toDeadline(global.io());
++                var acquired: usize = 0;
++                while (acquired < buf_count) : (acquired += 1) {
++                    self.frame_sema.waitTimeout(global.io(), deadline) catch {
++                        for (0..acquired) |_| self.frame_sema.post(global.io());
++                        return false;
++                    };
++                }
++                for (&self.frames) |*frame| frame.deinit();
++                return true;
++            }
++
++            /// Get the next frame state to draw to, waiting at most
++            /// `timeout_ms` for one to be free. Returns null if every frame
++            /// is still on the GPU. A frame that is returned must always be
++            /// paired with a call to releaseFrame.
++            pub fn nextFrame(self: *SwapChain, timeout_ms: i64) ?*FrameState {
++                self.frame_sema.waitTimeout(global.io(), .{ .duration = .{
++                    .raw = .fromMilliseconds(timeout_ms),
++                    .clock = .awake,
++                } }) catch return null;
+                 self.frame_index = (self.frame_index + 1) % buf_count;
+                 return &self.frames[self.frame_index];
+             }
+@@ -842,6 +885,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+             // This only deinitializes and frees CPU-side state
+             // and does not free GPU resources like the swap chain and
+             // shaders. Those are freed with `releaseGpuResources`.
++            //
++            // Unless the render thread had to leave them because frames were
++            // still on the GPU when it exited (ymux #481). The embedder frees
++            // a surface once its frames are done, so this doesn't wait then.
++            if (self.swap_chain) |*sc| {
++                sc.deinit();
++                self.swap_chain = null;
++            }
++            self.shaders.deinit(self.alloc);
+ 
+             if (self.overlay) |*overlay| overlay.deinit(self.alloc);
+             self.terminal_state.deinit(self.alloc);
+@@ -944,6 +996,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+ 
+         /// Called by renderer.Thread when it starts the main loop.
+         pub fn loopEnter(self: *Self, thr: *renderer.Thread) !void {
++            self.frame_wakeup = &thr.wakeup;
++
+             // If our API has to do things on loop enter, let it.
+             if (@hasDecl(GraphicsAPI, "loopEnter")) {
+                 self.api.loopEnter();
+@@ -1244,8 +1298,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+         pub fn releaseGpuResources(self: *Self) void {
+             if (self.swap_chain) |*sc| {
+                 // Waits for any in-flight frames to complete, then
+-                // frees all GPU resources.
+-                sc.deinit();
++                // frees all GPU resources. If the GPU doesn't finish them
++                // in time, keep everything: the frames must outlive their
++                // completion handlers, and a stalled GPU must not stop this
++                // thread for good (ymux #481). It's tried again later, and
++                // `deinit` frees what is left.
++                if (!sc.tryDeinit(self.frameWaitMs())) {
++                    log.warn("GPU frames still in flight, keeping the swap chain", .{});
++                    return;
++                }
+                 self.swap_chain = null;
+             }
+ 
+@@ -1808,8 +1869,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+             self.cells_rebuilt = false;
+             self.images_rebuilt = false;
+ 
+-            // Wait for a frame to be available.
+-            const frame = swap_chain.nextFrame();
++            // Wait for a frame to be available, but not forever: a stalled
++            // GPU may never finish one, and this thread (or the main thread,
++            // for a sync draw) must keep running (ymux #481). Skip the draw
++            // and redraw when a frame completes.
++            const frame = swap_chain.nextFrame(self.frameWaitMs()) orelse {
++                self.frames_stalled.store(true, .release);
++                self.redraw_on_frame.store(true, .release);
++                self.cells_rebuilt = true;
++                return false;
++            };
+             errdefer swap_chain.releaseFrame();
+             // log.debug("drawing frame index={}", .{swap_chain.frame_index});
+ 
+@@ -1906,6 +1975,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+ 
+             // Get a frame context from the graphics API.
+             var frame_ctx = try self.api.beginFrame(self, &frame.target);
++            _ = self.frames_in_flight.fetchAdd(1, .acq_rel);
+             defer frame_ctx.complete(sync);
+ 
+             {
+@@ -2064,6 +2134,24 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+             // waiting for all in-flight frames to complete, and this
+             // callback is what signals that completion.
+             self.swap_chain.?.releaseFrame();
++
++            // A draw skipped while every frame was on the GPU happens now.
++            self.frames_stalled.store(false, .release);
++            if (self.redraw_on_frame.swap(false, .acq_rel)) {
++                if (self.frame_wakeup) |wakeup| wakeup.notify() catch {};
++            }
++
++            // This must be the last use of `self`: once no frame is in
++            // flight the embedder may free the surface (ymux #481).
++            _ = self.frames_in_flight.fetchSub(1, .acq_rel);
++        }
++
++        /// How long a draw or a GPU release waits for the GPU to finish a
++        /// frame: long enough for a busy GPU, short enough that a stalled
++        /// one doesn't stop this thread or the main thread. Once a wait
++        /// has timed out, don't wait again until a frame completes.
++        fn frameWaitMs(self: *const Self) i64 {
++            return if (self.frames_stalled.load(.acquire)) 0 else 100;
+         }
+ 
+         /// Call this any time the background image path changes.
+diff --git a/src/termio/Thread.zig b/src/termio/Thread.zig
+index 79cdf89..5ca519d 100644
+--- a/src/termio/Thread.zig
++++ b/src/termio/Thread.zig
+@@ -86,6 +86,10 @@ flags: packed struct {
+     has_inspector: bool = false,
+ } = .{},
+ 
++/// Set when threadMain returns: the subprocess has been stopped and
++/// joining the thread can't block (ymux #481).
++exited: std.atomic.Value(bool) = .init(false),
++
+ /// Initialize the thread. This does not START the thread. This only sets
+ /// up all the internal state necessary prior to starting the thread. It
+ /// is up to the caller to start the thread with the threadMain entrypoint.
+@@ -134,6 +138,8 @@ pub fn deinit(self: *Thread) void {
+ 
+ /// The main entrypoint for the thread.
+ pub fn threadMain(self: *Thread, io: *termio.Termio) void {
++    defer self.exited.store(true, .release);
++
+     // Call child function so we can use errors...
+     self.threadMain_(io) catch |err| {
+         log.warn("error in io thread err={}", .{err});

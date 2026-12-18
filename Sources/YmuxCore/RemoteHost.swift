@@ -286,7 +286,7 @@ public struct RemoteLink: Sendable {
                 current = remote
                 let initialAppearance = HostAPI.TerminalAppearance(background: baseSettings().workspaceTheme.terminal)
                 do {
-                    try await client.connect(remote.connection, client: "ymux Mac", protocols: [2, 1], terminalAppearance: initialAppearance)
+                    try await client.connect(remote.connection, client: "ymux Mac", protocols: [2, 1], features: [.goalDeniedCalls], terminalAppearance: initialAppearance)
                     guard await client.protocolVersion >= 2 else { throw YmuxError.message("This host's ymuxd is too old for the Mac app; update it in Settings → Remote hosts") }
                 } catch {
                     let detail = remote.diagnostics().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -308,6 +308,7 @@ public struct RemoteLink: Sendable {
                     if settings.workspaceTheme.terminal == current.workspaceTheme.terminal,
                        settings.newBackgroundGoalThreshold == current.newBackgroundGoalThreshold { break }
                 }
+                loseAllowedCalls()
                 setLink(.connected)
                 syncReviewPresence()
                 syncModelSettings(baseSettings().modelsForRemoteHost(config.id))
@@ -394,15 +395,15 @@ public struct RemoteLink: Sendable {
                 dirty = false
                 let state = await client.state()
                 if !state.connected, case .connected = link { link = .offline(reason: nil); disconnected?.resume(); disconnected = nil }
-                let settings = baseSettings(), generation = settingsGeneration, pending = pendingGoals, linkNow = link, choices = localTaskChoices
+                let settings = baseSettings(), generation = settingsGeneration, pending = pendingGoals, linkNow = link, choices = localTaskChoices, allowed = allowing, name = config.name
                 let offline = Self.offlineLine(linkNow, state.snapshot)
                 let box = await Task.detached(priority: .userInitiated) {
                     let start = ProcessInfo.processInfo.systemUptime
-                    let view = Self.build(state.snapshot, settings: settings, connected: linkNow == .connected, offline: offline, pendingGoals: pending, localTaskChoices: choices)
+                    let view = Self.build(state.snapshot, settings: settings, connected: linkNow == .connected, offline: offline, pendingGoals: pending, localTaskChoices: choices, allowing: allowed, hostName: name)
                     return ViewBox(view, took: ProcessInfo.processInfo.systemUptime - start)
                 }.value
-                // This Mac's appearance changed meanwhile (#305): build again with it.
-                if generation != settingsGeneration { dirty = true; continue }
+                // This Mac's appearance changed meanwhile (#305), or the user allowed a call (#477): build again with it.
+                if generation != settingsGeneration || allowed != allowing { dirty = true; continue }
                 let start = ProcessInfo.processInfo.systemUptime
                 apply(box.view, state)
                 record(&buildDurations, box.took); record(&applyDurations, ProcessInfo.processInfo.systemUptime - start)
@@ -432,6 +433,7 @@ public struct RemoteLink: Sendable {
         let marks = HostAPI.triggerRequests((next.state.goals ?? []).flatMap(\.humanActions))
         if marks != triggerMarks { triggerMarks = marks; Task { try? await refreshTriggers() } }
         settleCommands(state.snapshot.outcomes)
+        settleAllowedCalls()
         settleEchoes(next, outcomes: state.snapshot.outcomes)
         updateStatus()
         // Before the posts below notify: a trusted goal's new request starts here without asking (#362),
@@ -463,8 +465,24 @@ public struct RemoteLink: Sendable {
         didSet {
             guard localTaskChoices != oldValue else { return }
             changes.send()
-            view = Self.build(lastSnapshot, settings: baseSettings(), connected: link == .connected, offline: Self.offlineLine(link, lastSnapshot), pendingGoals: pendingGoals, localTaskChoices: localTaskChoices)
+            view = build(baseSettings(), offline: Self.offlineLine(link, lastSnapshot))
         }
+    }
+
+    /// The denied calls that the user allowed here, by the call's ID, until the host's data shows
+    /// what became of them (#477, RemoteHostDeniedCalls.swift).
+    var allowing: [String: PendingAllow] = [:] {
+        didSet {
+            guard allowing != oldValue else { return }
+            changes.send()
+            view = build(baseSettings(), offline: Self.offlineLine(link, lastSnapshot))
+        }
+    }
+    /// The host's workspace as it last sent it, without this Mac's changes to the view.
+    var workspaceData: HostAPI.Workspace? { lastSnapshot?.workspace }
+    /// The view of the last state, now.
+    private func build(_ settings: Settings, offline: String?) -> WorkspaceView {
+        Self.build(lastSnapshot, settings: settings, connected: link == .connected, offline: offline, pendingGoals: pendingGoals, localTaskChoices: localTaskChoices, allowing: allowing, hostName: config.name)
     }
 
     /// This Mac's settings changed (#305). A remote view carries this Mac's appearance (theme,
@@ -477,7 +495,7 @@ public struct RemoteLink: Sendable {
         guard settings.clientAppearance != view.state.settings.clientAppearance else { return }
         settingsGeneration += 1
         changes.send()
-        view = Self.build(lastSnapshot, settings: settings, connected: link == .connected, offline: Self.offlineLine(link, lastSnapshot), pendingGoals: pendingGoals, localTaskChoices: localTaskChoices)
+        view = build(settings, offline: Self.offlineLine(link, lastSnapshot))
     }
 
     /// The connection line a view shows instead of the host's own; nil while connected.
@@ -499,7 +517,7 @@ public struct RemoteLink: Sendable {
     /// The view of a cache: the workspace, each watched goal's whole discussion, and the
     /// goals this client created that the host hasn't confirmed yet.
     nonisolated static func build(_ snapshot: HostClient.Snapshot?, settings: Settings, connected: Bool, offline: String?, pendingGoals: [String: HostAPI.NewGoal],
-                                  localTaskChoices: [String: LocalTaskChoice] = [:]) -> WorkspaceView {
+                                  localTaskChoices: [String: LocalTaskChoice] = [:], allowing: [String: PendingAllow] = [:], hostName: String = "") -> WorkspaceView {
         var workspace = snapshot?.workspace ?? HostAPI.Workspace(
             revision: 0, host: HostAPI.HostStatus(connection: "Disconnected", connectionDetail: "", codexConnected: false, claudeInstalled: false, draining: false, busy: false,
                                                   restoringSessionIDs: [], waitingSessionIDs: [], claudeStartProblems: [:], claudeBackgroundTasks: [:], restorationStatus: nil),
@@ -524,6 +542,15 @@ public struct RemoteLink: Sendable {
                     guard let choice = localTaskChoices[workspace.goals[g].localTasks![t].id] else { continue }
                     choice.apply(to: &workspace.goals[g].localTasks![t])
                 }
+            }
+        }
+        // What the user allowed on this Mac, until the host's data shows it (#477).
+        for g in allowing.isEmpty ? 0..<0 : workspace.goals.indices {
+            for (action, link) in workspace.goals[g].deniedCallLinks ?? [:] {
+                guard let pending = allowing[link.id] else { continue }
+                var link = link
+                pending.apply(to: &link, connected: connected, host: hostName)
+                workspace.goals[g].deniedCallLinks?[action] = link
             }
         }
         let discussions = (snapshot?.discussions ?? [:]).mapValues { Array($0.entries.reversed()) }
@@ -817,7 +844,7 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         enqueue(.create(goal))
         // At once, so the page that opens it next finds it.
         changes.send()
-        view = Self.build(lastSnapshot, settings: baseSettings(), connected: link == .connected, offline: view.connection == "Connected" ? nil : view.connection, pendingGoals: pendingGoals, localTaskChoices: localTaskChoices)
+        view = build(baseSettings(), offline: view.connection == "Connected" ? nil : view.connection)
         clientChanged()
         var made = Goal(managerID: "", title: trimmed); made.id = requestID; made.detail = detail; made.projectIDs = projectIDs
         made.spunOffFrom = goal.spunOffFrom
@@ -862,6 +889,14 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
     public func quickChatClearBlocker() -> String? { "Quick chat of another Mac can't be cleared from here." }
     public func setQuickChatModel(_ choice: ModelChoice) async throws { throw Self.unavailable("Quick chat") }
     public func markQuickChatDiscussionSeen() {}
+    public func pastSessions(_ kind: SessionDiscussionKind) async throws -> [PastSession] { throw Self.unavailable("Past sessions") }
+    public func searchPastSessions(_ kind: SessionDiscussionKind, query: String) async throws -> [PastSessionMatch] { throw Self.unavailable("Past sessions") }
+    public func pastSessionEntries(_ id: String) async throws -> [GoalLedgerEntry] { throw Self.unavailable("Past sessions") }
+    public func importEarlierSessions(_ kind: SessionDiscussionKind) async {}
+    public func restoreBlocker(_ kind: SessionDiscussionKind) -> String? { "Past sessions of another Mac can't be restored from here." }
+    public func restoreProblem(_ past: PastSession) async -> String? { restoreBlocker(past.kind) }
+    public func restorePastSession(_ id: String) async throws { throw Self.unavailable("Past sessions") }
+    public func deletePastSessions(_ ids: [String], kind: SessionDiscussionKind) async throws { throw Self.unavailable("Past sessions") }
     public func setProjectIcon(_ id: String, iconID: String?) throws { throw Self.unavailable("Project icons") }
     @discardableResult public func createHomeProject() throws -> Project { throw Self.unavailable("Creating projects") }
 
@@ -1002,7 +1037,7 @@ extension RemoteHost {
             let input = Pipe(), output = Pipe(), errors = Pipe()
             process.standardInput = input; process.standardOutput = output; process.standardError = errors
             let tail = ErrorTail()
-            errors.fileHandleForReading.readabilityHandler = { handle in tail.append(handle.availableData) }
+            errors.fileHandleForReading.readabilityHandler = tail.reader
             try process.run()
             let connection = StreamHostConnection(input: output.fileHandleForReading.fileDescriptor, output: input.fileHandleForWriting.fileDescriptor, ownsDescriptors: false)
             let pipes = [input, output, errors]
@@ -1029,5 +1064,13 @@ final class ErrorTail: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()
     func append(_ chunk: Data) { lock.withLock { data.append(chunk); if data.count > 8192 { data = data.suffix(4096) } } }
+    /// A `readabilityHandler` that keeps the tail. At end of file `availableData` is empty and
+    /// the handler would be called again at once, forever, spinning a core: it removes itself (#481).
+    var reader: @Sendable (FileHandle) -> Void {
+        { [self] handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty { handle.readabilityHandler = nil } else { append(chunk) }
+        }
+    }
     var text: String { lock.withLock { String(decoding: data, as: UTF8.self) } }
 }

@@ -18,6 +18,17 @@ public enum DiscussionPatch {
         case insert(before: String?, String)
     }
 
+    /// The operations with their HTML as the page should have it (goal chips filled in, #478).
+    public static func map(_ operations: [Operation], _ html: (String) -> String) -> [Operation] {
+        operations.map {
+            switch $0 {
+            case .remove: $0
+            case .replace(let id, let block): .replace(id, html(block))
+            case .insert(let before, let block): .insert(before: before, html(block))
+            }
+        }
+    }
+
     /// The operations that turn `old` into `new`, or nil when a full reload is
     /// simpler or safer: duplicate IDs, or blocks that kept their place but
     /// changed order.
@@ -71,7 +82,7 @@ public enum DiscussionPatch {
     /// message may open at its start if taller than the viewport. Returns the
     /// resulting block IDs, or null if the patch needs to be replaced by a reload.
     public static func script(_ operations: [Operation], container: String, reveal: Bool, keeping entryID: String? = nil,
-                              incoming: String? = nil) -> String {
+                              incoming: String? = nil, expansion: (next: String, top: Double)? = nil) -> String {
         let encoded = operations.map { operation -> [String?] in
             switch operation {
             case .remove(let id): return ["r", id, nil]
@@ -82,6 +93,8 @@ public enum DiscussionPatch {
         let json = String(data: (try? JSONSerialization.data(withJSONObject: encoded.map { $0.map { $0 as Any? ?? NSNull() } })) ?? Data("[]".utf8), encoding: .utf8) ?? "[]"
         let box = String(data: (try? JSONEncoder().encode(container)) ?? Data(), encoding: .utf8) ?? "\"\""
         let follow = incoming.map { latestScript(startOf: $0) } ?? "window.scrollTo(0,document.body.scrollHeight)"
+        let restore = expansion.map { restoreExpansionScript(next: $0.next, top: $0.top) }
+            ?? "if(near||\(reveal)){\(follow)}"
         return """
         (()=>{const box=document.getElementById(\(box));if(!box)return null;
         const anchor=\(Self.json(entryID));
@@ -104,7 +117,7 @@ public enum DiscussionPatch {
                 window.scrollBy(0,next-top);
                 \(choiceViewportAnchor)
             }
-        }else if(near||\(reveal)){\(follow)}
+        }else{\(restore)}
         return Array.from(box.children).map(e=>e.id)})()
         """
     }
@@ -215,6 +228,17 @@ public enum DiscussionPatch {
         """#
     }
 
+    /// Keep the post below Show earlier at its old viewport offset, in the patch itself
+    /// or after a full reload. WebKit may have already absorbed some or all of the shift.
+    public static func restoreExpansionScript(next: String, top: Double) -> String {
+        """
+        (()=>{const post=document.getElementById(\(json(next)));
+        if(!post)return;
+        if(window.__ymuxPin)window.__ymuxPin.end=false;
+        window.scrollBy(0,post.getBoundingClientRect().top - \(top))})();
+        """
+    }
+
     /// Continue stepping from the newest of the newly expanded messages (#174).
     public static func highlightAfterExpandScript(next: String) -> String {
         """
@@ -222,7 +246,13 @@ public enum DiscussionPatch {
         const t=n?.previousElementSibling||document.getElementById('gap')||[...document.querySelectorAll('[id^=entry-]')].pop();
         if(!t)return null;
         \(highlightHelpers)
-        highlight(t,false);t.scrollIntoView({block:'center'});return t.id})()
+        highlight(t,false);
+        const rect=t.getBoundingClientRect();
+        // If the gap was scrolled offscreen, reveal just the nearest line, even on a tall post.
+        const line=Math.min(rect.height,parseFloat(getComputedStyle(t).lineHeight)||20);
+        if(rect.bottom<=0)window.scrollBy(0,rect.bottom-line);
+        else if(rect.top>=window.innerHeight)window.scrollBy(0,rect.top-window.innerHeight+line);
+        return t.id})()
         """
     }
 

@@ -20,6 +20,7 @@ import YmuxCore
             if CommandLine.arguments.contains("--storage-check") { try storageCheck(); return }
             if CommandLine.arguments.contains("--live-check-setup") { try liveCheckSetup(); return }
             if CommandLine.arguments.contains("--perf-fixture") { try perfFixture(); return }
+            if CommandLine.arguments.contains("--stall-bench") { try await stallBench(); return }
             #if YMUX_PHONE  // Phone/, which a build without phone access leaves out (#310)
             if CommandLine.arguments.contains("--phone-fixture") { try await phoneFixture(); return }
             #else
@@ -28,12 +29,15 @@ import YmuxCore
             if CommandLine.arguments.contains("--headless-pi") { try await headlessPiProbe(); return }
             if CommandLine.arguments.contains("--headless-claude") { try await headlessClaudeProbe(); return }
             if CommandLine.arguments.contains("--manager-inbox-fixture") { try await managerInboxProbe(live: false); return }
+            if CommandLine.arguments.contains("--past-sessions-fixture") { try pastSessionsFixture(); return }
+            if CommandLine.arguments.contains("--past-sessions") { try await pastSessionsProbe(); return }
             if CommandLine.arguments.contains("--manager-inbox-live") { try await managerInboxProbe(live: true); return }
             if CommandLine.arguments.contains("--manager-discussion") { try await managerDiscussionProbe(); return }
             if CommandLine.arguments.contains("--headless-codex") { try await headlessCodexProbe(); return }
             if CommandLine.arguments.contains("--remote-host") { try await remoteHostProbe(); return }
             if CommandLine.arguments.contains("--goal-move-fixture") { try goalMoveFixture(); return }
             if CommandLine.arguments.contains("--review-sidebar-fixture") { try await reviewSidebarFixture(); return }
+            if CommandLine.arguments.contains("--goal-links-fixture") { try await goalLinksFixture(); return }
             if CommandLine.arguments.contains("--inline-apps-fixture") { try await inlineAppsFixture(); return }
             if CommandLine.arguments.contains("--goal-move") { try await goalMoveProbe(); return }
             if CommandLine.arguments.contains("--local-task-fixture") { try localTaskFixture(); return }

@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 # Upstream Ghostty v1.4.0 plus ymux's patches (scripts/ghostty-patches), which
 # the build ID names so a change to them never reuses an older build.
 pin=83fb95624b0439ee660c2679b43b38c8b63769cd
-build="$pin-ymux2"
+build="$pin-ymux3"
 output="$PWD/Vendor/GhosttyKit.xcframework"
 if [[ -f "$output/.ymux-pin" ]] && [[ "$(cat "$output/.ymux-pin")" == "$build" ]]; then exit 0; fi
 candidate="${YMUX_GHOSTTYKIT_PATH:-$HOME/.cache/ymux/ghosttykit/$build/GhosttyKit.xcframework}"

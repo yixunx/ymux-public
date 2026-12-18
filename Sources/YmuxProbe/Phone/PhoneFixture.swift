@@ -77,6 +77,19 @@ extension Probe {
                     guard let goal = c.state.goals?.first(where: { $0.title == query["goal"] }), let text = query["text"], !text.isEmpty else { return "no goal" }
                     _ = try? c.updateGoal(managerID: goal.managerID, args: ["goal_id": goal.id, "expected_revision": goal.revision, "human_actions": goal.humanActions + [text]])
                     return c.state.goals?.first { $0.id == goal.id }?.humanActions.contains(text) == true ? "added" : "failed"
+                // #478: the ID of the goal titled `title`, for links to it, and its renaming on the "Mac".
+                case "/goal-id": return c.state.goals?.first { $0.title == query["title"] }?.id ?? "no goal"
+                // A goal finished too long ago for `goals.list`, with that title; its ID.
+                case "/old-goal":
+                    var old = Goal(managerID: first.managerID, title: query["title"] ?? "Old")
+                    old.status = "done"; old.completedAt = Date().addingTimeInterval(-90 * 86_400); old.completionEvidence = "Done long ago."
+                    c.state.goals?.append(old)
+                    for n in 1...20 { var newer = Goal(managerID: first.managerID, title: "Finished \(n)"); newer.status = "done"; newer.completedAt = Date().addingTimeInterval(-Double(n) * 3600); c.state.goals?.append(newer) }
+                    return old.id
+                case "/rename-goal":
+                    guard let goal = c.state.goals?.first(where: { $0.title == query["title"] }), let to = query["to"] else { return "no goal" }
+                    _ = try? c.updateGoal(managerID: goal.managerID, args: ["goal_id": goal.id, "expected_revision": goal.revision, "title": to])
+                    return c.state.goals?.first { $0.id == goal.id }?.title ?? "failed"
                 case "/status": return phoneFixtureStatus(c, title: query["title"] ?? "")
                 // The sidebar group a goal is in (#373), by title, or "none".
                 case "/group":
@@ -103,7 +116,9 @@ extension Probe {
                 case "/app":
                     // #356: the lead of the goal titled `goal` (or the first) posts the archive-review app.
                     guard let goal = c.state.goals?.first(where: { goal in query["goal"].map { goal.title == $0 } ?? (goal.id == first.id) }) else { return "no goal" }
-                    return (try? phoneFixturePostApp(c, goal: goal)) ?? "failed"
+                    // With `request` (#484), the app answers that new request.
+                    return (try? phoneFixturePostApp(c, goal: goal, request: query["request"])) ?? "failed"
+                case "/requests": return phoneFixtureRequests(c, goalTitle: query["goal"] ?? "")
                 case "/app-state":
                     // #356: the state the app saved on this Mac, and how many replies carry an app's result.
                     return phoneFixtureAppState(c, goalTitle: query["goal"], manager: query["manager"] == "1")

@@ -136,7 +136,7 @@ struct NextArtifactsPage: View {
 
     @ViewBuilder private func row(_ artifact: GoalArtifact, all: [GoalArtifact]) -> some View {
         ArtifactRow(
-            artifact: artifact, related: related(artifact, in: all),
+            model: model, artifact: artifact, related: related(artifact, in: all),
             path: artifact.worktree ?? notePaths[artifact.id] ?? (artifact.kind == .file ? artifact.destination?.path : nil),
             open: open, openEditor: openEditor, edit: { editing = artifact }, deleteFolder: { deleting = artifact },
             setFinished: { setFinished(artifact, $0) }, togglePin: { togglePin(artifact) }, remove: { remove(artifact) },
@@ -269,6 +269,7 @@ struct NextArtifactsPage: View {
 }
 
 private struct ArtifactRow: View {
+    let model: any WorkspaceHost
     let artifact: GoalArtifact
     /// For a worktree, its pull requests; for a pull request, its worktrees (#171).
     let related: [GoalArtifact]
@@ -286,11 +287,27 @@ private struct ArtifactRow: View {
     let listEditsDisabled: Bool
     @State private var hovered = false
 
+    /// Links in the description need their own click targets, separate from the row.
+    private var hasInlineLinks: Bool {
+        guard let detail = artifact.detail else { return false }
+        let text = LedgerMarkdown.attributedInline(detail)
+        if !text.goalMentions.isEmpty { return true }
+        return !remote && text.runs.contains { run in
+            guard let url = run.link, url.isFileURL else { return false }
+            return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }
+    }
     private var pinTitle: String { artifact.isPinned ? "Unpin" : "Pin" }
     private var removeTitle: String { artifact.worktree == nil ? "Delete" : "Remove from List" }
     var body: some View {
+        let linked = hasInlineLinks
+        let details = details(linked: linked)
         HStack(alignment: .top, spacing: 12) {
-            if artifact.worktree != nil { details } else {
+            if artifact.worktree != nil { details }
+            else if linked {
+                details.contentShape(Rectangle()).onTapGesture { open(artifact) }
+                    .accessibilityElement(children: .contain).accessibilityAction { open(artifact) }
+            } else {
                 Button { open(artifact) } label: { details.contentShape(Rectangle()) }.buttonStyle(.plain)
                     .help(remote && artifact.kind == .file ? "Open a read-only copy of the host's file" : artifact.destination?.absoluteString ?? "This link can't be opened")
             }
@@ -353,13 +370,20 @@ private struct ArtifactRow: View {
         }
     }
     private func copy(_ text: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
-    private var details: some View {
+    private func details(linked: Bool) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: icon).foregroundStyle(.secondary).frame(width: 18)
             VStack(alignment: .leading, spacing: 3) {
                 Text(artifact.title).font(.headline)
                 Text(artifact.displayLink ?? artifact.url + " (invalid link)").font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                if let detail = artifact.detail { Text(detail).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                if let detail = artifact.detail {
+                    Group { if linked { GoalMentionText(detail, model: model) } else { Text(detail) } }
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                        .environment(\.openURL, OpenURLAction { url in
+                            if !ReviewLinks.open(url), let safe = LedgerMarkdown.linkURL(url.absoluteString) { LocalLinks.open(safe) }
+                            return .handled
+                        })
+                }
                 if let time = timeLine { Text(time).font(.caption).foregroundStyle(.tertiary) }
             }
             Spacer(minLength: 0)

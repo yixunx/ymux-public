@@ -138,7 +138,7 @@ import YmuxCanvas
         menu.addItem(.sectionHeader(title: "Reply to"))
         for choice in choices {
             if choice.action == nil { menu.addItem(.separator()) }
-            let title = choice.action.map(LedgerMarkdown.plainInline).map { text in text.count > 90 ? String(text.prefix(89)) + "…" : text } ?? "No request (reply to the discussion)"
+            let title = choice.action.map { GoalMentionHosts.shared.plain($0, on: model) }.map { text in text.count > 90 ? String(text.prefix(89)) + "…" : text } ?? "No request (reply to the discussion)"
             let item = NSMenuItem(title: title, action: #selector(ReplyTargetPicker.choose(_:)), keyEquivalent: choice.key)
             item.keyEquivalentModifierMask = []
             item.target = ReplyTargetPicker.shared; item.representedObject = choice.action.map { [choice.subgoalID ?? id, $0] } ?? [id]
@@ -186,7 +186,8 @@ import YmuxCanvas
     static func canChangeModel(_ s: Session) -> Bool { !s.archived }
     static func managers(_ model: any WorkspaceHost, _ s: Session) -> [Session] {
         guard model.view.topManager?.id != s.id, !s.archived, !s.isStandalone else { return [] }
-        return model.view.state.sessions.filter { $0.manager && !$0.archived && $0.id != s.id && !Hierarchy.isDescendant($0.id, of: s.id, sessions: model.view.state.sessions) }
+        let sessions = model.view.state.sessions, parents = Hierarchy.parents(sessions)
+        return sessions.filter { $0.manager && !$0.archived && $0.id != s.id && !Hierarchy.isDescendant($0.id, of: s.id, parents: parents) }
     }
     static func assign(_ model: any WorkspaceHost, _ s: Session, to manager: Session) {
         run(model) { try model.assignManager(s.id, parentID: manager.id, expectedRevision: s.revision) }

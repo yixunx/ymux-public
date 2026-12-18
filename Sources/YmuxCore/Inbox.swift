@@ -107,8 +107,14 @@ struct InboxWait {
         try ensureSessionNotMoving(recipient)
         let manages = state.sessions.first { $0.id == recipient }?.parentID == sender
         guard delivery != "now" || manages else { throw YmuxError.message("Only a session's own manager can deliver a message now; omit delivery") }
-        var result = try queueMessage(input, limit: limit)
-        let id = string(result["message_id"])
+        let queued = try queueMessage(input, limit: limit)
+        return await pushQueuedMessage(input, queued: queued, delivery: delivery, manages: manages)
+    }
+
+    /// A reopen queues the message with the status change. Only push after that save.
+    func pushQueuedMessage(_ input: SupervisorUpdate, queued: Object, delivery: String = "auto", manages: Bool = false) async -> Object {
+        let sender = input.sourceID, recipient = input.managerID, id = input.id
+        var result = queued
         func outcome(_ status: String, _ note: String? = nil) -> Object {
             if status == "delivery_unknown" {
                 // Taken as not delivered: it stays unread and goes again with the next delivery (#406).
@@ -225,8 +231,9 @@ struct InboxWait {
         guard update.delivery == "pending" else { return false }
         if update.kind == "Message" { return true }
         guard update.kind.hasPrefix("Turn ") else { return false }
-        guard let goalID = state.sessions.first(where: { $0.id == update.sourceID })?.goalID,
-              let goal = state.goals?.first(where: { $0.id == goalID }) else { return true }
+        let view = self.view
+        guard let goalID = view.indexedSession(update.sourceID)?.goalID,
+              let goal = view.indexedGoal(goalID) else { return true }
         return goalOwner(goal)?.id != update.managerID
     }
     /// Why ymux won't start a turn to deliver a session's unread mail right now,

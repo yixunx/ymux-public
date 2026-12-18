@@ -7,9 +7,12 @@ extension Goal {
 
     var discussionLink: String { Self.markdownLink(title: title, id: id) }
     /// A markdown link that opens a goal's discussion on whichever host has it.
+    /// Only what Markdown would read is escaped, so agents copy a plain title. Brackets are
+    /// entities: `\[…\]`, like `\(…\)`, is math in a discussion (#317).
     static func markdownLink(title: String, id: String) -> String {
         let label = title.split(whereSeparator: \.isNewline).joined(separator: " ")
-            .replacingOccurrences(of: #"([[:punct:]])"#, with: #"\\$1"#, options: .regularExpression)
+            .replacingOccurrences(of: #"([\\`*_<>~&$|])"#, with: #"\\$1"#, options: .regularExpression)
+            .replacingOccurrences(of: "[", with: "&#91;").replacingOccurrences(of: "]", with: "&#93;")
         return "[\(label)](ymux://goal?id=\(id))"
     }
 }
@@ -124,6 +127,23 @@ public enum GoalWorkState: String, CaseIterable {
         let model = args["provider"] != nil || args["model"] != nil || args["effort"] != nil ? try requestedModel(args) : nil
         return try createGoal(title: string(args["title"]), detail: detail, projectIDs: projects, modelChoice: model, newProject: newProject,
                               background: args["background"] as? Bool == true, spunOffFrom: originID)
+    }
+
+    /// Reuse only the bound generation in its current project. Test for an idle
+    /// handover before the resume review or follow-up itself makes the lead busy.
+    func restoreLeadOnReopen(_ i: Int, now: Date) {
+        guard let goal = state.goals?[i], goal.automaticOwner == true else { return }
+        if let j = state.sessions.firstIndex(where: { $0.id == goal.managerID && $0.archived && !$0.isHistoryOnly }) {
+            var candidate = state.sessions[j]
+            candidate.archived = false
+            if isGoalOwner(candidate, of: goal) {
+                candidate.revision += 1
+                state.sessions[j] = candidate
+            }
+        }
+        if let owner = goalOwner(goal), let reason = freshLeadReason(goal, now: now) {
+            markForFreshLead(i, owner: owner, reason: reason)
+        }
     }
 
     /// New goals and user replies enqueue work on the same main actor immediately.

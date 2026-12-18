@@ -69,7 +69,7 @@ extension HostAPI {
         public init(path: String, offset: Int? = nil, length: Int? = nil) { self.path = path; self.offset = offset; self.length = length }
     }
     /// `manager.clear`: starts the goal manager a new conversation and empties its
-    /// discussion, as the Mac's Clear does. Outcome `cleared`; a repeat is a duplicate.
+    /// discussion, as the Mac's Clear does; the host keeps the old one in Past Sessions (#479). Outcome `cleared`; a repeat is a duplicate.
     public struct ManagerClear: Codable, Sendable, Equatable {
         public var requestID: String
         public init(requestID: String) { self.requestID = requestID }

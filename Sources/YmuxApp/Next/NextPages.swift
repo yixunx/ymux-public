@@ -3,16 +3,22 @@ import AppKit
 import YmuxCore
 import YmuxMac
 
-enum ManagerTab: String, CaseIterable { case discussion = "Discussion", routing = "Routing" }
+/// The tabs of the goal manager's page; quick chat's has the first two.
+enum ConversationTab: String, CaseIterable {
+    case discussion = "Discussion", pastSessions = "Past Sessions", routing = "Routing"
+    static func all(_ kind: SessionDiscussionKind) -> [ConversationTab] { kind == .goalManager ? allCases : [.discussion, .pastSessions] }
+}
 
 /// The goal manager's page (#280), laid out as a goal's: the discussion with its reply
-/// box, and the routing instructions as a second tab in the toolbar. Its terminal stays
-/// in the agent panel; Clear is in the toolbar and its ⋯ menu.
+/// box, with its past conversations (#479) and the routing instructions as more tabs in the
+/// toolbar. Its terminal stays in the agent panel; Clear is in the toolbar and its ⋯ menu.
 struct NextManagerPage: View {
     @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
-    @Binding var tab: ManagerTab
+    @Binding var tab: ConversationTab
+    let past: PastSessionsBrowser
     let clear: () async throws -> Void
+    let restored: () -> Void
     @State private var shown = 30
     @State private var discussionFocus: String?
     var body: some View {
@@ -28,6 +34,8 @@ struct NextManagerPage: View {
                                           attachments: .goalManager, shown: $shown, focus: $discussionFocus,
                                           apps: InlineAppPage.session(model, surface: .manager, entries: entries, draftKey: "managerComposerDraft", send: { _ = try await model.messageGoalManager($0) }))
                         Divider()
+                    case .pastSessions:
+                        NextPastSessions(model: model, browser: past, restored: restored)
                     case .routing:
                         ScrollView {
                             GoalRoutingEditor(model: model).padding(.horizontal, 24).padding(.vertical, 18)
@@ -56,11 +64,12 @@ struct NextManagerPage: View {
         .onChange(of: workspaceView.managerDiscussionClears) { _, _ in shown = 30; discussionFocus = nil }
         .onChange(of: manager?.id) { _, _ in shown = 30; discussionFocus = nil }
         // Looking at the page reads the manager's answers, as opening a goal does.
-        .onAppear { model.markManagerDiscussionSeen() }
+        .onAppear { if tab == .discussion { model.markManagerDiscussionSeen() } }
+        .onChange(of: tab) { _, tab in if tab == .discussion { model.markManagerDiscussionSeen() } }
         .onChange(of: workspaceView.managerDiscussionUnseen) { _, unseen in if unseen, tab == .discussion { model.markManagerDiscussionSeen() } }
     }
     /// The thread's opening card, where a goal's shows its description.
-    static let brief = "Routes your requests across projects: it creates goals and sets up their lead agents. **Clear conversation** in the toolbar starts it over."
+    static let brief = "Routes your requests across projects: it creates goals and sets up their lead agents. **Clear conversation** in the toolbar starts it over and keeps this one in Past Sessions."
 }
 
 /// The goal manager's ⋯ menu: its terminal, and Clear, which says why it can't run now.
@@ -75,7 +84,7 @@ struct ManagerMenu: View {
             Button("Stop") { model.ui.perform { try await model.interrupt(manager.id) } }
         }
         Divider()
-        Button("Clear Goal Manager", role: .destructive, action: clear).disabled(clearBlocker != nil)
+        Button("Clear Goal Manager", action: clear).disabled(clearBlocker != nil)
         if let clearBlocker { Text(clearBlocker) }
     }
 }
@@ -138,7 +147,7 @@ struct DiscussionComposer<Leading: View>: View {
             if expanded { resizeGrip }
             ZStack(alignment: .topLeading) {
                 if preview {
-                    LedgerWebView(html: NextThreadHTML.preview(state.text, theme: theme, fontSize: fontSize), assetDirectory: model.discussionAttachmentDirectory(attachments), identity: label + "-preview", entryCount: 0, onAction: { _, _, _ in })
+                    LedgerWebView(html: NextThreadHTML.preview(state.text, theme: theme, fontSize: fontSize), assetDirectory: model.discussionAttachmentDirectory(attachments), identity: label + "-preview", entryCount: 0, mentionHost: model, onAction: { _, _, _ in })
                 } else {
                     ComposerEditor(state: state, focused: $focused, holdsLayout: $holdsLayout, fontSize: fontSize, label: label, changed: { draftSave.schedule(state, key: draftKey) }, attachmentPaste: { board in
                         do { let result = try model.importDiscussionPasteboard(attachments, pasteboard: board); error = nil; return result }
@@ -404,10 +413,14 @@ struct NextProjectPage: View {
 /// Quick chat's page (#303), laid out as the goal manager's (#280): the discussion of what you
 /// asked and its answers, and a reply box whose chips choose the project and model. The
 /// terminal stays in the agent panel; Clear is in the toolbar, and Hand Off and Clear
-/// are in its ⋯ menu. The first message starts quick chat when there's none yet.
+/// are in its ⋯ menu. The first message starts quick chat when there's none yet. Its past
+/// conversations are the second tab (#479).
 struct NextQuickChatPage: View {
     @LiveModel var model: any WorkspaceHost
+    @Binding var tab: ConversationTab
+    let past: PastSessionsBrowser
     let clear: () async throws -> Void
+    let restored: () -> Void
     private var workspaceView: WorkspaceView { model.view }
     @State private var shown = 30
     @State private var discussionFocus: String?
@@ -415,12 +428,16 @@ struct NextQuickChatPage: View {
         let chat = workspaceView.quickChat
         let entries = workspaceView.quickChatDiscussion
         VStack(spacing: 0) {
-            SessionDiscussion(model: model, label: "Quick chat", threadID: NextThreadHTML.quickChatThreadID, entries: entries,
-                              identity: "quick-chat-\(chat?.id ?? "none")-\(workspaceView.quickChatDiscussionClears)",
-                              brief: Self.brief(project: workspaceView.quickChatProject?.name), showsModel: false,
-                              attachments: .quickChat, shown: $shown, focus: $discussionFocus,
-                              apps: InlineAppPage.session(model, surface: .quickChat, entries: entries, draftKey: "quickChatComposerDraft", send: { _ = try await model.messageQuickChat($0) }))
-            Divider()
+            if tab == .pastSessions {
+                NextPastSessions(model: model, browser: past, restored: restored)
+            } else {
+                SessionDiscussion(model: model, label: "Quick chat", threadID: NextThreadHTML.quickChatThreadID, entries: entries,
+                                  identity: "quick-chat-\(chat?.id ?? "none")-\(workspaceView.quickChatDiscussionClears)",
+                                  brief: Self.brief(project: workspaceView.quickChatProject?.name), showsModel: false,
+                                  attachments: .quickChat, shown: $shown, focus: $discussionFocus,
+                                  apps: InlineAppPage.session(model, surface: .quickChat, entries: entries, draftKey: "quickChatComposerDraft", send: { _ = try await model.messageQuickChat($0) }))
+                Divider()
+            }
             DiscussionComposer(model: model, label: "Ask quick chat", draftKey: "quickChatComposerDraft", attachments: .quickChat,
                                working: chat?.activeTurn != nil,
                                canSend: workspaceView.quickChatProject != nil && (chat.map { workspaceView.canStartWork(provider: $0.provider) } ?? workspaceView.canStartNewWork),
@@ -428,25 +445,26 @@ struct NextQuickChatPage: View {
                                    // The first message starts quick chat, selecting it as the page does.
                                    if model.view.quickChat == nil { _ = try await model.ui.openQuickChat() }
                                    try await model.messageQuickChat(text)
-                               }) {
+                               }, editorVisible: tab != .pastSessions, revealEditor: { tab = .discussion }) {
                 QuickChatOptions(model: model)
             }
         }
         .onChange(of: workspaceView.quickChatDiscussionClears) { _, _ in shown = 30; discussionFocus = nil }
         .onChange(of: chat?.id) { _, _ in shown = 30; discussionFocus = nil }
         // Looking at the page reads quick chat's answers, as opening a goal does.
-        .onAppear { model.markQuickChatDiscussionSeen() }
-        .onChange(of: workspaceView.quickChatDiscussionUnseen) { _, unseen in if unseen { model.markQuickChatDiscussionSeen() } }
+        .onAppear { if tab != .pastSessions { model.markQuickChatDiscussionSeen() } }
+        .onChange(of: tab) { _, tab in if tab != .pastSessions { model.markQuickChatDiscussionSeen() } }
+        .onChange(of: workspaceView.quickChatDiscussionUnseen) { _, unseen in if unseen, tab != .pastSessions { model.markQuickChatDiscussionSeen() } }
     }
     /// The thread's opening card.
     static func brief(project: String?) -> String {
         let place = project.map { "Runs in **\(LedgerMarkdown.escape($0))**." } ?? "Choose a project for it below."
-        return "For quick questions that don't belong to a goal. \(place) Ask it to hand the discussion to the goal manager when it should become a goal. **Clear conversation** in the toolbar starts over."
+        return "For quick questions that don't belong to a goal. \(place) Ask it to hand the discussion to the goal manager when it should become a goal. **Clear conversation** in the toolbar starts over and keeps this one in Past Sessions."
     }
 }
 
-/// Both session conversations keep a small rendered window into their saved history.
-private struct SessionDiscussion: View {
+/// Both session conversations, and their past ones, keep a small rendered window into their saved history.
+struct SessionDiscussion: View {
     let model: any WorkspaceHost
     let label: String
     let threadID: String
@@ -457,15 +475,16 @@ private struct SessionDiscussion: View {
     let attachments: SessionDiscussionKind
     @Binding var shown: Int
     @Binding var focus: String?
+    var opening: LedgerFind? = nil
     let apps: InlineAppPage?
 
     var body: some View {
-        DiscussionFindPane(identity: identity, entries: entries, focus: $focus) { find, moveFind in
+        DiscussionFindPane(identity: identity, entries: entries, focus: $focus, opening: opening) { find, moveFind in
             let discussion = GoalDiscussion(entries: entries, openActions: [], focus: focus, recentCount: shown, keepsOpeningEntry: false)
             let thread = NextThreadHTML.sessionThread(model, label: label, threadID: threadID, discussion: discussion, brief: brief, showsModel: showsModel)
             LedgerWebView(html: thread.html, patchable: (thread.head, thread.blocks), assetDirectory: model.discussionAttachmentDirectory(attachments),
                           identity: identity, entryCount: discussion.entryCount, opensAtBottom: true, revealNewEntry: discussion.lastAuthorID == "human",
-                          find: find, onFindEdge: moveFind, apps: apps,
+                          find: find, onFindEdge: moveFind, mentionHost: model, apps: apps,
                           onAction: { operation, _, _ in if operation == "expand" { shown += 20 } })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -521,7 +540,7 @@ private struct QuickChatOptions: View {
             Button("Cancel", role: .cancel) { pendingProject = nil }
         } message: {
             let name = pendingProject.flatMap { id in workspaceView.projects.first { $0.id == id }?.name } ?? "that project"
-            Text("Quick chat runs in one project, so it starts a new conversation in \(name). This one is archived as “Earlier quick chat” once it's idle, with its conversation kept.")
+            Text("Quick chat runs in one project, so it starts a new conversation in \(name). This one moves to Past Sessions.")
         }
     }
     private func chip(_ symbol: String, _ text: String) -> some View {
@@ -556,7 +575,7 @@ struct QuickChatMenu: View {
             if let handOff { Text(handOff) }
             Divider()
         }
-        Button("Clear Quick Chat", role: .destructive, action: clear).disabled(clearBlocker != nil)
+        Button("Clear Quick Chat", action: clear).disabled(clearBlocker != nil)
         if let clearBlocker { Text(clearBlocker) }
     }
     private func handOffBlocker(_ chat: Session) -> String? {

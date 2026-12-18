@@ -131,7 +131,7 @@ extension Coordinator {
         return folders.lazy.map { $0.appendingPathComponent(threadID + ".jsonl") }.first { FileManager.default.fileExists(atPath: $0.path) }
     }
     /// Whether a Claude Code transcript holds any message, not just startup metadata.
-    static func claudeTranscriptHasConversation(_ url: URL) -> Bool {
+    nonisolated static func claudeTranscriptHasConversation(_ url: URL) -> Bool {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return true }
         return text.split(separator: "\n").contains { line in
             let type = (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? Object).map { string($0["type"]) }
@@ -227,7 +227,10 @@ extension Coordinator {
         ["model": session.modelChoice?.model ?? "", "effort": session.modelChoice?.effort ?? ""]
     }
     func terminalCLIRequest(_ id: String, operation: String, body: Object) async throws -> Object {
-        guard let before = state.sessions.first(where: { $0.id == id && !$0.archived && $0.provider.terminalHosted }) else {
+        perfCounters.count("terminalCLIRequest")
+        // By ID from the state's index: each running agent polls several times a second (#485).
+        guard let at = stateCaches.sessionPositions(state.sessions)[id], case let before = state.sessions[at],
+              !before.archived, before.provider.terminalHosted else {
             throw YmuxError.message("This terminal CLI connection is no longer active")
         }
         let binding = string(body["binding"]), thread = string(body["threadId"])
@@ -236,8 +239,8 @@ extension Coordinator {
         if before.provider == .claude, thread == before.threadID, ["ready", "prompt", "context-check"].contains(operation) {
             compactedAt = await refreshClaudeCompaction(before)
         } else { compactedAt = nil }
-        guard binding == claudePlugins[id]?.lastPathComponent,
-              let index = state.sessions.firstIndex(where: { $0.id == id && !$0.archived && $0.provider == before.provider && $0.threadID == before.threadID }) else {
+        guard binding == claudePlugins[id]?.lastPathComponent, let index = stateCaches.sessionPositions(state.sessions)[id],
+              case let current = state.sessions[index], !current.archived, current.provider == before.provider, current.threadID == before.threadID else {
             throw YmuxError.message("This terminal CLI connection is no longer active")
         }
         var session = state.sessions[index]
@@ -250,7 +253,7 @@ extension Coordinator {
                 followClaudeThread(index, to: string(body["threadId"]))
                 state.sessions[index].piSessionFile = nil
                 forgetContext(index); state.sessions[index].claudeHeldContext = nil
-                if string(body["reason"]) == "new", hasDiscussion(id) { clearSessionDiscussion(id) }
+                if string(body["reason"]) == "new", hasDiscussion(id) { clearSessionDiscussion(session) }
             }
             guard string(body["threadId"]) == state.sessions[index].threadID else { throw YmuxError.message("\(session.provider.title) opened a different conversation; reconnect this session") }
             if session.provider == .pi, !string(body["model"]).isEmpty, !string(body["effort"]).isEmpty {
@@ -446,7 +449,7 @@ extension Coordinator {
                         }
                         if !hasDiscussion(id) { try persist("claude.thread") }
                     }
-                    if hasDiscussion(id) { clearSessionDiscussion(id); try persist("discussion.cleared") }
+                    if hasDiscussion(id) { clearSessionDiscussion(session); try persist("discussion.cleared") }
                 }
                 if !["clear", "resume", "new", "fork", "reload"].contains(string(body["reason"])) { claudeTerminalExited(id) }
             default: break

@@ -269,10 +269,10 @@ func repositoryFolderOverrides() -> [String]? {
     init(paths: Paths) throws {
         self.paths = paths
         try FileManager.default.createDirectory(at: paths.projects, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        // Its goal pages are on the Mac and the phone, which have no buttons to allow a denied call (#477).
-        Coordinator.offersDeniedCalls = false
         let c = try Coordinator(directory: paths.state, ymuxVersion: BuildInfo.version)
         coordinator = c
+        // Its goal pages are on a Mac, which may be too old to have the buttons (#477).
+        Coordinator.offersDeniedCalls = c.state.settings.clientAllowsDeniedCalls == true
         c.state.settings.codexClientIdentity = codexClientIdentity()
         c.moveRepositoryFolderOverrides = repositoryFolderOverrides()
         // The server's own catalog: projects under its data directory, unless the owner chose another folder there.
@@ -290,6 +290,7 @@ func repositoryFolderOverrides() -> [String]? {
         Coordinator.nodePreamble = ServerNode.preamble(hostName: hostName, projectsFolder: c.state.settings.projectRoot)
         service = HostService(model: c, hostName: hostName, ymuxVersion: BuildInfo.version)
         service.acceptsMoves = true
+        service.allowsDeniedCalls = true
     }
 
     func start() throws {
@@ -306,11 +307,11 @@ func repositoryFolderOverrides() -> [String]? {
         let socket = try HostSocket(path: paths.socket)
         let service = self.service
         let user = UserAccount.current()?.name ?? "uid \(getuid())"
-        socket.start { fd in
+        socket.start { fd, ancestry in
             let connection = StreamHostConnection(input: fd, output: fd)
             Task { @MainActor in
                 // When the client goes, close this end too, so `ymuxd connect` exits.
-                await service.serve(connection, caller: .human(via: "ymuxd", identity: user)).value
+                await service.serve(connection, caller: .atSocket(ancestry, codexHost: c.host.record?.pid, identity: user)).value
                 connection.close()
             }
         }

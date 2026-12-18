@@ -35,6 +35,7 @@ import YmuxMac
     private static func openFile(_ action: LocalFileLink.Action) -> Bool {
         switch action {
         case .open(let file): return NSWorkspace.shared.open(file)
+        case .openFolder(let folder): return NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path)
         case .reveal(let file): NSWorkspace.shared.activateFileViewerSelecting([file]); return true
         case .missing: return false
         }

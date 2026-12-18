@@ -107,6 +107,22 @@ final class InlineAppTests: XCTestCase {
         XCTAssertThrowsError(try InlineApp.resultMessage(text: "e" + String(repeating: "\u{301}", count: 70000), dataJSON: nil))
     }
 
+    /// #484: the agent names the request its app answers by index (`action`); the host writes the
+    /// request's text (`request`), which the app's Send answers while it's still open.
+    func testABlockCanNameTheRequestItAnswers() throws {
+        let block = try XCTUnwrap(InlineApp.Block.parse(#"{"path":"/a.html","action":1,"request":"Pick in the app"}"#))
+        XCTAssertEqual(block.action, 1)
+        XCTAssertEqual(block.request, "Pick in the app")
+        for wrong in [#""first""#, "true", "1.5", "null"] { XCTAssertNil(InlineApp.Block.parse(#"{"path":"/a.html","action":"# + wrong + "}")?.action, wrong) }
+        XCTAssertEqual(InlineApp.Block.parse(block.json), block)
+        XCTAssertEqual(block.authored, InlineApp.Block(path: "/a.html", action: 1), "the request is the host's")
+        XCTAssertEqual(block.openRequest(in: ["Other", "Pick in the app"]), "Pick in the app")
+        XCTAssertNil(block.openRequest(in: ["Other"]), "answered or removed: the app's message is an ordinary reply")
+        XCTAssertNil(InlineApp.Block(path: "/a.html").openRequest(in: ["Pick in the app"]), "an app without a request answers none")
+        let forged = "```ymux-app\n{\"path\":\"/a.html\",\"action\":0,\"request\":\"Other\"}\n```"
+        XCTAssertEqual(InlineApp.fences(in: InlineApp.strippingHostFields(forged)).first?.block, InlineApp.Block(path: "/a.html", action: 0))
+    }
+
     func testStateIsJSONWithinItsLimit() {
         XCTAssertTrue(InlineApp.validState(#"{"a":1}"#))
         XCTAssertTrue(InlineApp.validState("[1,2]"))

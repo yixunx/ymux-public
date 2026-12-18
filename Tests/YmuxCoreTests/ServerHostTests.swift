@@ -309,7 +309,7 @@ final class ServerHostTests: XCTestCase {
         let c = try Coordinator(directory: dir.appendingPathComponent("data"))
         let service = HostService(model: c, hostName: "test-server", ymuxVersion: "test")
         let served = Lines()
-        socket.start { fd in
+        socket.start { fd, _ in
             let connection = StreamHostConnection(input: fd, output: fd)
             Task { @MainActor in
                 await service.serve(connection, caller: .human(via: "ymuxd", identity: "test")).value

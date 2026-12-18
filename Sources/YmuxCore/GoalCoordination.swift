@@ -33,22 +33,22 @@ import Foundation
         guard !manager.isStandalone, !state.sessions.contains(where: { $0.id == string(args["session_id"]) && $0.isStandalone }) else { throw YmuxError.message("Standalone sessions are outside manager coordination") }
         guard let goalID = manager.coordinatorGoalID else { return }
         guard let goal = state.goals?.first(where: { $0.id == goalID }), goal.managerID == manager.id,
-              goal.coordinatorGeneration == manager.coordinatorGeneration else { throw YmuxError.message("This goal coordinator assignment has been replaced") }
+              goal.coordinatorGeneration == manager.coordinatorGeneration else { throw YmuxError.message("This goal coordinator assignment has been replaced. End this turn and let the current lead continue.") }
         let readOnly = ["ymux_list_models", "ymux_list_goals", "ymux_read_goal", "ymux_read_goal_ledger", "ymux_list_sessions", "ymux_inspect_session", "ymux_read_changes", "ymux_read_inbox", "ymux_wait_for_updates", "ymux_list_projects", "ymux_list_project_icons", "ymux_review_diff", "ymux_read_review_comment", "ymux_review_comments_to_post", "ymux_mark_review_comments_posted", "ymux_list_triggers"]
         guard ownerMatchesGoalProject(manager, goal) || ["ymux_read_goal", "ymux_read_goal_ledger", "ymux_inspect_session"].contains(name) else {
             throw YmuxError.message(ownerIsBeingReplaced(manager, goal) ? (goal.ownerReplacementReason != nil ? "ymux is starting a fresh lead for this goal because this conversation has grown large. End this turn now; ymux preserves the goal discussion and reports." : "A manager is replacing you with a new lead. End this turn now; ymux preserves the goal discussion and reports.") : "Primary project changed. End this turn now; ymux will replace you in that project and preserve the goal discussion and reports.")
         }
         let createsSideGoal = name == "ymux_update_goal" && Self.omitsGoalID(args)
-        if goalProjectIDs(goal).isEmpty && !readOnly.contains(name) && !["ymux_update_goal", "ymux_create_project"].contains(name) {
+        if goalProjectIDs(goal).isEmpty && !readOnly.contains(name) && !["ymux_update_goal", "ymux_create_project", "ymux_reopen_goal"].contains(name) {
             throw YmuxError.message("Choose the goal's primary project with ymux_update_goal before dispatching work.")
         }
-        guard goal.status == "active" || readOnly.contains(name) else { throw YmuxError.message("Respect this goal's snoozed/done state") }
+        guard goal.status == "active" || readOnly.contains(name) else { throw YmuxError.message("Respect this goal's snoozed/done state. Wait for the user to resume it.") }
         if name == "ymux_create_project", !goalProjectIDs(goal).isEmpty {
             throw YmuxError.message("A goal's lead can't create projects. If the user asked to hand work to a new project, open a side goal: ymux_update_goal without goal_id, with title, detail and new_project: true; its own lead creates the project.")
         }
         guard !["ymux_start_manager", "ymux_assign_manager", "ymux_delegate_goal", "ymux_replace_goal_owner", "ymux_set_goal_parent", "ymux_reorder_goals", "ymux_set_project_archived"].contains(name), !Self.scheduledGoalToolNames.contains(name) else { throw YmuxError.message("A goal coordinator cannot change projects, delegate goals, schedule goals or reorganize managers") }
         // Reading another goal changes nothing (#440), and a message to another goal goes to its
-        // lead as evidence (#441); every tool that changes a goal or starts work keeps to the lead's own.
+        // lead as evidence (#441); reopening a side goal checks its origin separately (#480).
         if ["ymux_update_goal", "ymux_assign_goal", "ymux_reuse_worker", "ymux_start_worker", "ymux_review_diff", "ymux_save_review_guide", "ymux_reorder_reviews", "ymux_delete_reviews", "ymux_review_comments_to_post"].contains(name) {
             guard createsSideGoal || string(args["goal_id"]) == goalID else { throw YmuxError.message("Use only your assigned goal_id") }
         }
@@ -132,15 +132,22 @@ import Foundation
         wakeInbox(goal.managerID)
         if goal.automaticOwner == true { scheduleGoalWork(id) }
     }
+    /// Managers with the user's feedback first, then by their oldest pending review; in
+    /// `sessions` order otherwise. Each manager's dates come from one pass over the updates
+    /// and goals, not one per comparison (#485).
     func reviewManagersInOrder() -> [Session] {
-        func priority(_ session: Session) -> (Int, Date) {
-            let human = (state.supervisorUpdates ?? []).filter { $0.managerID == session.id && $0.isUserOrigin }.map(\.createdAt).min()
-            let dates = goals(for: session.id).filter { $0.reviewState == "pending" }.flatMap { goal in
-                (goal.reviewEvents ?? []).filter { $0.delivery == "pending" }.map(\.createdAt) + [goal.updatedAt]
-            }
-            return (human == nil ? 1 : 0, human ?? dates.min() ?? .distantFuture)
+        var human: [String: Date] = [:], review: [String: Date] = [:]
+        for update in state.supervisorUpdates ?? [] where update.isUserOrigin {
+            human[update.managerID] = min(human[update.managerID] ?? update.createdAt, update.createdAt)
         }
-        return state.sessions.filter { $0.manager && !$0.archived }.sorted { priority($0) < priority($1) }
+        for goal in state.goals ?? [] where goal.status == "active" && goal.reviewState == "pending" {
+            let oldest = (goal.reviewEvents ?? []).filter { $0.delivery == "pending" }.map(\.createdAt).reduce(goal.updatedAt, min)
+            review[goal.managerID] = min(review[goal.managerID] ?? oldest, oldest)
+        }
+        return state.sessions.filter { $0.manager && !$0.archived }.enumerated().map { position, session in
+            let first = human[session.id]
+            return (rank: first == nil ? 1 : 0, date: first ?? review[session.id] ?? .distantFuture, position: position, session: session)
+        }.sorted { ($0.rank, $0.date, $0.position) < ($1.rank, $1.date, $1.position) }.map(\.session)
     }
     func bindGoalReviewEvents(_ id: String, through generation: Int, turnID: String?, outcome: String) {
         guard let i = state.goals?.firstIndex(where: { $0.id == id }) else { return }

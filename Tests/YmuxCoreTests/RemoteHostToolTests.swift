@@ -80,6 +80,7 @@ import YmuxProtocol
         XCTAssertEqual(created.result["status"] as? String, "created", created.text)
         let goalID = string(created.result["goal_id"])
         let made = try XCTUnwrap(s.remote.state.goals?.first { $0.id == goalID }, "created on the remote host")
+        XCTAssertEqual(created.result["goal_link"] as? String, "[Fix the flaky test](ymux://goal?id=\(goalID))")
         XCTAssertEqual(made.title, "Fix the flaky test"); XCTAssertEqual(made.detail, "Make CI green.")
         XCTAssertEqual(made.projectIDs, [s.projects[1], s.projects[0]], "primary project first")
         XCTAssertEqual(made.ownerModelChoice, ModelChoice(provider: .claude, model: "claude-haiku-5-5", effort: "low"))
@@ -88,9 +89,10 @@ import YmuxProtocol
         // The manager can follow it: in the host's list, and read in full.
         let list = await call(s, "ymux_read_host_goals", ["host_id": "coder"])
         XCTAssertTrue(list.ok, list.text)
-        XCTAssertTrue((list.result["goals"] as? [Object] ?? []).contains { string($0["goal_id"]) == goalID && string($0["status"]) == "active" }, list.text)
+        XCTAssertTrue((list.result["goals"] as? [Object] ?? []).contains { string($0["goal_id"]) == goalID && string($0["status"]) == "active" && $0["goal_link"] as? String == made.discussionLink }, list.text)
         let read = await call(s, "ymux_read_host_goals", ["host_id": "coder", "goal_id": goalID])
         let goal = try XCTUnwrap(read.result["goal"] as? Object, read.text)
+        XCTAssertEqual(goal["goal_link"] as? String, made.discussionLink)
         XCTAssertEqual(goal["title"] as? String, "Fix the flaky test"); XCTAssertEqual(goal["description"] as? String, "Make CI green.")
         XCTAssertNotNil(goal["recent_discussion"] as? [Object])
         let none = await call(s, "ymux_read_host_goals", ["host_id": "coder", "status": "done"])
@@ -137,6 +139,7 @@ import YmuxProtocol
 
         let r = await call(s, "ymux_create_host_goal", ["host_id": "coder", "title": "Later", "description": "When it's back", "project_ids": [s.projects[0]]])
         XCTAssertTrue(r.ok, r.text); XCTAssertEqual(r.result["status"] as? String, "queued", r.text)
+        XCTAssertEqual(r.result["goal_link"] as? String, "[Later](ymux://goal?id=\(string(r.result["goal_id"])))")
         XCTAssertTrue(string(r.result["note"]).contains("Don't create it again"), r.text)
         let goalID = string(r.result["goal_id"])
         XCTAssertEqual(s.host.queue.count, 1, "waiting to send, like New goal's")

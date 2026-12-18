@@ -59,6 +59,7 @@ struct ScheduledGoalsView: View {
                 Button("Run Now") { Task { await model.runScheduledGoal(item.id) } }
             } message: { _ in Text("This creates the goal now. The schedule's next run doesn't change.") }
         }
+        .opensGoals(model) { path.append($0) }
     }
 
     private func row(_ item: HostAPI.ScheduledGoal) -> some View {

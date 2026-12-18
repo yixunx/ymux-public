@@ -215,8 +215,8 @@ import YmuxProtocol
     func title(_ item: InboxItem) -> String {
         guard let view = view(item) else { return "an item" }
         switch item.kind {
-        case .action(_, let action), .reviews(_, let action): return LedgerMarkdown.plainInline(action)
-        case .review(_, let guide, let request): return view.reviewGuide(guide)?.name ?? request.map(LedgerMarkdown.plainInline) ?? "a review"
+        case .action(_, let action), .reviews(_, let action): return GoalMentionHosts.shared.plain(action, on: host(item))
+        case .review(_, let guide, let request): return view.reviewGuide(guide)?.name ?? request.map { GoalMentionHosts.shared.plain($0, on: host(item)) } ?? "a review"
         case .attention(let session, _): return "Question from " + (view.session(session).map { view.agentName($0) } ?? "an agent")
         case .localTask(let goalID, let id): return view.goal(goalID)?.localTasks?.first { $0.id == id }?.title ?? "a local task"
         case .problem(let goalID, let key): return view.goal(goalID)?.backgroundProblems?.first { $0.key == key }?.reason ?? "a background problem"

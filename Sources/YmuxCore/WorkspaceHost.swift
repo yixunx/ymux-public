@@ -101,7 +101,7 @@ import Combine
     @discardableResult func createGoal(title: String, detail: String, projectIDs: [String], workState: GoalWorkState, humanAction: String, modelChoice: ModelChoice?, newProject: Bool, consumingDraft: NewGoalDraft?, id: String?) throws -> Goal
     @discardableResult func createGoal(from draft: NewGoalDraft) throws -> Goal
     func messageGoalManager(_ text: String) async throws -> String
-    /// Starts the goal manager a new conversation and empties its discussion (#280).
+    /// Saves the goal manager's conversation to Past Sessions, starts it a new one and empties its discussion (#280, #479).
     @discardableResult func clearGoalManager(requestID: String?) async throws -> Bool
     /// Why the goal manager can't be cleared now, or nil.
     func goalManagerClearBlocker() -> String?
@@ -114,6 +114,16 @@ import Combine
     func quickChatClearBlocker() -> String?
     func setQuickChatModel(_ choice: ModelChoice) async throws
     func markQuickChatDiscussionSeen()
+    /// The goal manager's and quick chat's earlier conversations (#479, PastSessions.swift).
+    func pastSessions(_ kind: SessionDiscussionKind) async throws -> [PastSession]
+    func searchPastSessions(_ kind: SessionDiscussionKind, query: String) async throws -> [PastSessionMatch]
+    func pastSessionEntries(_ id: String) async throws -> [GoalLedgerEntry]
+    func importEarlierSessions(_ kind: SessionDiscussionKind) async
+    /// Why nothing can be restored now, and why this conversation can't be at all; or nil.
+    func restoreBlocker(_ kind: SessionDiscussionKind) -> String?
+    func restoreProblem(_ past: PastSession) async -> String?
+    func restorePastSession(_ id: String) async throws
+    func deletePastSessions(_ ids: [String], kind: SessionDiscussionKind) async throws
     func markGoalUpdatesSeen(_ id: String)
     func markGoalRepliesSeen(_ id: String)
     /// The user has looked at one review (#309).
@@ -140,6 +150,12 @@ public extension WorkspaceGoalActions {
     func completeHumanAction(_ goalID: String, action: String, now: Date, requestID: String?) throws
     /// A reply to a request that leaves the reply box's draft alone: a tap on a fixed answer (#400).
     func answerHumanAction(_ goalID: String, action: String, text: String, requestID: String) throws
+    /// The user allowed a request's denied call (#477): `shown`, the text the window showed them, goes
+    /// to the denied agent as their own message. A remote host sends it; this Mac asks it only once,
+    /// while connected. Only the window's button calls this.
+    func allowDeniedCall(_ goalID: String, call: String, similar: Bool, shown: String) async throws
+    /// Why a denied call can't be allowed now; nil when it can.
+    var deniedCallBlocker: String? { get }
     func editGoalLedgerComment(_ goalID: String, entryID: String, text: String, expectedRevision: Int, now: Date) throws
     func editHumanAction(_ goalID: String, action: String, to newAction: String, now: Date) throws
     /// Posts a reply with the same delivery path for editor submissions and standalone text.
@@ -335,4 +351,5 @@ public extension WorkspaceLocalFiles {
 
 extension Coordinator: WorkspaceHost, WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActions, WorkspaceDiscussionActions, WorkspaceAgentActions, WorkspaceReviewActions, WorkspaceScheduleActions, WorkspaceTriggerActions, WorkspaceDrafts, WorkspaceChats, WorkspaceLocalFiles, WorkspacePreferences {
     public var changes: ObservableObjectPublisher { objectWillChange }
+    public var deniedCallBlocker: String? { nil }
 }

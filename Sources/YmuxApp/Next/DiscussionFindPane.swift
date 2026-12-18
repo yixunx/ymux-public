@@ -14,6 +14,8 @@ struct DiscussionFindPane<Content: View>: View {
     let identity: String
     let entries: [GoalLedgerEntry]
     @Binding var focus: String?
+    /// A search to start with, at the message it names (#479).
+    var opening: LedgerFind? = nil
     @ViewBuilder let content: (LedgerFind?, @escaping (Int) -> Void) -> Content
 
     private struct Search {
@@ -51,6 +53,11 @@ struct DiscussionFindPane<Content: View>: View {
         .onChange(of: identity) { _, _ in close() }
         .onChange(of: entries) { _, _ in
             if search.request != nil { searchEntries(keepingCurrent: true) }
+        }
+        .onAppear {
+            guard let opening, search.request == nil else { return }
+            search = Search(request: opening)
+            searchEntries(keepingCurrent: false, startingAt: opening.entryID)
         }
         .onDisappear { searchTask?.cancel() }
     }
@@ -96,9 +103,9 @@ struct DiscussionFindPane<Content: View>: View {
         search = result
     }
 
-    /// Starts at the newest matching message. Refreshing after an edit or append keeps
+    /// Starts at the newest matching message, or `startingAt`. Refreshing after an edit or append keeps
     /// the current message if it still matches.
-    private func searchEntries(keepingCurrent: Bool, after delay: Duration = .zero) {
+    private func searchEntries(keepingCurrent: Bool, startingAt entryID: String? = nil, after delay: Duration = .zero) {
         searchTask?.cancel()
         guard let query = search.request?.query, !query.isEmpty else { return }
         search.searching = true
@@ -116,7 +123,7 @@ struct DiscussionFindPane<Content: View>: View {
                 result.position = position
                 search = result
             } else {
-                showMatch(matches.count - 1, in: &result, arrivesAtEnd: false)
+                showMatch(entryID.flatMap { matches.firstIndex(of: $0) } ?? matches.count - 1, in: &result, arrivesAtEnd: false)
             }
         }
     }

@@ -265,7 +265,7 @@ public actor HostClient {
 
     /// Connects and brings the cache up to date, then sends queued commands. The phone
     /// speaks version 1; the Mac's remote host asks for `[2, 1]`.
-    public func connect(_ connection: HostConnection, client: String = "ymux", protocols: [Int] = [1], terminalAppearance: HostAPI.TerminalAppearance? = nil) async throws {
+    public func connect(_ connection: HostConnection, client: String = "ymux", protocols: [Int] = [1], features: [HostAPI.Feature]? = nil, terminalAppearance: HostAPI.TerminalAppearance? = nil) async throws {
         self.connection?.close()
         self.connection = connection; connected = true; syncing = true; buffered = []
         changed()
@@ -274,7 +274,7 @@ public actor HostClient {
             await self?.closed(connection)
         }
         do {
-            let hello: HostAPI.HelloResult = try await call(.hello, HostAPI.Hello(protocols: protocols, client: client))
+            let hello: HostAPI.HelloResult = try await call(.hello, HostAPI.Hello(protocols: protocols, client: client, features: features?.map(\.rawValue)))
             if let previous = self.hello, previous.hostID != hello.hostID { reset() }
             self.hello = hello
             // Set appearance before queued goal/session creations can start a Claude PTY.

@@ -231,7 +231,8 @@ extension Probe {
 
     /// The archive-review example (#356) at a real path in the fixture's data folder, and a lead's
     /// post that shows it.
-    @MainActor static func phoneFixtureAppPost(_ c: Coordinator) throws -> String {
+    /// `answers`: the block's `action` (#484), the index of the request the app answers.
+    @MainActor static func phoneFixtureAppPost(_ c: Coordinator, answers: Int? = nil) throws -> String {
         let real = URL(fileURLWithPath: InlineAppFiles.realPath(c.directory.path) ?? c.directory.path).appendingPathComponent("inline-apps")
         try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
         let file = real.appendingPathComponent("archive-review.html")
@@ -240,11 +241,20 @@ extension Probe {
                 .appendingPathComponent("docs/examples/inline-app-archive-review.html")
             try FileManager.default.copyItem(at: example, to: file)
         }
-        return "Choose what to archive:\n\n```ymux-app\n{\"path\":\"\(file.path)\",\"title\":\"Archive candidates\",\"height\":460}\n```"
+        return "Choose what to archive:\n\n```ymux-app\n{\"path\":\"\(file.path)\",\"title\":\"Archive candidates\",\"height\":460\(answers.map { ",\"action\":\($0)" } ?? "")}\n```"
     }
-    @MainActor static func phoneFixturePostApp(_ c: Coordinator, goal: Goal) throws -> String {
-        _ = try c.updateGoal(managerID: goal.managerID, args: ["goal_id": goal.id, "expected_revision": goal.revision, "ledger_message": try phoneFixtureAppPost(c)])
-        return c.goalLedger(goal.id).last.map { InlineApp.snapshots(in: $0.body).isEmpty ? "no snapshot" : "posted" } ?? "failed"
+    /// With `request`, the lead asks it in the same call and the app answers it (#484).
+    @MainActor static func phoneFixturePostApp(_ c: Coordinator, goal: Goal, request: String? = nil) throws -> String {
+        var args: [String: Any] = ["goal_id": goal.id, "expected_revision": goal.revision, "ledger_message": try phoneFixtureAppPost(c, answers: request.map { _ in goal.humanActions.count })]
+        if let request { args["human_actions"] = goal.humanActions + [request]; args["work_state"] = "human" }
+        _ = try c.updateGoal(managerID: goal.managerID, args: args)
+        guard let entry = c.goalLedger(goal.id).last else { return "failed" }
+        if InlineApp.snapshots(in: entry.body).isEmpty { return "no snapshot" }
+        return request == nil || InlineApp.fences(in: entry.body).first?.block?.request == request ? "posted" : "not linked"
+    }
+    /// The fixture's `/requests?goal=…`: the goal's open requests, one per line.
+    @MainActor static func phoneFixtureRequests(_ c: Coordinator, goalTitle: String) -> String {
+        c.state.goals?.first { $0.title == goalTitle }.map { $0.humanActions.joined(separator: "\n") } ?? "no goal"
     }
     @MainActor static func phoneFixtureAppState(_ c: Coordinator, goalTitle: String?, manager: Bool) -> String {
         let entries = manager ? c.managerDiscussion : (c.state.goals?.first { goal in goalTitle.map { goal.title == $0 } ?? true }.map { c.goalLedger($0.id) } ?? [])

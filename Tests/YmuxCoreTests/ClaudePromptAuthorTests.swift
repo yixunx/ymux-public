@@ -250,7 +250,7 @@ final class ClaudePromptAuthorTests: XCTestCase {
         XCTAssertEqual(saved.managerDiscussion?.entries.last?.authorID, "human")
         XCTAssertEqual(saved.discussionAuthorsChecked, true)
         // Clearing the conversation clears them too.
-        c.clearSessionDiscussion(c.state.sessions[0].id)
+        c.clearSessionDiscussion(c.state.sessions[0])
         XCTAssertNil(c.state.managerDiscussion?.relabeledEntries)
     }
 

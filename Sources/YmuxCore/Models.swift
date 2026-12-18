@@ -203,6 +203,8 @@ public struct Settings: Codable, Equatable {
     /// On a remote host: the Mac's Settings → Models, which it sends (`settings.setModels`,
     /// #273). Nil on a Mac, whose own `allowedModels` and `defaultModel` are those settings.
     public var clientModels: ClientModelSettings?
+    /// On a remote host: the Mac that connected last can allow denied calls (#477).
+    public var clientAllowsDeniedCalls: Bool?
     public var quickChatProjectID: String?
     public var quickChatModel: ModelChoice?
     public var sideChatModel: ModelChoice?

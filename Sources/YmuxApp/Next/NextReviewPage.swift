@@ -11,14 +11,15 @@ extension Notification.Name {
     static let reviewsDeleted = Notification.Name("ymuxReviewsDeleted")
 }
 
-/// Routes `ymux://review?guide=…` links from human actions, the discussion and review pages
-/// (#188) to the review's sidebar item (#309), which the workspace window opens on whichever
-/// host has the guide.
+/// Routes `ymux://` links from human actions, the discussion, review pages and terminals: a
+/// `ymux://review?guide=…` (#188) to the review's sidebar item (#309) and a `ymux://goal?id=…`
+/// (#478) to the goal, which the workspace window opens on whichever host has them.
 @MainActor enum ReviewLinks {
-    /// Handles a guide link; false for any other URL.
+    /// Handles a guide, goal or trigger link; false for any other URL.
     static func open(_ url: URL) -> Bool {
         // A proposed trigger's approval card, in the Triggers tab.
         if TriggerLinks.open(url) { return true }
+        if let goal = LedgerMarkdown.goalID(url) { GoalMentionHosts.shared.open(goal); return true }
         guard let id = LedgerMarkdown.reviewGuideID(url) else { return false }
         NotificationCenter.default.post(name: .openReviewGuide, object: id)
         return true
@@ -355,7 +356,7 @@ struct NextReviewPage: View {
                     VStack(spacing: 0) {
                         if find != nil { findBar }
                         ReviewWebView(html: html(presentation), identity: identity, initialScroll: memory.scrolls[identity] ?? 0, focus: focusRequest, reveal: revealRequest, find: find,
-                                      media: model.reviewMediaFolder(goal.id), fetchMedia: fetchMedia, assets: attachmentFolder, insert: insertRequest, onAttachmentPaste: pasteAttachments,
+                                      mentionHost: model, media: model.reviewMediaFolder(goal.id), fetchMedia: fetchMedia, assets: attachmentFolder, insert: insertRequest, onAttachmentPaste: pasteAttachments,
                                       onFind: { findResult = ($0, $1) },
                                       onReveal: { found, reveal in revealed(found, reveal) },
                                       inlineDraft: inlineEdit?.markup.id,
@@ -815,7 +816,8 @@ struct NextReviewPage: View {
     }
     private func threadRow(_ thread: ReviewPresentation.PlacedComment, _ p: ReviewPresentation) -> some View {
         let comment = thread.comment, resolved = comment.status == .resolved
-        let opening = comment.body.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+        let first = comment.body.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+        let opening = GoalMentionHosts.shared.titles(in: first, on: model)
         let symbol = resolved ? "checkmark.circle" : comment.status == .asked ? "questionmark.bubble" : comment.status == .held ? "tray.and.arrow.up" : "text.bubble"
         let tint: Color = resolved || comment.status == .held ? .secondary : comment.status == .asked ? theme.attentionColor : theme.accentColor
         let state = comment.postedAt != nil ? "Posted" : comment.dismissedAt != nil ? "Dismissed" : comment.held == true && resolved ? "Not posted" : ReviewPage.statusLabel(comment.status, heading: false)
@@ -1725,6 +1727,8 @@ struct ReviewWebView: NSViewRepresentable {
     var reveal: ReviewReveal?
     /// The page search, kept across re-renders.
     var find: LedgerFind?
+    /// The host whose review this is, to say where another host's goal is (#478).
+    var mentionHost: (any WorkspaceHost)?
     /// The goal's stored review pictures, served to the page as `ymux-media:`.
     var media: URL?
     /// For a remote host: fetches a picture that isn't in `media` yet into it.
@@ -1761,7 +1765,7 @@ struct ReviewWebView: NSViewRepresentable {
     }
     func updateNSView(_ view: WKWebView, context: Context) {
         let bridge = context.coordinator
-        bridge.onLink = onLink; bridge.onComposer = onComposer; bridge.onFind = onFind; bridge.media = media; bridge.fetchMedia = fetchMedia; bridge.assets = assets; bridge.onReveal = onReveal
+        bridge.mentionHost = mentionHost; bridge.onLink = onLink; bridge.onComposer = onComposer; bridge.onFind = onFind; bridge.media = media; bridge.fetchMedia = fetchMedia; bridge.assets = assets; bridge.onReveal = onReveal
         bridge.setFind(find)
         if let view = view as? ReviewWKWebView {
             view.onSelection = onSelection; view.onKey = onKey; view.onComposer = onComposer; view.onOpen = onOpen; view.onSnapshot = onSnapshot; view.onLink = onLink
@@ -1782,6 +1786,13 @@ struct ReviewWebView: NSViewRepresentable {
         private var shownHTML: String?, shownIdentity: String?
         private var readingForNavigation = false
         private var patch: UUID?
+        /// The page's goal links and bare goal IDs (#478). `html` and `shownHTML` keep their placeholders.
+        private let mentions = GoalMentionPage()
+        var mentionHost: (any WorkspaceHost)?
+        override init() {
+            super.init()
+            mentions.busy = { [weak self] in self.map { !$0.reload.loaded || $0.patch != nil } ?? true }
+        }
         var media: URL?, assets: URL?
         var fetchMedia: ((String) async -> URL?)?
         /// Tasks the page stopped while their picture was being fetched.
@@ -1882,7 +1893,8 @@ struct ReviewWebView: NSViewRepresentable {
             findStep = 0; revealFind = false
             patch = token
 
-            ReviewPagePatch.apply(next, options: options, find: search, to: view) { [weak self, weak view] result in
+            mentions.show(next, on: mentionHost, in: view)
+            ReviewPagePatch.apply(mentions.fill(next), options: options, find: search, to: view) { [weak self, weak view] result in
                 guard let self, let view, self.patch == token, self.identity == page else { return }
                 self.patch = nil
                 switch result {
@@ -1894,6 +1906,7 @@ struct ReviewWebView: NSViewRepresentable {
                         if self.find?.query == query { self.findStep += step; self.revealFind = self.revealFind || showsMatch }
                     } else {
                         self.shownHTML = next
+                        self.mentions.settled()
                         if let reveal { self.reportReveal(state?["revealed"], reveal) }
                         self.reportFind(state?["matches"], query: query)
                         (view as? ReviewWKWebView)?.scheduleSnapshot()
@@ -1918,7 +1931,8 @@ struct ReviewWebView: NSViewRepresentable {
             triedReveal = nil; completedReveal = nil
             (view as? ReviewWKWebView)?.identity = identity
             shownIdentity = identity; shownHTML = html
-            reload.load(view, html: html, restore: restore)
+            mentions.show(html, on: mentionHost, in: view)
+            reload.load(view, html: mentions.fill(html), restore: restore)
         }
 
         private func revealToShow(retry: Bool) -> ReviewReveal? {
@@ -1967,6 +1981,7 @@ struct ReviewWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard reload.finished(navigation, in: webView) else { return }
+            mentions.settled()
             if shownHTML == html, shownIdentity == identity { runPageRequests(webView, afterNavigation: true) }
             else { render(webView) }
         }

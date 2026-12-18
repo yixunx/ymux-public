@@ -180,6 +180,8 @@ extension Coordinator {
               current.revision == before.revision, current.activity == "Idle", current.activeTurn == nil else {
             throw YmuxError.message("Session changed; inspect it before clearing")
         }
+        // A conversation that can't be saved to Past Sessions isn't replaced (#479).
+        if method == "thread/start" { try keepCurrentConversation(id) }
         let preservingHandoff = current.handoffContext != nil && shouldStartBlankTerminal(current)
         let receipt = ActionReceipt(sessionID: id, operation: "terminal.\(method)", detail: "Previous thread: \(current.threadID)")
         state.receipts.append(receipt); state.receipts = Array(state.receipts.suffix(300)); try persist("terminal.thread_requested")
@@ -215,7 +217,7 @@ extension Coordinator {
             // A new thread has this build's tools, also when it keeps a handoff (RV23-4); a fork keeps its source's.
             if method == "thread/start" { state.sessions[i].reviewToolRevision = Self.reviewToolRevision }
             // A fresh conversation starts the goal manager's or quick chat's discussion over (#280, #303); a fork continues it.
-            if method == "thread/start" { clearSessionDiscussion(id) }
+            if method == "thread/start" { clearSessionDiscussion(current) }
             state.sessions[i].reportedTurnID = method == "thread/fork" ? current.reportedTurnID : nil; state.sessions[i].activeTurn = nil
             state.sessions[i].updatedAt = Date()
             applyThread(thread, sessionID: id)

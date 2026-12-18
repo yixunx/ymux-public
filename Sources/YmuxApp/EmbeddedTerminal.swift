@@ -69,8 +69,9 @@ final class TerminalRuntime {
                       let text = String(bytes: UnsafeRawBufferPointer(start: bytes, count: Int(link.len)), encoding: .utf8),
                       let url = URL(string: text), url.scheme != nil else { return false }
                 // Ghostty owns the callback buffer. Copy it before returning, and
-                // let macOS open the explicit user-clicked link in its default app.
-                DispatchQueue.main.async { if !NSWorkspace.shared.open(url) { NSSound.beep() } }
+                // let macOS open the explicit user-clicked link in its default app
+                // (ymux opens its own goal, review and trigger links).
+                DispatchQueue.main.async { if !ReviewLinks.open(url), !NSWorkspace.shared.open(url) { NSSound.beep() } }
                 return true
             }
             if action.tag == GHOSTTY_ACTION_MOUSE_OVER_LINK {
@@ -184,8 +185,59 @@ final class TerminalRuntime {
     }
 }
 
+/// Frees closed Ghostty surfaces once that can't block (#481). Freeing a surface joins
+/// its renderer thread, and the renderer waits for the GPU to finish its frames: with the
+/// screen locked the GPU can stop for good, and a free on the main thread then hung the
+/// whole app. So closing only begins the free (`ghostty_surface_begin_free`): the
+/// terminal's process gets SIGHUP from its IO thread right away and no more callbacks
+/// come. The surface is freed when its threads have exited and the GPU holds none of its
+/// frames; one the GPU never finishes stays allocated, and the watchdog log names it.
+@MainActor final class SurfaceReaper {
+    static let shared = SurfaceReaper()
+    private struct Closing { let surface: ghostty_surface_t; let since: Date; var reported = false }
+    private var closing: [Closing] = []
+    private var timer: Timer?
+    /// Closed surfaces that aren't freed yet.
+    var pending: Int { closing.count }
+    /// Surfaces freed so far, for harnesses and the log.
+    private(set) var freed = 0
+    /// Told once about each surface still waiting after 30 s.
+    var onSlow: ((String) -> Void)?
+
+    func close(_ surface: ghostty_surface_t) {
+        ghostty_surface_begin_free(surface)
+        closing.append(Closing(surface: surface, since: Date()))
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in MainActor.assumeIsolated { SurfaceReaper.shared.poll() } }
+        RunLoop.main.add(timer, forMode: .common); self.timer = timer
+    }
+    /// From a view's deinit, which can't call into the main actor directly.
+    nonisolated static func closeFromDeinit(_ surface: ghostty_surface_t) {
+        nonisolated(unsafe) let surface = surface
+        if Thread.isMainThread { MainActor.assumeIsolated { shared.close(surface) } }
+        else { DispatchQueue.main.async { MainActor.assumeIsolated { shared.close(surface) } } }
+    }
+    private func poll() {
+        for i in closing.indices where !closing[i].reported && Date().timeIntervalSince(closing[i].since) > 30 {
+            closing[i].reported = true
+            onSlow?("a closed terminal is still waiting for its renderer or the GPU after 30 s; \(closing.count) closed terminals not freed yet")
+        }
+        closing.removeAll { item in
+            guard ghostty_surface_free_ready(item.surface) else { return false }
+            // The GPU's last frame may have queued its presentation on the main queue, with the
+            // surface's layer: free after it.
+            nonisolated(unsafe) let surface = item.surface
+            DispatchQueue.main.async { ghostty_surface_free(surface); MainActor.assumeIsolated { SurfaceReaper.shared.freed += 1 } }
+            return true
+        }
+        if closing.isEmpty { timer?.invalidate(); timer = nil }
+    }
+}
+
 final class EmbeddedTerminalView: NSView, NSTextInputClient {
     private(set) var surface: ghostty_surface_t?
+    /// The display last given to Ghostty: each call queues a renderer message, so it's sent on changes only (#481).
+    private var displayID: UInt32?
     var canType: () -> Bool = { false }
     var onExit: ((UInt32?) -> Void)?
     /// The person sent the program a key, text or a click.
@@ -241,11 +293,12 @@ final class EmbeddedTerminalView: NSView, NSTextInputClient {
         resizeSurface()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-    deinit { windowObservers.forEach { NotificationCenter.default.removeObserver($0) }; if let surface { ghostty_surface_free(surface) } }
+    deinit { windowObservers.forEach { NotificationCenter.default.removeObserver($0) }; if let surface { SurfaceReaper.closeFromDeinit(surface) } }
+    /// Ends the terminal's process and stops its callbacks at once; the surface is freed
+    /// later, when that can't wait on its renderer (`SurfaceReaper`, #481).
     func close() {
-        ended = true
-        if let surface { self.surface = nil; ghostty_surface_free(surface) }
-        onExit = nil
+        ended = true; onExit = nil
+        if let surface { self.surface = nil; SurfaceReaper.shared.close(surface) }
     }
     /// At quit: stop reporting, but keep the surface. Process exit closes the
     /// pty, and the kernel hangs it up so the child gets SIGHUP (#208).
@@ -296,7 +349,9 @@ final class EmbeddedTerminalView: NSView, NSTextInputClient {
         CATransaction.commit()
         ghostty_surface_set_content_scale(surface, pixels.width / bounds.width, pixels.height / bounds.height)
         ghostty_surface_set_size(surface, UInt32(max(1, pixels.width.rounded())), UInt32(max(1, pixels.height.rounded())))
-        if let number = window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber { ghostty_surface_set_display_id(surface, number.uint32Value) }
+        if let number = window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber, number.uint32Value != displayID {
+            displayID = number.uint32Value; ghostty_surface_set_display_id(surface, number.uint32Value)
+        }
         ghostty_surface_refresh(surface)
         let size = ghostty_surface_size(surface)
         if Int(size.columns) != grid.columns || Int(size.rows) != grid.rows, size.columns > 0, size.rows > 0 {
@@ -570,7 +625,8 @@ final class EmbeddedTerminalView: NSView, NSTextInputClient {
         model.terminalStarted(session.id)
     }
     /// Closes the session's terminal; for Claude that ends the agent's process. Reports it
-    /// to the core whether or not anything was attached, as before.
+    /// to the core whether or not anything was attached, as before. Doesn't wait for the
+    /// process to exit (the core waits before another start) or for Ghostty (#481).
     func detach(_ id: String) {
         attaching[id] = nil
         let view = views.removeValue(forKey: id)
@@ -582,10 +638,9 @@ final class EmbeddedTerminalView: NSView, NSTextInputClient {
     func detachAll() { attaching.removeAll(); for id in Array(views.keys) { detach(id) } }
     /// Kept alive so their deinit never frees a surface while quitting.
     private var abandoned: [EmbeddedTerminalView] = []
-    /// Quit: `detach`'s bookkeeping without freeing any Ghostty surface. Each
-    /// free waits on the main thread for that terminal's threads and child,
-    /// while only the main thread drains Ghostty's app mailbox, so freeing all
-    /// terminals in one pass could deadlock (#208).
+    /// Quit: `detach`'s bookkeeping without closing any Ghostty surface. Freeing
+    /// all terminals in one pass on the main thread could deadlock (#208) or wait
+    /// on a stalled GPU (#481); the process's exit hangs up every terminal anyway.
     func releaseAllForQuit() {
         attaching.removeAll()
         for id in Array(views.keys) {

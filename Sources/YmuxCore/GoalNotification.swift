@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 /// The text of the macOS notification for an agent's post to a goal's discussion.
 /// It only names the goal and whether the post asks something new of the user (#150);
@@ -20,7 +21,7 @@ public struct GoalNotification: Equatable {
     public init?(goal: Goal, entry: GoalLedgerEntry, background: Bool = false, onlyRequests: Bool = false) {
         guard Self.notifies(entry, background: background) else { return nil }
         if Self.isBackgroundAlert(entry) {
-            body = String(entry.body.prefix(300))
+            body = String(GoalReference.plainLinks(entry.body).prefix(300))  // A goal link (#478) by its label.
         } else if entry.kind == Self.localTaskKind {
             body = Self.localTask
         } else if !entry.actions.isEmpty {

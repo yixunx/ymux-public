@@ -7,6 +7,10 @@ public enum LedgerMarkdown {
     public static func escape(_ text: String) -> String {
         text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "'", with: "&#39;")
     }
+    static func unescape(_ text: String) -> String {
+        guard text.contains("&") else { return text }
+        return text.replacingOccurrences(of: "&#39;", with: "'").replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&gt;", with: ">").replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&amp;", with: "&")
+    }
     public static func imageURL(_ source: String) -> URL? {
         if let url = GoalArtifact.validatedURL(source), ["http", "https"].contains(url.scheme?.lowercased() ?? "") { return url }
         guard source.hasPrefix("assets/"), !source.contains("\\"), !source.contains("%"),
@@ -63,7 +67,7 @@ public enum LedgerMarkdown {
     /// The guide a `ymux://review?guide=<id>` link opens in its goal's Review tab (#188).
     public static func reviewGuideID(_ url: URL) -> String? { HostAPI.reviewGuideID(url) }
     /// The discussion a `ymux://goal?id=<id>` link opens (#373).
-    public static func goalID(_ url: URL) -> String? { navigationID(url, host: "goal", key: "id") }
+    public static func goalID(_ url: URL) -> String? { GoalReference.goalID(url) }
     /// The trigger version a `ymux://trigger?id=<id>&version=<sha256>` link opens in the Triggers tab:
     /// a proposal's human action carries one.
     public static func triggerLink(_ url: URL) -> (id: String, version: String?)? {
@@ -74,13 +78,6 @@ public enum LedgerMarkdown {
         let version = items.first { $0.name == "version" }?.value
         if let version { guard version.count == 64, version.allSatisfy(\.isHexDigit) else { return nil } }
         return (id, version)
-    }
-    private static func navigationID(_ url: URL, host: String, key: String) -> String? {
-        guard url.scheme?.lowercased() == "ymux", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host?.lowercased() == host,
-              parts.path.isEmpty || parts.path == "/", parts.user == nil, parts.password == nil, parts.port == nil,
-              let items = parts.queryItems, items.count == 1, items[0].name == key, let id = items[0].value,
-              (1...64).contains(id.count), id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return nil }
-        return id
     }
     private static let reviewLinkPattern = try! NSRegularExpression(pattern: #"(?i)ymux://review/?\?guide=[a-z0-9-]{1,64}(?![a-z0-9=&-])"#)
 
@@ -137,7 +134,8 @@ public enum LedgerMarkdown {
                 || (0xFF3B...0xFF40).contains($0.value) || (0xFF5B...0xFF65).contains($0.value) || (0x2018...0x201F).contains($0.value) || [0x2026, 0x2014].contains($0.value)
         }
     }
-    private static let bareURL = try! NSRegularExpression(pattern: #"(?:obsidian|https?)://[^\s<>"`]+"#, options: .caseInsensitive)
+    /// A goal link pasted without Markdown (#478) counts too.
+    private static let bareURL = try! NSRegularExpression(pattern: #"(?:obsidian|https?)://[^\s<>"`]+|ymux://goal/?\?id=[a-z0-9-]{1,64}(?![a-z0-9=&_-])"#, options: .caseInsensitive)
     private static let autolinkProtected: [NSRegularExpression] = {
         // CommonMark recommends supporting at least three levels of balanced parentheses in a destination.
         let labelText = #"\\.|[^\[\]\\\r\n]"#
@@ -232,32 +230,50 @@ public enum LedgerMarkdown {
         #else
         guard let attributed = try? MarkdownEmphasis.parse(autolinkBareURLs(source), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return escape(source) }
         let code = codeLinks
-        return attributed.runs.map { run in
-            let raw = String(attributed[run.range].characters)
-            var text = escape(raw).replacingOccurrences(of: "\n", with: "<br>")
-            let intent = run.inlinePresentationIntent ?? []
-            if intent.contains(.code) {
-                text = "<code>" + text + "</code>"
-                if run.link == nil, let href = code?.code(raw) { text = "<a class=\"codelink\" href=\"\(escape(href))\">" + text + "</a>" }
-            }
+        func styled(_ text: String, _ intent: InlinePresentationIntent) -> String {
+            var text = text
             if intent.contains(.stronglyEmphasized) { text = "<strong>" + text + "</strong>" }
             if intent.contains(.emphasized) { text = "<em>" + text + "</em>" }
             if intent.contains(.strikethrough) { text = "<del>" + text + "</del>" }
-            if let link = run.link, let href = code?.link(link.absoluteString.removingPercentEncoding ?? link.absoluteString) { text = "<a class=\"codelink\" href=\"\(escape(href))\">" + text + "</a>" }
-            else if let link = run.link, let safe = attachmentURL(link.absoluteString.removingPercentEncoding ?? link.absoluteString) ?? linkURL(link.absoluteString) { text = "<a href=\"\(escape(pageHref(safe)))\">" + text + "</a>" }
             return text
-        }.joined()
+        }
+        func html(_ range: Range<AttributedString.Index>) -> String {
+            attributed[range].runs.map { run in
+                let raw = String(attributed[run.range].characters)
+                var text = escape(raw).replacingOccurrences(of: "\n", with: "<br>")
+                let intent = run.inlinePresentationIntent ?? []
+                if intent.contains(.code) {
+                    text = "<code>" + text + "</code>"
+                    if run.link == nil, let href = code?.code(raw) { text = "<a class=\"codelink\" href=\"\(escape(href))\">" + text + "</a>" }
+                }
+                text = styled(text, intent)
+                if let link = run.link, let href = code?.link(link.absoluteString.removingPercentEncoding ?? link.absoluteString) { text = "<a class=\"codelink\" href=\"\(escape(href))\">" + text + "</a>" }
+                else if let link = run.link, GoalReference.goalID(link) == nil, let safe = attachmentURL(link.absoluteString.removingPercentEncoding ?? link.absoluteString) ?? markdownLinkURL(link.absoluteString) { text = "<a href=\"\(escape(pageHref(safe)))\">" + text + "</a>" }
+                return text
+            }.joined()
+        }
+        // Goal links and bare goal IDs (#478) are placeholders for what the page shows of the goal.
+        var result = "", end = attributed.startIndex
+        for mention in attributed.goalMentions where !mention.isCode || code?.code(mention.id) == nil {
+            result += html(end..<mention.range.lowerBound)
+            // The style all of it has goes around the chip; a link whose label is partly bold keeps that inside.
+            let shared = attributed[mention.range].runs.reduce(nil as InlinePresentationIntent?) { all, run in all.map { $0.intersection(run.inlinePresentationIntent ?? []) } ?? run.inlinePresentationIntent ?? [] } ?? []
+            let label = mention.label.map { (text: $0.replacingOccurrences(of: "\u{E000}\\d+\u{E001}", with: "…", options: .regularExpression), html: html(mention.range)) }
+            result += styled(GoalMentionHTML.anchor(mention.id, label: label, code: mention.isCode), shared)
+            end = mention.range.upperBound
+        }
+        return result + html(end..<attributed.endIndex)
         #endif
     }
     /// One line of inline Markdown for native text, such as a human action (#187).
-    /// Only links `linkURL` accepts stay clickable; others become plain text.
+    /// Unrecognized destinations become plain text.
     public static func attributedInline(_ source: String) -> AttributedString {
         #if !canImport(Darwin)
         return AttributedString(source)  // LINUX: no Markdown parser; see `inlineText`
         #else
         guard var attributed = try? MarkdownEmphasis.parse(autolinkBareURLs(source), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return AttributedString(source) }
         for run in attributed.runs where run.link != nil {
-            attributed[run.range].link = run.link.flatMap { linkURL($0.absoluteString) }
+            attributed[run.range].link = run.link.flatMap { markdownLinkURL($0.absoluteString) }
         }
         return attributed
         #endif
@@ -424,6 +440,7 @@ public enum LedgerMarkdown {
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; \(sources)\(LedgerMath.fontPolicy); style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'">
         <style>
         :root{color-scheme:\(theme.isLightAppearance ? "light" : "dark");font-size:\(Settings.textSize(fontSize, default: 15))px}*{box-sizing:border-box}body{margin:0;padding:20px;background:#\(theme.background);color:#\(theme.color(.text));font:1rem/1.6 -apple-system,BlinkMacSystemFont,sans-serif;overflow-wrap:anywhere}a{color:#\(theme.color(.link));text-decoration:none}a:hover{text-decoration:underline}p{margin:.55em 0}h1,h2,h3,h4{line-height:1.3;margin:1em 0 .5em}h1{font-size:1.714rem}h2{font-size:1.429rem}h3{font-size:1.214rem}pre{overflow:auto;background:#\(theme.code);padding:14px;border-radius:7px;white-space:pre;overflow-wrap:normal}code{font:0.857rem/1.6 ui-monospace,monospace;background:#\(theme.code);border-radius:3px;padding:2px 4px}pre code{padding:0}blockquote{margin:12px 0;padding:2px 14px;border-left:3px solid #\(theme.color(.border));color:#\(theme.color(.secondaryText))}img{display:block;max-width:100%;height:auto;margin:12px 0;border-radius:7px}hr{border:0;border-top:1px solid #\(theme.color(.border));margin:18px 0}ul,ol{padding-left:24px}.table{overflow:auto}table{border-collapse:collapse;font-size:0.929rem}td,th{border:1px solid #\(theme.color(.border));padding:6px 10px;text-align:left;overflow-wrap:break-word}.entry{border:1px solid #\(theme.color(.border));border-radius:10px;margin:0 0 18px;overflow:hidden;background:#\(theme.surface)}.byline{padding:10px 14px;background:#\(theme.raised);font-size:0.857rem;color:#\(theme.color(.secondaryText));display:flex;gap:8px;flex-wrap:wrap}.byline strong{color:#\(theme.color(.text))}.content{padding:10px 16px 15px}.human{border-left:3px solid #\(theme.accent)}.entry.target{border-color:#\(theme.accent);box-shadow:0 0 0 1px #\(theme.accent)}.action{border-top:1px solid #\(theme.color(.border));margin-top:12px;padding-top:12px}.controls{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap}.controls a{border:1px solid #\(theme.color(.border));border-radius:6px;padding:4px 12px;color:#\(theme.color(.text));font-size:0.857rem}.controls a.complete{border-color:#\(theme.color(.success));color:#\(theme.color(.success))}.muted{color:#\(theme.color(.mutedText));font-size:0.857rem}.comment-controls{display:flex;gap:14px;margin-top:12px;font-size:0.857rem}.comment-controls a{color:#\(theme.color(.secondaryText))}.thread-gap{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;margin:0 0 18px;padding:14px;border:1px dashed #\(theme.color(.border));border-radius:8px}.thread-gap a{font-weight:600}.section{margin:20px 0 10px;color:#\(theme.color(.secondaryText))} @media(max-width:450px){body{padding:12px}.content{padding:8px 12px}}\(LedgerMath.pageStyle)\(style)
+        \(GoalMentionHTML.style(theme))
         </style></head><body>\(body)<div id="end"></div></body></html>
         """
     }

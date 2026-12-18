@@ -1,4 +1,5 @@
 import XCTest
+import CSQLite
 @testable import YmuxCore
 
 /// Goal leads working beside each other: reading other goals (#440), messaging another goal by its
@@ -8,18 +9,21 @@ final class CrossGoalTests: XCTestCase {
     struct World { let c: Coordinator; let root: URL; let peer: WebSocketFixture; let front: Session; let a: Goal; let b: Goal }
 
     /// Two goals, Alpha and Beta, each with a real (fixture) lead, and the goal manager.
-    @MainActor private func world() async throws -> World {
+    @MainActor private func world(sideGoal: Bool = false, background: Bool = false) async throws -> World {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ymux-cross-goal-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("projects/alpha"), withIntermediateDirectories: true)
         let c = try Coordinator(directory: root.appendingPathComponent("data"))
         c.state.settings.projectRoot = root.appendingPathComponent("projects").path; c.discoverProjects()
         c.state.settings.modelCatalog = ModelCapability.codex([["model": "c1", "supportedReasoningEfforts": [["reasoningEffort": "low"]]]])
         c.state.settings.allowedModels = [low]
+        // The fixture connects after creation. A missing CLI during that interval
+        // would already surface a background goal on Linux before its lead starts.
+        c.state.settings.executable = "/usr/bin/true"
         let alpha = c.projects.first { $0.name == "alpha" }!
         var front = Session(projectID: alpha.id, title: "Goal manager", workspace: alpha.path, manager: true); front.threadID = "front"
         c.state.sessions.append(front)
         let a = try c.createGoal(title: "Alpha load tests", detail: "Owns the shared stack on weekdays", projectIDs: [alpha.id], modelChoice: low)
-        let b = try c.createGoal(title: "Beta rollout", detail: "Needs the stack for an hour", projectIDs: [alpha.id], modelChoice: low)
+        let b = try c.createGoal(title: "Beta rollout", detail: "Needs the stack for an hour", projectIDs: [alpha.id], modelChoice: low, background: background, spunOffFrom: sideGoal ? a.id : nil)
         for _ in 0..<10 { await Task.yield() }
         let peer = try WebSocketFixture(threadLifecycle: true)
         try await c.client.connect(endpoint: peer.endpoint, token: "fixture")
@@ -73,6 +77,256 @@ final class CrossGoalTests: XCTestCase {
         XCTAssertEqual(after.revision, before.revision + 1)
         let read = await call(w, a, "ymux_read_goal", ["goal_id": goal.id])
         XCTAssertEqual(read.value["fresh_lead_threshold"] as? Int, 100_000)
+    }
+
+    // MARK: #480
+
+    @MainActor func testReopenRestoresConversationAndSendsEvidenceWithoutRestoringOldRequests() async throws {
+        let w = try await world(sideGoal: true); defer { close(w) }
+        let c = w.c, a = try lead(w, w.a), b = try lead(w, w.b)
+        c.client.disconnect()
+        c.state.goals?[1].workState = "human"
+        c.state.goals?[1].humanActions = ["Mark done"]
+        try c.setGoalStatus(w.b.id, status: "done")
+        let j = try XCTUnwrap(c.state.sessions.firstIndex { $0.id == b.id })
+        c.state.sessions[j].archived = true
+        let before = c.goalLedger(w.b.id), source = c.goalLedger(w.a.id)
+        let args: Object = ["goal_id": w.b.id, "message": "One more question", "reply_to": "123"]
+        let plain = await call(w, a, "ymux_message_goal", args)
+        XCTAssertFalse(plain.ok)
+        let sent = await call(w, a, "ymux_reopen_goal", args)
+        XCTAssertTrue(sent.ok, sent.text)
+        let goal = try XCTUnwrap(c.view.goal(w.b.id))
+        XCTAssertEqual(goal.status, "active")
+        XCTAssertNil(goal.completedAt)
+        XCTAssertEqual(goal.workState, "agent")
+        XCTAssertFalse(c.needsHumanAction(goal))
+        XCTAssertNotEqual(c.phase(of: goal), .needsYou)
+        XCTAssertEqual(try lead(w, goal).threadID, b.threadID)
+        let entries = Array(c.goalLedger(goal.id).dropFirst(before.count))
+        let origin = Array(c.goalLedger(w.a.id).dropFirst(source.count))
+        XCTAssertEqual(entries.map(\.body), ["Reopened by goal \(w.a.discussionLink) for a follow-up."])
+        XCTAssertEqual(origin.map(\.body), ["Reopened side goal \(goal.discussionLink)."])
+        for entry in entries + origin {
+            XCTAssertEqual(entry.authorID, "ymux")
+            XCTAssertFalse(GoalNotification.notifies(entry, background: false))
+        }
+        let mail = try XCTUnwrap((c.inboxResult(b.id)["messages"] as? [Object])?.first)
+        XCTAssertEqual(mail["origin"] as? String, "agent")
+        XCTAssertEqual(mail["from_goal_id"] as? String, w.a.id)
+        XCTAssertEqual(mail["from_goal_title"] as? String, w.a.title)
+        XCTAssertEqual(mail["text"] as? String, "In reply to message 123:\n\nOne more question")
+        let messageID = string(sent.value["message_id"])
+        XCTAssertEqual(mail["id"] as? String, messageID)
+        let reply = await call(w, b, "ymux_message_goal", ["goal_id": w.a.id, "message": "Yes", "reply_to": messageID])
+        XCTAssertTrue(reply.ok, reply.text)
+        let closeAttempt = await call(w, b, "ymux_update_goal", ["goal_id": goal.id, "expected_revision": goal.revision, "acknowledge_ids": [messageID], "completion_evidence": "Answered", "status": "done"])
+        XCTAssertFalse(closeAttempt.ok)
+        XCTAssertTrue(closeAttempt.text.contains("human completion"), closeAttempt.text)
+        try c.setGoalStatus(goal.id, status: "done")
+        XCTAssertEqual(c.view.goal(goal.id)?.status, "done")
+    }
+
+    @MainActor func testReopenRefusalsLeaveGoalsAndMailAlone() async throws {
+        let w = try await world(sideGoal: true); defer { close(w) }
+        let c = w.c, a = try lead(w, w.a)
+        c.client.disconnect()
+        func refused(_ reason: String, by caller: Session? = nil, id: String? = nil, message: String = "More", reply: String = "") async {
+            let goals = c.state.goals, mail = c.state.supervisorUpdates
+            let result = await call(w, caller ?? a, "ymux_reopen_goal", ["goal_id": id ?? w.b.id, "message": message, "reply_to": reply])
+            XCTAssertFalse(result.ok, result.text)
+            XCTAssertTrue(result.text.contains(reason), result.text)
+            XCTAssertEqual(c.state.goals, goals, reason)
+            XCTAssertEqual(c.state.supervisorUpdates, mail, reason)
+        }
+        await refused("ymux_message_goal")
+        try c.setGoalStatus(w.b.id, status: "snoozed", until: Date() + 60)
+        await refused("snoozed")
+        try c.setGoalStatus(w.b.id, status: "done")
+        await refused("remote", id: "another-host")
+        await refused("current lead", by: w.front)
+        var worker = Session(projectID: a.projectID, title: "Worker", workspace: a.workspace)
+        worker.threadID = "worker"; worker.parentID = a.id; worker.goalID = w.a.id
+        c.state.sessions.append(worker)
+        await refused("current lead", by: worker)
+        await refused("nonempty", message: "   ", reply: "not a message")
+        await refused("8000", message: String(repeating: "a", count: 8000), reply: "x")
+        c.state.goals?[1].spunOffFrom = nil
+        await refused("wasn't opened as a side goal")
+        c.state.goals?[1].spunOffFrom = "third-goal"
+        await refused("Another goal")
+        c.state.goals?[1].spunOffFrom = w.a.id
+        c.state.goals?[1].move = GoalMoveMark(moveID: "move", stage: .leaving, peerName: "Remote", peerHostID: "r")
+        await refused("moving")
+        c.state.goals?[1].move = nil
+        var parent = Goal(managerID: w.front.id, title: "Parent")
+        parent.status = "snoozed"; c.state.goals?.append(parent)
+        c.state.goals?[1].parentGoalID = parent.id
+        await refused("paused")
+        c.state.goals?[2].status = "done"
+        await refused("paused")
+        c.state.goals?[1].parentGoalID = nil
+        c.state.goals?[0].parentGoalID = parent.id
+        await refused("paused")
+        c.state.goals?[0].parentGoalID = nil
+        c.state.goals?[0].ownerReplacementGeneration = a.coordinatorGeneration
+        await refused("replacing")
+        c.state.goals?[0].coordinatorGeneration = 99
+        await refused("replaced")
+    }
+
+    @MainActor func testBackgroundSideGoalCanCloseAgainAfterReopen() async throws {
+        let w = try await world(sideGoal: true, background: true); defer { close(w) }
+        let c = w.c, a = try lead(w, w.a), b = try lead(w, w.b)
+        c.client.disconnect()
+        func finish(_ ack: [String]) async {
+            let done = await call(w, b, "ymux_update_goal", ["goal_id": w.b.id, "expected_revision": c.state.goals![1].revision,
+                "acknowledge_ids": ack, "completion_evidence": "Answered", "ledger_message": "Answered", "status": "done"])
+            XCTAssertTrue(done.ok, done.text)
+            XCTAssertEqual(c.view.goal(w.b.id)?.closedInBackground, true)
+        }
+        await finish([])
+        let sent = await call(w, a, "ymux_reopen_goal", ["goal_id": w.b.id, "message": String(repeating: "a", count: 8000)])
+        XCTAssertTrue(sent.ok, sent.text)
+        let reopened = try XCTUnwrap(c.view.goal(w.b.id))
+        XCTAssertTrue(c.goalRunsInBackground(reopened))
+        XCTAssertNil(reopened.closedInBackground)
+        XCTAssertNil(reopened.completedAt)
+        await finish([string(sent.value["message_id"])])
+    }
+
+    @MainActor func testFreshLeadReceivesReopenInsteadOfOutgoingLead() async throws {
+        let w = try await world(sideGoal: true, background: true); defer { close(w) }
+        let c = w.c, a = try lead(w, w.a), old = try lead(w, w.b)
+        let j = try XCTUnwrap(c.state.sessions.firstIndex { $0.id == old.id })
+        c.state.sessions[j].context = ContextUsage(threadID: old.threadID, tokens: 640_000)
+        c.state.sessions[j].updatedAt = Date() - 600
+        c.state.sessions[j].reportedTurnStatus = "completed"
+        try c.setGoalStatus(w.b.id, status: "done")
+        let sent = await call(w, a, "ymux_reopen_goal", ["goal_id": w.b.id, "message": "Follow up"])
+        XCTAssertTrue(sent.ok, sent.text)
+        await c.goalWorkTasks[w.b.id]?.value
+        let replacement = try lead(w, w.b)
+        XCTAssertNotEqual(old.id, replacement.id)
+        XCTAssertEqual(c.state.sessions[j].replacedReason, "context 640k at idle")
+        XCTAssertEqual(c.state.supervisorUpdates?.filter { $0.isCrossGoal }.map(\.managerID), [replacement.id])
+        XCTAssertEqual((c.inboxResult(replacement.id)["messages"] as? [Object])?.first?["text"] as? String, "Follow up")
+    }
+
+    @MainActor func testReopenFollowsAReplacementAndDoesNotRestoreTheFormerLead() async throws {
+        let w = try await world(sideGoal: true); defer { close(w) }
+        let c = w.c, original = try lead(w, w.a), former = try lead(w, w.b)
+        for goal in [w.a, w.b] {
+            try c.replaceGoalOwner(goal.id, expectedRevision: c.view.goal(goal.id)!.revision)
+            try await c.ensureGoalOwner(goal.id)
+            await c.goalWorkTasks[goal.id]?.value
+            let current = try lead(w, goal)
+            let j = try XCTUnwrap(c.state.sessions.firstIndex { $0.id == current.id })
+            c.state.sessions[j].threadID = "replacement-" + goal.id
+        }
+        let a = try lead(w, w.a), b = try lead(w, w.b)
+        XCTAssertNotEqual(a.id, original.id)
+        XCTAssertNotEqual(b.id, former.id)
+        try c.setGoalStatus(w.b.id, status: "done")
+        let args: Object = ["goal_id": w.b.id, "message": "Follow up"]
+        let refused = await call(w, original, "ymux_reopen_goal", args)
+        XCTAssertFalse(refused.ok)
+        XCTAssertEqual(c.view.goal(w.b.id)?.status, "done")
+        let sent = await call(w, a, "ymux_reopen_goal", args)
+        XCTAssertTrue(sent.ok, sent.text)
+        XCTAssertEqual(c.state.supervisorUpdates?.filter(\.isCrossGoal).map(\.managerID), [b.id])
+        XCTAssertEqual(c.state.sessions.first { $0.id == former.id }?.archived, true)
+        await c.goalWorkTasks[w.b.id]?.value
+    }
+
+    @MainActor func testReopenBeforeFirstAssignmentQueuesForTheFutureLead() async throws {
+        let w = try await world(); defer { close(w) }
+        let c = w.c, a = try lead(w, w.a)
+        let goal = try c.createGoal(title: "Closed before setup", detail: "Follow-up test", projectIDs: [a.projectID], modelChoice: low, background: false, spunOffFrom: w.a.id)
+        try c.setGoalStatus(goal.id, status: "done")
+        await c.goalWorkTasks[goal.id]?.value
+        XCTAssertNil(c.goalOwner(c.view.goal(goal.id)!))
+        let sent = await call(w, a, "ymux_reopen_goal", ["goal_id": goal.id, "message": "First follow-up"])
+        XCTAssertTrue(sent.ok, sent.text)
+        await c.goalWorkTasks[goal.id]?.value
+        let owner = try lead(w, goal)
+        XCTAssertEqual(c.state.supervisorUpdates?.filter(\.isCrossGoal).map(\.managerID), [owner.id])
+    }
+
+    @MainActor func testReopenAtomicSaveFailureRollsBackBothDiscussionsAndMail() async throws {
+        let w = try await world(sideGoal: true); defer { close(w) }
+        let c = w.c, a = try lead(w, w.a)
+        c.client.disconnect()
+        try c.setGoalStatus(w.b.id, status: "done")
+        let goals = c.state.goals, mail = c.state.supervisorUpdates
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(w.root.appendingPathComponent("data/ymux.sqlite").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "CREATE TRIGGER fail_save BEFORE UPDATE ON meta BEGIN SELECT RAISE(ABORT,'fixture'); END", nil, nil, nil), SQLITE_OK)
+        do {
+            _ = try await c.reopenSideGoal(a, args: ["goal_id": w.b.id, "message": "Follow up"], callID: "failed-write")
+            XCTFail("Expected a failed write")
+        } catch {
+            XCTAssertEqual(c.state.goals, goals)
+            XCTAssertEqual(c.state.supervisorUpdates, mail)
+        }
+    }
+
+    @MainActor func testReopenCompetingCallsAndReplayAfterRestart() async throws {
+        let w = try await world(sideGoal: true); defer { close(w) }
+        let c = w.c, a = try lead(w, w.a)
+        c.client.disconnect()
+        try c.setGoalStatus(w.b.id, status: "done")
+        let before = c.goalLedger(w.b.id).count
+        @MainActor func send(_ c: Coordinator, _ id: String) async -> Bool {
+            let response = await c.executeTool(id: id, params: ["threadId": a.threadID, "callId": id, "tool": "ymux_reopen_goal",
+                "arguments": ["goal_id": w.b.id, "message": "Only once"]])
+            return response["success"] as? Bool == true
+        }
+        let first = Task { @MainActor in await send(c, "first") }
+        let second = Task { @MainActor in await send(c, "second") }
+        let results = await [first.value, second.value]
+        XCTAssertEqual(results.filter { $0 }.count, 1)
+        let winner = results[0] ? "first" : "second"
+        let replay = await send(c, winner)
+        XCTAssertTrue(replay)
+        XCTAssertEqual(c.goalLedger(w.b.id).count, before + 1)
+        XCTAssertEqual(c.state.supervisorUpdates?.filter(\.isCrossGoal).count, 1)
+        try c.setGoalStatus(w.b.id, status: "done")
+        c.toolResultLimit = 1
+        _ = await call(w, a, "ymux_list_goals", [:])
+        XCTAssertNil(c.state.toolResults[winner], "Replay must also work after the bounded result cache turns over")
+        c.flushSaves()
+        // Load the actual saved rows in a new coordinator while the fixture still owns its lock.
+        let saved = try Store.readOnlySnapshot(c.directory.appendingPathComponent("ymux.sqlite"))
+        let copy = w.root.appendingPathComponent("restart")
+        try Store(url: copy.appendingPathComponent("ymux.sqlite")).save(saved)
+        let restarted = try Coordinator(directory: copy)
+        let retry = await send(restarted, winner)
+        XCTAssertTrue(retry)
+        XCTAssertEqual(restarted.view.goal(w.b.id)?.status, "done")
+        XCTAssertEqual(restarted.state.supervisorUpdates?.filter(\.isCrossGoal).count, 1)
+        XCTAssertEqual(restarted.goalLedger(w.b.id).count, before + 2)
+    }
+
+    @MainActor func testOnlyLeadsWithReopenGetTheShortInstruction() throws {
+        var lead = Session(projectID: "p", title: "Lead", workspace: "/tmp", manager: true)
+        lead.coordinatorGoalID = "G"; lead.coordinatorGeneration = 1
+        lead.reviewToolRevision = Coordinator.reopenGoalToolRevision - 1
+        let old = Coordinator.instructions(for: lead)
+        XCTAssertFalse(old.contains("ymux_reopen_goal"))
+        lead.reviewToolRevision = Coordinator.reviewToolRevision
+        let current = Coordinator.instructions(for: lead)
+        XCTAssertLessThan(current.utf8.count - old.utf8.count, 160)
+        for provider in [AgentProvider.codex, .claude, .pi] {
+            lead.modelChoice = ModelChoice(provider: provider, model: "test", effort: "low")
+            let tools = Coordinator.dynamicTools(for: lead, localTasks: true)
+            XCTAssertTrue(Coordinator.instructions(for: lead).contains("ymux_reopen_goal"))
+            let schema = try XCTUnwrap(tools.first { string($0["name"]) == "ymux_reopen_goal" })
+            XCTAssertLessThan(try JSONSerialization.data(withJSONObject: schema).count, 450)
+        }
+        XCTAssertFalse(Coordinator.tools.contains { string($0["name"]) == "ymux_reopen_goal" })
+        XCTAssertFalse(Coordinator.communicationTools.contains { string($0["name"]) == "ymux_reopen_goal" })
     }
 
     // MARK: #440
