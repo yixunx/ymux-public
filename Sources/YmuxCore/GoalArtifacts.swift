@@ -80,9 +80,15 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
     /// The GitHub or GitHub Enterprise pull request this link points to.
     public var pullRequest: PullRequest? { worktree == nil ? destination.flatMap(PullRequest.init) : nil }
     public var id: String { url }
+    /// The host API uses the saved URL as the ID. The same worktree may have been
+    /// saved without the trailing slash when its directory was missing (#486).
+    func hasSameTarget(as other: Self) -> Bool {
+        id == other.id || (worktree != nil && worktree == other.worktree)
+    }
+
     public init(title: String, url: String, detail: String? = nil, updatedAt: Date? = nil) { self.title = title; self.url = url; self.detail = detail; self.updatedAt = updatedAt }
     public init(title: String, worktree path: String, detail: String? = nil, updatedAt: Date? = nil) {
-        self.init(title: title, url: URL(fileURLWithPath: path).absoluteString, detail: detail, updatedAt: updatedAt); worktree = path
+        self.init(title: title, url: URL(fileURLWithPath: path, isDirectory: true).absoluteString, detail: detail, updatedAt: updatedAt); worktree = path
     }
 
     /// Revalidate persisted links too; goal data never opens arbitrary application commands.
@@ -219,7 +225,10 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
     func isNamed(by reference: String) -> Bool {
         let reference = reference.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reference.isEmpty else { return false }
-        if let worktree { return reference == worktree || reference == url || (reference.hasPrefix("/") && URL(fileURLWithPath: reference).standardizedFileURL.path == worktree) }
+        if let worktree {
+            return reference == worktree || reference == url || reference + "/" == url || reference == url + "/"
+                || (reference.hasPrefix("/") && URL(fileURLWithPath: reference, isDirectory: true).standardizedFileURL.path == worktree)
+        }
         return reference == url || Self.validatedURL(reference)?.absoluteString == url
     }
     private static func parseEntry(_ entry: Object, previous: [Self], now: Date) throws -> Self {
@@ -227,7 +236,8 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
         let link = string(entry["url"]).trimmingCharacters(in: .whitespacesAndNewlines)
         let path = string(entry["path"]), worktree = string(entry["worktree"])
         var item = try make(title: title, url: link, path: path, worktree: worktree, detail: nil, known: previous.contains { $0.url == link })
-        let old = previous.first { $0.id == item.id }
+        let old = previous.first { $0.hasSameTarget(as: item) }
+        if let old, item.worktree != nil { item.url = old.url }
         if entry["description"] != nil { item.detail = try detail(entry["description"]) } else { item.detail = old?.detail }
         item.updatedAt = old.map { $0.title == item.title && $0.detail == item.detail ? $0.updatedAt : now } ?? now
         item.addedAt = old.map { $0.addedAt ?? $0.updatedAt } ?? now

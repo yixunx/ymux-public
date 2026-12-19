@@ -55,7 +55,7 @@ extension Coordinator {
             throw YmuxError.message("The time to undo this removal has passed.")
         }
         var artifacts = state.goals?[goalIndex].artifacts ?? []
-        guard !artifacts.contains(where: { $0.id == removal.artifact.id }) else {
+        guard !artifacts.contains(where: { $0.hasSameTarget(as: removal.artifact) }) else {
             throw YmuxError.message("An artifact with this link is already on the goal.")
         }
         // Use the original neighbors when other entries changed during the undo window.

@@ -5,6 +5,67 @@ import YmuxMac
 #endif
 
 final class GoalArtifactTests: XCTestCase {
+    func testRemoteWorktreeKeepsHostURLAndMetadata() {
+        var goal = Goal(managerID: "lead", title: "Remote")
+        var tree = GoalArtifact(title: "Feature", url: "file:///home/host/feature", detail: "Branch", updatedAt: Date(timeIntervalSince1970: 2))
+        tree.worktree = "/home/host/feature"
+        tree.addedAt = Date(timeIntervalSince1970: 1)
+        tree.finishedAt = Date(timeIntervalSince1970: 3)
+        tree.pinnedAt = Date(timeIntervalSince1970: 4)
+        goal.artifacts = [tree, GoalArtifact(title: "Link", url: "https://example.org")]
+        let wire = HostWorkspaceMapping.goal(goal)
+        XCTAssertEqual(HostWorkspaceMapping.goal(wire, entries: []).artifacts, goal.artifacts)
+    }
+
+    func testMissingWorktreeHasDirectoryURL() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("missing \(UUID())", isDirectory: true)
+        let tree = GoalArtifact(title: "Missing", worktree: folder.path)
+        XCTAssertEqual(tree.url, folder.absoluteString)
+        XCTAssertEqual(tree.worktree, folder.path)
+    }
+
+    func testWorktreeURLsWithAndWithoutTrailingSlashMatch() throws {
+        let (root, _, folder) = try repositoryWithWorktree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = try GitWorktree.validated(folder.path)
+        let url = URL(fileURLWithPath: path, isDirectory: true).absoluteString
+        var saved = GoalArtifact(title: "Checkout", url: String(url.dropLast()), detail: "Keep", updatedAt: Date())
+        saved.worktree = path
+        saved.addedAt = saved.updatedAt
+        saved.finishedAt = Date()
+        saved.pinnedAt = Date()
+        let entry: Object = ["title": saved.title, "worktree": path]
+        XCTAssertEqual(try GoalArtifact.apply(add: [entry], remove: [], to: [saved]), [saved])
+        XCTAssertEqual(try GoalArtifact.parse([entry], previous: [saved]), [saved])
+        XCTAssertThrowsError(try GoalArtifact.apply(add: [entry, entry], remove: [], to: [saved]))
+        var current = saved
+        current.url = url
+        for (artifact, reference) in [(saved, url), (current, saved.url)] {
+            var list = [artifact]
+            XCTAssertEqual(try GoalArtifact.setFinished([], unfinish: [reference], in: &list), [])
+            XCTAssertFalse(list[0].isFinished)
+            XCTAssertEqual(try GoalArtifact.apply(add: [], remove: [reference], to: list), [])
+        }
+    }
+
+    @MainActor func testEditingAndRestoringAnOlderWorktreeUsesItsSavedID() throws {
+        let (root, _, folder) = try repositoryWithWorktree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (c, dir, lead, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let entry = ["title": "Checkout", "worktree": folder.path]
+        let goal = try c.updateGoal(managerID: lead, args: ["title": "Work", "add_artifacts": [entry]])
+        let original = try XCTUnwrap(goal.artifacts?.first)
+        let legacyURL = String(original.url.dropLast())
+        c.state.goals![0].artifacts![0].url = legacyURL
+        try c.editGoalArtifact(goal.id, artifactID: legacyURL, title: original.title, link: folder.path, detail: "", expectedRevision: goal.revision)
+        XCTAssertEqual(c.state.goals![0].revision, goal.revision)
+        let token = try c.removeGoalArtifact(goal.id, artifactID: legacyURL, expectedRevision: goal.revision)
+        _ = try c.updateGoal(managerID: lead, args: ["goal_id": goal.id, "expected_revision": goal.revision + 1, "add_artifacts": [entry]])
+        XCTAssertThrowsError(try c.undoGoalArtifactRemoval(goal.id, token: token))
+        XCTAssertEqual(c.state.goals![0].artifacts?.map(\.id), [original.url])
+    }
+
     @MainActor private func fixture() throws -> (Coordinator, URL, String, String) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ymux-artifacts-" + UUID().uuidString)
         let c = try Coordinator(directory: dir)

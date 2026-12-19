@@ -116,8 +116,9 @@ enum HostWorkspaceMapping {
         g.parentGoalID = d.parentGoalID; g.requiresHumanCompletion = d.requiresHumanCompletion; g.detail = d.detail; g.humanActions = d.humanActions
         g.projectIDs = d.projectIDs; g.newProjectRequested = d.newProjectRequested ? true : nil; g.workState = d.workState
         g.artifacts = d.artifacts.map { a in
-            var artifact = a.worktree.map { GoalArtifact(title: a.title, worktree: $0, detail: a.detail, updatedAt: a.updatedAt) } ?? GoalArtifact(title: a.title, url: a.url, detail: a.detail, updatedAt: a.updatedAt)
-            artifact.url = a.url; artifact.addedAt = a.addedAt; artifact.finishedAt = a.finishedAt; artifact.pinnedAt = a.pinnedAt
+            // The path belongs to the host. Constructing a local file URL can probe autofs (#486).
+            var artifact = GoalArtifact(title: a.title, url: a.url, detail: a.detail, updatedAt: a.updatedAt)
+            artifact.worktree = a.worktree; artifact.addedAt = a.addedAt; artifact.finishedAt = a.finishedAt; artifact.pinnedAt = a.pinnedAt
             return artifact
         }
         g.checks = d.checks.map { c in

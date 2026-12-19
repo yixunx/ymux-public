@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.337.0
+
+- **Changing the theme no longer freezes ymux with a remote host** ([#486](https://github.com/yixunx/ymux/issues/486)). With a remote host connected, every theme or text-size change rebuilt the remote view and checked this Mac's file system for each worktree on the host. Paths under `/home` go through macOS's automounter, so with 36 remote worktrees this took about half a second each time. ymux now uses the host's links as they are. Rebuilding the remote view took about 0.2 ms instead of 400 ms in a test with 36 remote worktrees.
+
 ## 0.336.0
 
 - **Typing no longer stalls in a large workspace** ([#485](https://github.com/yixunx/ymux/issues/485)). With many Claude agents and hundreds of goals, typing could pause for a tenth of a second or more every few seconds. On a test workspace of 500 goals, 1,600 sessions and 30 agents, a key now waits at most about 5 ms, down from about 100 ms. ymux's regular check for agents with waiting work takes about 0.5 ms instead of about 100 ms, goals in Background no longer rebuild the sidebar after every agent change while you type, and the agents' connections to ymux are served off the main thread. While you type, a Background goal's status can show up to 2 seconds later.

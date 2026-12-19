@@ -41,7 +41,8 @@ public struct HumanActionCompletion: Codable, Identifiable, Equatable {
               let index = goal.artifacts?.firstIndex(where: { $0.id == artifactID }) else { throw YmuxError.message("Goal changed; reopen Edit to see its current artifacts") }
         let old = goal.artifacts![index]
         var item = try GoalArtifact.make(title: title, url: old.worktree == nil ? link : "", worktree: old.worktree == nil ? "" : link, detail: detail, updatedAt: old.updatedAt)
-        guard !goal.artifacts!.enumerated().contains(where: { $0.offset != index && $0.element.id == item.id }) else { throw YmuxError.message("Another artifact already has this link") }
+        guard !goal.artifacts!.enumerated().contains(where: { $0.offset != index && $0.element.hasSameTarget(as: item) }) else { throw YmuxError.message("Another artifact already has this link") }
+        if item.worktree != nil, item.worktree == old.worktree { item.url = old.url }
         item.addedAt = old.addedAt; item.finishedAt = old.finishedAt; item.pinnedAt = old.pinnedAt
         guard item != old else { return }
         item.updatedAt = Date(); item.addedAt = old.addedAt ?? old.updatedAt
