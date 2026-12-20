@@ -181,6 +181,7 @@ struct SidebarSpec {
     var level = 0
     weak var parent: SidebarOutlineItem?
     let peers = SidebarPeers()
+    weak var cell: SidebarCellView?
     /// The row's height, measured for `measuredWidth` (and a goal's row for `measuredGoal`).
     var height: CGFloat?
     var measuredWidth: CGFloat = 0
@@ -713,6 +714,7 @@ struct SidebarSpec {
         let cell = (outlineView.makeView(withIdentifier: SidebarCellView.identifier, owner: nil) as? SidebarCellView) ?? SidebarCellView()
         cell.controller = self
         cell.item = item
+        item.cell = cell
         cell.show(content(for: item))
         return cell
     }
@@ -721,8 +723,9 @@ struct SidebarSpec {
         // Where AppKit puts the cells, for measuring rows before they're shown: a level's
         // cell is `indentationPerLevel` narrower than the level above's.
         guard inset == nil, let item = outlineView.item(atRow: row) as? SidebarOutlineItem else { return }
-        // The top buttons' cell spans the row (`SidebarOutlineView.frameOfCell`).
-        if case .navigation = item.row { return }
+        // AppKit lays group headers out separately. Their frameOfCell includes
+        // indentation that the rows below them don't have (#493).
+        guard !rowView.isGroupRowStyle, !item.isNavigation else { return }
         let frame = outlineView.frameOfCell(atColumn: 0, row: row)
         guard frame.width > 0 else { return }
         let learned = outlineView.bounds.width - frame.width - CGFloat(item.level) * outlineView.indentationPerLevel
@@ -742,14 +745,18 @@ struct SidebarSpec {
         }
     }
 
-    private func cellWidth(level: Int) -> CGFloat {
-        max(40, outline.bounds.width - (inset ?? Self.estimatedInset) - CGFloat(level) * outline.indentationPerLevel)
+    private func cellWidth(for item: SidebarOutlineItem) -> CGFloat {
+        if item.isNavigation { return navigationWidth }
+        // The first disclosure triangle can change the space AppKit reserves
+        // for every goal. Prefer the current cell, unless it's been reused.
+        if let cell = item.cell, cell.item === item, cell.window != nil, cell.bounds.width > 0 { return cell.bounds.width }
+        return max(40, outline.bounds.width - (inset ?? Self.estimatedInset) - CGFloat(item.level) * outline.indentationPerLevel)
     }
 
     /// The row's height as SwiftUI lays out its content at the row's width: a title on two
     /// lines makes a taller row (#249), as in the list.
     private func measure(_ item: SidebarOutlineItem) -> CGFloat {
-        let width = item.isNavigation ? navigationWidth : cellWidth(level: item.level)
+        let width = cellWidth(for: item)
         var goal: GoalSummary?
         if case .goal(let spec) = item.row { goal = host(spec.host)?.projection.cell(spec.id)?.summary }
         if let height = item.height, abs(item.measuredWidth - width) < 0.5, item.measuredGoal == goal { return height }
@@ -794,7 +801,7 @@ struct SidebarSpec {
         let wanted = item.isNavigation ? height.rounded(.up) : Self.rowHeight(content: height)
         guard item.height != wanted else { return }
         item.height = wanted
-        item.measuredWidth = item.isNavigation ? navigationWidth : cellWidth(level: item.level)
+        item.measuredWidth = cellWidth(for: item)
         if case .goal(let spec) = item.row { item.measuredGoal = host(spec.host)?.projection.cell(spec.id)?.summary }
         noteHeight(item)
     }

@@ -31,6 +31,19 @@ struct NeedsYouLayout: Equatable {
         verticalPadding = compact ? 8 : 12
     }
 
+    struct Request {
+        let lineLimit: Int?
+        let showsChevron: Bool
+        let textToggles: Bool
+    }
+
+    /// An expanded request is no longer measured as cut off. Keep its disclosure controls
+    /// available until it is collapsed again.
+    func request(cut: Bool, expanded: Bool) -> Request {
+        let expandable = cut || expanded
+        return Request(lineLimit: expanded ? nil : lineLimit, showsChevron: expandable, textToggles: compact && expandable)
+    }
+
     /// The requests the panel lists out of `count`.
     static func listed(_ count: Int, showAll: Bool) -> Int { showAll ? count : min(count, listed) }
     /// The header's button that lists the rest, or nil when they all fit.

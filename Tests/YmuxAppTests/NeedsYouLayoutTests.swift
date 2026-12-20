@@ -45,6 +45,36 @@ final class NeedsYouLayoutTests: XCTestCase {
         XCTAssertEqual(NeedsYouLayout.moreButton(7, showAll: true), "Show fewer")
     }
 
+    func testCompactTextTogglesTheSameRequestAsTheChevron() {
+        for rows in [1, 3] {
+            let layout = NeedsYouLayout(pageHeight: 800, rows: rows)
+            let collapsed = layout.request(cut: true, expanded: false)
+            XCTAssertEqual(collapsed.lineLimit, rows == 1 ? 2 : 1)
+            XCTAssertTrue(collapsed.showsChevron)
+            XCTAssertTrue(collapsed.textToggles)
+
+            // Once the whole request is visible, the truncation measurement goes false.
+            let open = layout.request(cut: false, expanded: true)
+            XCTAssertNil(open.lineLimit)
+            XCTAssertTrue(open.showsChevron)
+            XCTAssertTrue(open.textToggles)
+
+            let short = layout.request(cut: false, expanded: false)
+            XCTAssertFalse(short.showsChevron)
+            XCTAssertFalse(short.textToggles)
+        }
+    }
+
+    func testTallPageOnlyTogglesWithTheChevron() {
+        let layout = NeedsYouLayout(pageHeight: 1250, rows: 3)
+        for expanded in [false, true] {
+            let request = layout.request(cut: !expanded, expanded: expanded)
+            XCTAssertTrue(request.showsChevron)
+            XCTAssertFalse(request.textToggles)
+            XCTAssertEqual(request.lineLimit, expanded ? nil : 3)
+        }
+    }
+
     func testCutOffNeedsMoreThanRounding() {
         XCTAssertFalse(NeedsYouLayout.isCut(full: 17, shown: 17))
         XCTAssertFalse(NeedsYouLayout.isCut(full: 17.6, shown: 17))

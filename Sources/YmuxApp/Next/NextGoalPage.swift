@@ -362,7 +362,7 @@ struct NeedsYouPanel: View {
                 // pushing the discussion off the page (#109).
                 let rows = VStack(alignment: .leading, spacing: layout.rowSpacing) {
                     ForEach(inputs) { session in
-                        row(icon: "bubble.left.and.exclamationmark.bubble.right", text: workspaceView.agentName(session) + " is asking a question", context: nil, lineLimit: layout.lineLimit) {
+                        row(icon: "bubble.left.and.exclamationmark.bubble.right", text: workspaceView.agentName(session) + " is asking a question", context: nil, layout: layout) {
                             Button("Answer") { model.ui.openConversation(session.id) }.attentionProminent(theme)
                         }
                     }
@@ -372,7 +372,7 @@ struct NeedsYouPanel: View {
                         let denied = requests.denied[source.id]
                         let sourceID = source.goal.id == goal.id ? discussion.openActions.first { $0.action == source.action }?.sourceID : nil
                         row(icon: "circle", text: source.action, actionGoalID: source.goal.id, context: source.goal.id == goal.id ? nil : "From subgoal · " + source.goal.title,
-                            lineLimit: layout.lineLimit, expandID: source.id, open: {
+                            layout: layout, expandID: source.id, open: {
                             if let sourceID { reveal(sourceID, source.action) } else if source.goal.id != goal.id { model.ui.openGoalDiscussion(source.goal.id) }
                         }) {
                             Button { editText = source.action; editing = source.id; editFocused = true } label: { Image(systemName: "pencil") }
@@ -445,21 +445,46 @@ struct NeedsYouPanel: View {
                 .disabled(goal.reviewState == "sending")
         }
     }
-    /// A request's row. Its text takes `lineLimit` lines; with `expandID`, a cut-off request has a
-    /// chevron that shows all of it in place (#490).
-    private func row<Buttons: View>(icon: String, text: String, actionGoalID: String? = nil, context: String?, lineLimit: Int, expandID: GoalActionSource.ID? = nil,
+    /// A request's row. A chevron expands truncated requests in place (#490). On compact pages
+    /// the request text itself does the same (#494).
+    private func row<Buttons: View>(icon: String, text: String, actionGoalID: String? = nil, context: String?, layout: NeedsYouLayout, expandID: GoalActionSource.ID? = nil,
                                     open: (() -> Void)? = nil, @ViewBuilder buttons: () -> Buttons) -> some View {
         let opened = expandID.map { expanded.contains($0) } ?? false
+        let request = layout.request(cut: expandID.map { cut.contains($0) } ?? false, expanded: opened)
+        func toggle() {
+            guard let expandID else { return }
+            if opened { expanded.remove(expandID) } else { expanded.insert(expandID) }
+        }
+        let toggleHelp = opened ? "Show less of this request" : "Show all of this request"
+        let activate = request.textToggles ? toggle : open
+        let help: String
+        if request.textToggles { help = toggleHelp }
+        else if open != nil { help = "Show where this was asked" }
+        else { help = actionGoalID != nil ? GoalMentionHosts.shared.plain(text, on: model) : text }
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: icon).font(.system(size: 11)).foregroundStyle(theme.attentionColor)
             VStack(alignment: .leading, spacing: 2) {
                 if let context { Text(context).font(.caption).foregroundStyle(.secondary) }
                 // Actions are Markdown; their safe links open on click (#187).
-                CutOffText(words: Group { if actionGoalID != nil { GoalMentionText(text, model: model) } else { Text(verbatim: text) } }, lineLimit: opened ? nil : lineLimit) { isCut in
+                let words = Group {
+                    if actionGoalID != nil { GoalMentionText(text, model: model) } else { Text(verbatim: text) }
+                }
+                // A selectable one-line Text keeps its single-line field editor when the row
+                // grows. Let taps reach the disclosure gesture and keep Copy in the menu.
+                CutOffText(words: Group {
+                    if request.textToggles {
+                        words.textSelection(.disabled).contextMenu {
+                            Button("Copy request") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(text, forType: .string)
+                            }
+                            if let open { Button("Show where this was asked", action: open) }
+                        }
+                    } else { words.textSelection(.enabled) }
+                }, lineLimit: request.lineLimit) { isCut in
                     guard let expandID else { return }
                     if isCut { cut.insert(expandID) } else { cut.remove(expandID) }
                 }
-                    .textSelection(.enabled)
                     .tint(theme.linkColor) // Links in the text; the app's tint is the accent.
                     .environment(\.openURL, OpenURLAction { url in
                         if ReviewLinks.open(url) { return .handled }
@@ -471,17 +496,17 @@ struct NeedsYouPanel: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .onTapGesture { open?() }
-            .help(open == nil ? (actionGoalID != nil ? GoalMentionHosts.shared.plain(text, on: model) : text) : "Show where this was asked")
+            .onTapGesture { activate?() }
+            .help(help)
             // Expose the row's action to VoiceOver.
-            .accessibilityAddTraits(open == nil ? [] : .isButton)
-            .accessibilityAction { open?() }
-            if let expandID, opened || cut.contains(expandID) {
-                Button { if opened { expanded.remove(expandID) } else { expanded.insert(expandID) } } label: {
+            .accessibilityAddTraits(activate == nil ? [] : .isButton)
+            .accessibilityAction { activate?() }
+            if request.showsChevron {
+                Button(action: toggle) {
                     Image(systemName: opened ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold))
                 }
                 .buttonStyle(.borderless).foregroundStyle(theme.secondaryTextColor)
-                .help(opened ? "Show less of this request" : "Show all of this request")
+                .help(toggleHelp)
                 .accessibilityLabel(opened ? "Show less" : "Show all").accessibilityIdentifier("needs-you-expand")
             }
             HStack(spacing: 6) { buttons() }.controlSize(.small)

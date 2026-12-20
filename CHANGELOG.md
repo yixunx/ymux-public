@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.341.0
+
+- **Sidebar rows keep their height** ([#493](https://github.com/yixunx/ymux/issues/493)). A goal with a one-line title could suddenly become as tall as a two-line title after switching groups or adding a review, until you scrolled it out of view and back. Rows are now measured at the width they're actually shown at; titles that really wrap still get two lines.
+- **Click a compact Needs you request to expand it** ([#494](https://github.com/yixunx/ymux/issues/494)). In the compact Needs you panel on smaller windows, clicking a truncated request's text now expands it, the same as its chevron, and clicking again collapses it. Before, clicking the text left it on one line, and expanding it afterwards showed empty space instead of the wrapped text. Right-click a request to copy it or to jump to where it was asked.
+
 ## 0.340.0
 
 - **Choosing an option shows the reply you sent** ([#492](https://github.com/yixunx/ymux/issues/492)). After a quick reply, whether a single choice, a multi-choice Send or a button in the Needs You panel, the discussion now scrolls to the bottom and shows your reply, the same as sending a typed reply. Before, it stayed where the question was, with the new reply out of view. This applies on Mac and iPhone, and the Needs You panel still closes without a jump (#491).

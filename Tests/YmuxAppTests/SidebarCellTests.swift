@@ -13,6 +13,72 @@ import YmuxCore
 }
 
 final class SidebarCellTests: XCTestCase {
+    @MainActor func testRegroupingKeepsTheHeightOfVisibleBackgroundGoals() throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = try Coordinator(directory: directory)
+        // At this width the first title fits with a clock. Subtracting the
+        // extra indentation of a group header makes it wrap in the sizer.
+        var goal = Goal(managerID: "manager", title: "Address markdown-linter issues (standing)")
+        goal.background = true
+        goal.checks = [GoalCheck(condition: "Watch", method: "Check", nextCheck: .distantFuture)]
+        var long = Goal(managerID: "manager", title: "A much longer goal title that wraps onto the next line in the sidebar")
+        long.background = true
+        model.state.goals = [goal, long]
+        model.projection.applyIfStale()
+        let controller = SidebarOutlineController()
+        let outline = controller.outline
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 440),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.contentView = controller.scroll
+        func configure(_ grouping: String) {
+            controller.configure(SidebarOutline(model: model, remotes: [], destination: .constant(.goal(goal.id)), selected: .goal(goal.id),
+                grouping: grouping, sections: .init(collapsed: [], snoozed: false, done: false, background: true,
+                                                   closedRuns: false, doneLimit: 25, closedLimit: 25),
+                memory: SidebarMemory(), theme: .classic, inbox: InboxController(), enterInbox: {},
+                drag: GoalSidebarDrag(), reviewDrag: ReviewDrag(), setOpen: { _, _ in }, showMore: { _ in }))
+            for _ in 0..<3 {
+                controller.scroll.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            }
+        }
+        // The background items keep their cells as grouping changes (#493).
+        for grouping in ["status", "project", "status"] {
+            configure(grouping)
+            for target in [goal, long] {
+                let row = try XCTUnwrap((0..<outline.numberOfRows).first {
+                    (outline.item(atRow: $0) as? SidebarOutlineItem)?.row.destination == .goal(target.id)
+                })
+                let item = try XCTUnwrap(outline.item(atRow: row) as? SidebarOutlineItem)
+                let cell = try XCTUnwrap(outline.view(atColumn: 0, row: row, makeIfNecessary: false))
+                XCTAssertEqual(item.measuredWidth, cell.bounds.width, accuracy: 0.5, grouping)
+                let height = outline.rect(ofRow: row).height
+                if target.id == goal.id {
+                    XCTAssertEqual(outline.selectedRow, row)
+                    XCTAssertEqual(height, SidebarOutlineController.minimumRowHeight, grouping)
+                } else {
+                    XCTAssertGreaterThan(height, SidebarOutlineController.minimumRowHeight, grouping)
+                }
+            }
+        }
+
+        // A disclosure triangle changes the space reserved by the outline
+        // after it has learned its initial inset. Check a fresh measurement.
+        var child = Goal(managerID: "manager", title: "Child")
+        child.parentGoalID = goal.id
+        model.state.goals = [goal, long, child]
+        model.projection.applyIfStale()
+        configure("status")
+        outline.onEndLiveResize?()
+        let row = outline.selectedRow
+        let item = try XCTUnwrap(outline.item(atRow: row) as? SidebarOutlineItem)
+        XCTAssertFalse(item.children.isEmpty)
+        let cell = try XCTUnwrap(outline.view(atColumn: 0, row: row, makeIfNecessary: false))
+        XCTAssertEqual(item.measuredWidth, cell.bounds.width, accuracy: 0.5)
+    }
+
     @MainActor func testFixedRowsCenterTheirHostsAfterReuse() throws {
         _ = NSApplication.shared
         let controller = SidebarOutlineController()
