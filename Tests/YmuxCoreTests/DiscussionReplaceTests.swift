@@ -140,49 +140,15 @@ import XCTest
         XCTAssertEqual(final, initial)
     }
 
-    func testChoiceViewportCompensationUsesScrollAndOnlyPadsAtTheTop() async throws {
-        let contents = blocks("b", 12), anchor = contents[1].id
+    func testRevealFollowsTheReplyWhenTheQuestionChangesWhileReadingHistory() async throws {
+        let question = blocks("question", 1)[0], reply = blocks("reply", 1)[0]
+        let contents = blocks("b", 12) + [question]
         _ = try await run(DiscussionPatch.replaceScript(contents, container: "thread", anchor: nil, bottom: false))
-        let y = "document.getElementById('\(anchor)').getBoundingClientRect().top"
-        let patch = DiscussionPatch.script([.replace(anchor, contents[1].html)], container: "thread", reveal: false, keeping: anchor)
-        let compensate = DiscussionPatch.compensateViewportRise(58, keeping: anchor)
-
-        _ = try await run("window.scrollTo(0,80)")
-        let started = try await number(y)
+        let patch = DiscussionPatch.script([.replace(question.id, "<div id='\(question.id)'>Answered</div>"),
+                                           .insert(before: nil, reply.html)], container: "thread", reveal: true)
         _ = try await run(patch)
-        _ = try await run(compensate)
-        let withScroll = try await number(y)
-        let offset = try await number("window.scrollY")
-        XCTAssertEqual(withScroll - started, 58, accuracy: 1)
-        XCTAssertEqual(offset, 22, accuracy: 1)
-
-        _ = try await run(patch)
-        _ = try await run(compensate)
-        let atTop = try await number(y)
-        let topOffset = try await number("window.scrollY")
-        XCTAssertEqual(atTop - withScroll, 58, accuracy: 1)
-        XCTAssertEqual(topOffset, 0, accuracy: 1)
-
-        _ = try await run("window.scrollTo(0,80);window.dispatchEvent(new Event('scroll'))")
-        let afterScrolling = try await number(y)
-        let afterOffset = try await number("window.scrollY")
-        XCTAssertEqual(afterScrolling, atTop - 80, accuracy: 1, "removing the temporary padding must not move the post")
-        XCTAssertEqual(afterOffset, 44, accuracy: 1)
-    }
-
-    func testChoiceViewportCompensationAccountsForScrollAlreadyMovedByResize() async throws {
-        let contents = blocks("b", 12), anchor = contents[10].id
-        _ = try await run(DiscussionPatch.replaceScript(contents, container: "thread", anchor: nil, bottom: true))
-        let y = "document.getElementById('\(anchor)').getBoundingClientRect().top"
-        let started = try await number(y)
-        _ = try await run(DiscussionPatch.script([], container: "thread", reveal: false, keeping: anchor))
-        web.setFrameSize(CGSize(width: 400, height: 358))
-        try await settle()
-        let duringResize = try await number(y)
-        XCTAssertEqual(duringResize - started, 58, accuracy: 1, "WebKit keeps the position in the resize event")
-        _ = try await run(DiscussionPatch.compensateViewportRise(58, keeping: anchor))
-        let afterResize = try await number(y)
-        XCTAssertEqual(afterResize - started, 58, accuracy: 1)
+        let followed = try await atEnd()
+        XCTAssertTrue(followed)
     }
 
     func testPatchKeepsTheCurrentKeyboardHighlightOnly() async throws {

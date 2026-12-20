@@ -235,15 +235,15 @@ struct NextGoalPage: View {
         expandedCount = expansion
         scrollTarget = target
     }
-    private func answerChoice(entryID: String, index: Int, selected: [String]) -> String? {
+    private func answerChoice(entryID: String, index: Int, selected: [String]) {
         guard let goal = workspaceView.goal(goalID),
               let reply = DiscussionActionChoices.reply(goal: goal, entries: workspaceView.goalLedger(goalID),
-                                                       entryID: entryID, actionIndex: index, selected: selected) else { return nil }
+                                                       entryID: entryID, actionIndex: index, selected: selected) else { return }
         let requestID = UUID().uuidString
-        run { try model.answerHumanAction(goalID, action: reply.action, text: reply.text, requestID: requestID) }
-        guard error == nil else { return nil }
-        page.discussionChoiceReplies.insert(requestID)
-        return requestID
+        run {
+            try model.answerHumanAction(goalID, action: reply.action, text: reply.text, requestID: requestID)
+            page.discussionChoiceReplies.insert(requestID)
+        }
     }
 
     private func handle(_ operation: String, _ id: String, _ value: String) {

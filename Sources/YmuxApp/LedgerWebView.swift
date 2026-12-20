@@ -175,8 +175,7 @@ struct LedgerWebView: NSViewRepresentable {
     var mentionHost: (any WorkspaceHost)? = nil
     /// The page's inline apps (#356), shown over their slots; nil for pages without apps.
     var apps: InlineAppPage? = nil
-    /// Returns the entry ID of a sent reply so the patch can keep the asking post in place.
-    var onChoice: ((String, Int, [String]) -> String?)? = nil
+    var onChoice: ((String, Int, [String]) -> Void)? = nil
     let onAction: (String, String, String) -> Void
     func makeCoordinator() -> Bridge { Bridge() }
     func makeNSView(context: Context) -> LedgerStack {
@@ -223,15 +222,17 @@ struct LedgerWebView: NSViewRepresentable {
         if same, !bridge.loading, let patchable, let shown = bridge.blocks, bridge.head == patchable.head,
            let operations = DiscussionPatch.operations(from: shown, to: patchable.blocks), operations.count <= 200 {
             let expected = patchable.blocks.map(\.id)
-            let asked = expected.compactMap { bridge.choiceReplies.removeValue(forKey: $0) }.last
             bridge.entryCount = entryCount; bridge.html = html; bridge.blocks = patchable.blocks
             bridge.mentions.show(html, on: mentionHost, in: view)
             bridge.patches += 1
             let generation = bridge.patches
+            if appended, revealNewEntry, let window = stack.window {
+                bridge.replyViewport = (stack.convert(stack.bounds, to: nil).maxY, window.frame.size)
+            }
             let expand = bridge.pendingExpand; bridge.pendingExpand = nil
-            view.evaluateJavaScript(DiscussionPatch.script(DiscussionPatch.map(operations, bridge.mentions.fill), container: "thread", reveal: appended && revealNewEntry, keeping: asked?.entry, incoming: incoming, expansion: expand?.position)) { [weak stack] value, _ in
+            view.evaluateJavaScript(DiscussionPatch.script(DiscussionPatch.map(operations, bridge.mentions.fill), container: "thread", reveal: appended && revealNewEntry, incoming: incoming, expansion: expand?.position)) { value, _ in
+                if generation == bridge.patches { bridge.replyViewport = nil }
                 if value as? [String] == expected {
-                    if let asked { stack?.keepChoiceViewport(view, from: asked, identity: identity) }
                     if let expand, expand.keyboard, bridge.identity == identity { bridge.highlightAfterExpand(view, next: expand.position.next) }
                     return
                 }
@@ -263,7 +264,7 @@ struct LedgerWebView: NSViewRepresentable {
         if !same {
             // Another page in the same view (the goal page stays across goals, #268): nothing
             // the last one asked for, an anchor, a pending expansion or a ←/→ highlight, applies.
-            bridge.anchor = target?.entryID; bridge.pendingExpand = nil; bridge.choiceReplies.removeAll()
+            bridge.anchor = target?.entryID; bridge.pendingExpand = nil
             (view as? ReadOnlyWebView)?.highlighted = nil
             // Hidden until it has been scrolled into place: a new page first paints at its top
             // (the brief, "Show earlier"), and the last goal's page would stay meanwhile.
@@ -311,6 +312,7 @@ struct LedgerWebView: NSViewRepresentable {
         }
         /// Loads `html`, with what its goal mentions are now.
         func load(_ view: WKWebView) {
+            replyViewport = nil
             mentions.show(html, on: mentionHost, in: view)
             view.loadHTMLString(mentions.fill(html), baseURL: nil)
         }
@@ -325,13 +327,9 @@ struct LedgerWebView: NSViewRepresentable {
         var target: LedgerScrollTarget?, anchor: String?
         var targetHighlighted = false
         var find: LedgerFind?, findIndex = LedgerFindScript.firstMatch, revealFind = false
-        var onChoice: ((String, Int, [String]) -> String?)?
-        struct ChoicePosition {
-            let entry: String
-            let viewportTop: CGFloat
-            let windowSize: CGSize?
-        }
-        var choiceReplies: [String: ChoicePosition] = [:]
+        var onChoice: ((String, Int, [String]) -> Void)?
+        var replyViewport: (top: CGFloat, windowSize: CGSize)?
+        var replyPlacement = 0
         var onAction: ((String, String, String) -> Void)?
         var onFindEdge: ((Int) -> Void)?
         var fetchAsset: (@MainActor (String) async -> Bool)?
@@ -393,7 +391,7 @@ struct LedgerWebView: NSViewRepresentable {
                            anchor: String?, bottom: Bool, waitForViewport: Bool = false, presented: (() -> Void)? = nil) -> Bool {
             guard !loading, self.blocks != nil, self.head == head else { return false }
             let expected = blocks.map(\.id)
-            choiceReplies.removeAll()
+            replyViewport = nil
             self.identity = identity; self.entryCount = entryCount; self.html = html; self.blocks = blocks
             self.anchor = nil; pendingExpand = nil; revealFind = false; incomingStart = nil
             mentions.show(html, on: mentionHost, in: view)
@@ -602,24 +600,31 @@ final class LedgerStack: NSView {
         guard message.webView === current, message.frameInfo.isMainFrame, message.world == .defaultClient,
               let fields = message.body as? [String], fields.count >= 4,
               fields[0] == currentBridge.identity, let index = Int(fields[2]) else { return }
-        let entry = fields[1]
-        let position = LedgerWebView.Bridge.ChoicePosition(entry: "entry-" + entry,
-                                                          viewportTop: current.convert(current.bounds, to: nil).maxY,
-                                                          windowSize: window?.frame.size)
-        if let reply = currentBridge.onChoice?(entry, index, Array(fields.dropFirst(3))) {
-            currentBridge.choiceReplies["entry-" + reply] = position
-        }
+        currentBridge.onChoice?(fields[1], index, Array(fields.dropFirst(3)))
     }
 
-    fileprivate func keepChoiceViewport(_ view: ReadOnlyWebView, from position: LedgerWebView.Bridge.ChoicePosition, identity: String) {
-        // SwiftUI lays out the shorter Needs-you panel as it publishes the new discussion.
-        // Read the new viewport after native layout, using its actual top in the window.
-        DispatchQueue.main.async { [weak self, weak view] in
-            guard let self, let view, view === current, currentBridge.identity == identity, let window else { return }
-            window.contentView?.layoutSubtreeIfNeeded()
-            let rise = window.frame.size == position.windowSize ? max(0, view.convert(view.bounds, to: nil).maxY - position.viewportTop) : 0
-            view.evaluateJavaScript(DiscussionPatch.compensateViewportRise(Double(rise), keeping: position.entry), completionHandler: nil)
+    /// When Needs You shrinks, AppKit moves the last painted frame up before
+    /// WebKit can paint the patched page at its new scroll position. Give WebKit
+    /// the new size immediately, but keep that frame at its old window position
+    /// until the resize is presented. Growing at the composer edge needs no offset.
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        let bridge = currentBridge
+        guard let previous = bridge.replyViewport, previous.windowSize == window?.frame.size,
+              bounds.width == oldSize.width, bounds.height > oldSize.height else { return }
+        let rise = convert(bounds, to: nil).maxY - previous.top
+        guard rise > 0 else { return }
+        current.setFrameOrigin(NSPoint(x: 0, y: -rise))
+        bridge.replyPlacement += 1
+        let ticket = bridge.replyPlacement
+        let finish = { [weak bridge, weak current] in
+            guard let bridge, bridge.replyPlacement == ticket else { return }
+            bridge.replyPlacement += 1
+            current?.setFrameOrigin(.zero)
         }
+        Self.afterPresentation(current, then: finish)
+        // Covered windows may not present a frame. Use the same fallback as a goal switch.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: finish)
     }
 
     fileprivate func slotsReported(_ message: WKScriptMessage) {

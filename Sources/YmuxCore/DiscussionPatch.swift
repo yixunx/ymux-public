@@ -81,7 +81,7 @@ public enum DiscussionPatch {
     /// message when they were near the bottom (or `reveal` is set). An incoming
     /// message may open at its start if taller than the viewport. Returns the
     /// resulting block IDs, or null if the patch needs to be replaced by a reload.
-    public static func script(_ operations: [Operation], container: String, reveal: Bool, keeping entryID: String? = nil,
+    public static func script(_ operations: [Operation], container: String, reveal: Bool,
                               incoming: String? = nil, expansion: (next: String, top: Double)? = nil) -> String {
         let encoded = operations.map { operation -> [String?] in
             switch operation {
@@ -97,8 +97,6 @@ public enum DiscussionPatch {
             ?? "if(near||\(reveal)){\(follow)}"
         return """
         (()=>{const box=document.getElementById(\(box));if(!box)return null;
-        const anchor=\(Self.json(entryID));
-        const top=anchor&&document.getElementById(anchor)?.getBoundingClientRect().top;
         const near=window.innerHeight+window.scrollY>=document.body.scrollHeight-100;
         const make=h=>{const t=document.createElement('template');t.innerHTML=h;return t.content.firstElementChild};
         for(const [op,id,html] of \(json)){
@@ -110,59 +108,8 @@ public enum DiscussionPatch {
             e.replaceWith(n)
         }
         else{const n=make(html);if(!n)return null;if(id===null){box.appendChild(n)}else{const e=document.getElementById(id);if(!e||e.parentNode!==box)return null;box.insertBefore(n,e)}}}
-        if(anchor){
-            if(window.__ymuxPin)window.__ymuxPin.end=false;
-            const next=document.getElementById(anchor)?.getBoundingClientRect().top;
-            if(Number.isFinite(top)&&Number.isFinite(next)){
-                window.scrollBy(0,next-top);
-                \(choiceViewportAnchor)
-            }
-        }else{\(restore)}
+        \(restore)
         return Array.from(box.children).map(e=>e.id)})()
-        """
-    }
-
-    /// Prepares the WebKit resize handler before AppKit finishes the panel's layout. The
-    /// height increase usually comes entirely from the top; AppKit confirms the actual rise.
-    private static let choiceViewportAnchor = """
-    window.__ymuxChoiceAnchor?.cancel();
-    const height=window.innerHeight,width=window.innerWidth;
-    const padding=()=>parseFloat(box.style.paddingTop)||0;
-    const keep=(rise)=>{
-        const now=document.getElementById(anchor)?.getBoundingClientRect().top;
-        if(!Number.isFinite(now))return;
-        const y=window.scrollY+now-top-rise;
-        if(y<0){
-            // WebKit cannot scroll above zero. Keep the difference as space until the
-            // reader scrolls past it, then remove it without moving the visible content.
-            box.style.paddingTop=(padding()-y)+'px';
-            if(!window.__ymuxViewportPadding){
-                window.__ymuxViewportPadding=true;
-                window.addEventListener('scroll',()=>{
-                    const pad=padding(),scroll=window.scrollY;
-                    if(pad>0&&scroll>=pad){
-                        box.style.removeProperty('padding-top');
-                        window.scrollTo(0,scroll-pad)
-                    }
-                },{passive:true})
-            }
-        }
-        if(window.__ymuxPin)window.__ymuxPin.end=false;
-        window.scrollTo(0,Math.max(0,y));
-    };
-    const resize=()=>{if(window.innerWidth===width)keep(Math.max(0,window.innerHeight-height))};
-    const cancel=()=>window.removeEventListener('resize',resize);
-    window.addEventListener('resize',resize,{once:true});
-    window.__ymuxChoiceAnchor={id:anchor,keep,cancel};
-    """
-
-    public static func compensateViewportRise(_ amount: Double, keeping entryID: String) -> String {
-        """
-        (()=>{const anchor=window.__ymuxChoiceAnchor;
-        if(anchor?.id!==\(json(entryID)))return;
-        anchor.cancel();
-        anchor.keep(\(amount));
-        delete window.__ymuxChoiceAnchor})()
         """
     }
 
@@ -328,9 +275,6 @@ public enum DiscussionPatch {
         \(pinScript)
         \(highlightHelpers)
         clearHighlight();
-        window.__ymuxChoiceAnchor?.cancel();
-        delete window.__ymuxChoiceAnchor;
-        box.style.removeProperty('padding-top');
         box.innerHTML=\(json(blocks.map(\.html).joined()));
         const a=\(json(anchor.map { "entry-" + $0 })),e=a&&document.getElementById(a);
         if(e){if(\(highlight))highlight(e,true);e.scrollIntoView({block:'start'});window.__ymuxPin.end=false}

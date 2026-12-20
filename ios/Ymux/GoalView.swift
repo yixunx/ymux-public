@@ -67,15 +67,14 @@ struct GoalView: View {
             // A swipe down puts the keyboard away, as in Messages (#283); a plain ScrollView never does.
             .scrollDismissesKeyboard(.interactively)
             .modifier(DiscussionScrolling(proxy: proxy, hasOlder: (discussion?.entries.count ?? 0) > shown || discussion?.before != nil,
-                                          key: [shown, discussion?.entries.count ?? 0],
-                                          keepPlace: !discussionChoiceReplies.isEmpty) { await showOlder() })
-            .onChange(of: queued.map(\.requestID)) { old, new in
-                if old.count != new.count, !Set(old).symmetricDifference(new).isSubset(of: discussionChoiceReplies.keys) { proxy.scrollTo("bottom") }
-            }
+                                          key: [shown, discussion?.entries.count ?? 0]) { await showOlder() })
+            .onChange(of: queued.count) { proxy.scrollTo("bottom") }
             .onChange(of: discussion?.entries.first?.id) { _, id in
-                if let id, let asked = discussionChoiceReplies[id] {
-                    if let index = discussion?.entries.firstIndex(where: { $0.id == asked }) { shown = max(shown, index + 1) }
-                } else { proxy.scrollTo("bottom") }
+                if let id, let asked = discussionChoiceReplies.removeValue(forKey: id),
+                   let index = discussion?.entries.firstIndex(where: { $0.id == asked }) {
+                    shown = max(shown, index + 1)
+                }
+                proxy.scrollTo("bottom")
             }
         }
         .safeAreaInset(edge: .bottom) { composer }

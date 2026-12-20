@@ -16,7 +16,7 @@ struct ChoiceButtons: View {
     let choices: ActionChoices
     /// Smaller, for a row of the Needs you list.
     var compact = false
-    /// The discussion uses the sent entry's ID to avoid jumping to the newest reply.
+    /// The discussion keeps the asking post loaded when the reply arrives at a page boundary.
     var onSend: ((String) -> Void)? = nil
 
     @State private var picked: Set<Int> = []

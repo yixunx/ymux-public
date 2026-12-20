@@ -66,6 +66,7 @@ final class ActionChoicesUITests: FixtureUITestCase {
         XCTAssertTrue(chosen.waitForExistence(timeout: 10))
         XCTAssertTrue(chosen.label.contains("Sage green"))
         XCTAssertFalse(option.exists)
+        until(10) { self.app.staticTexts["Sage green"].firstMatch.isHittable }
         shot("discussion-after-" + look)
 
         let roller = choice("Roller", inDiscussion: true), dropCloth = choice("Drop cloth", inDiscussion: true)

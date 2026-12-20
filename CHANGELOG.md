@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.340.0
+
+- **Choosing an option shows the reply you sent** ([#492](https://github.com/yixunx/ymux/issues/492)). After a quick reply, whether a single choice, a multi-choice Send or a button in the Needs You panel, the discussion now scrolls to the bottom and shows your reply, the same as sending a typed reply. Before, it stayed where the question was, with the new reply out of view. This applies on Mac and iPhone, and the Needs You panel still closes without a jump (#491).
+
+## 0.339.0
+
+- **Answering a request with a quick reply no longer makes the discussion jump** ([#491](https://github.com/yixunx/ymux/issues/491)). When a quick reply, Done or a typed reply answered the last open request, the Needs You panel closed and the discussion jumped up by the panel's height for a frame before snapping back. Now the message you answered stays in place while the panel closes, and your selection and unsent draft are kept.
+
 ## 0.338.0
 
 - **Changing the theme no longer flickers** ([#487](https://github.com/yixunx/ymux/issues/487)). A theme change used to reload the discussion, which showed its top for a moment before scrolling back. Now only the colors change, and your place, selection and reply draft stay where they were. This also applies to the goal manager and quick chat. The toolbar no longer shows the goal's title twice after a theme change.
