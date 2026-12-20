@@ -67,7 +67,8 @@ struct SidebarSectionState: Equatable {
 /// What one row shows. Two rows with the same description look the same, so an item whose
 /// description didn't change keeps its row as it is.
 enum SidebarRow: Equatable {
-    case nav(SidebarNav)
+    /// The top buttons, in one row of their own (#489).
+    case navigation(SidebarNavSpec)
     /// A question from an agent outside any goal.
     case question(Session.Ref)
     case header(SidebarHeader)
@@ -79,15 +80,15 @@ enum SidebarRow: Equatable {
 
     var destination: Destination? {
         switch self {
-        case .nav(let nav): return nav.destination
         case .goal(let goal): return .goal(goal.id)
         case .review(let review): return .review(goal: review.goalID, guide: review.review.id)
-        case .question, .header, .emptyGroup, .showMore: return nil
+        // Its buttons select their pages themselves; the row itself never is.
+        case .navigation, .question, .header, .emptyGroup, .showMore: return nil
         }
     }
 }
 
-enum SidebarNav: Equatable {
+enum SidebarNav: Hashable {
     case inbox, overview, manager, newGoal, quickChat, scheduled
     var destination: Destination? {
         switch self {
@@ -99,6 +100,18 @@ enum SidebarNav: Equatable {
         case .scheduled: return .scheduledGoals
         }
     }
+}
+
+/// The top buttons (#489), and which of them is the page the window shows.
+struct SidebarNavSpec: Equatable {
+    let items: [SidebarNav]
+    let selected: SidebarNav?
+    init(items: [SidebarNav], selected: Destination?) {
+        self.items = items
+        self.selected = selected == nil ? nil : items.first { $0.destination == selected }
+    }
+    /// The pages the keyboard steps through, in order: every button but Inbox.
+    var destinations: [Destination] { items.compactMap(\.destination) }
 }
 
 struct SidebarHeader: Equatable {
@@ -173,6 +186,7 @@ struct SidebarSpec {
     var measuredWidth: CGFloat = 0
     var measuredGoal: GoalSummary?
     init(id: String, row: SidebarRow) { self.id = id; self.row = row }
+    var isNavigation: Bool { if case .navigation = row { return true }; return false }
 }
 
 /// Builds the sidebar's rows from the projections: the same sections, goals, reviews and
@@ -194,9 +208,10 @@ struct SidebarSpec {
 
     func specs() -> [SidebarSpec] {
         let projection = model.projection
-        var specs: [SidebarSpec] = [nav(.inbox), nav(.overview)]
-        if projection.hasTopManager { specs.append(nav(.manager)) }
-        specs += [nav(.newGoal), nav(.quickChat), nav(.scheduled)]
+        var navs: [SidebarNav] = [.inbox, .overview]
+        if projection.hasTopManager { navs.append(.manager) }
+        navs += [.newGoal, .quickChat, .scheduled]
+        var specs = [SidebarSpec(id: "navigation", row: .navigation(SidebarNavSpec(items: navs, selected: selected)))]
         if !projection.unfiledInputSessions.isEmpty {
             specs.append(header(.questions, nil, .collapsible("questions"),
                                 children: projection.unfiledInputSessions.map { SidebarSpec(id: "q:" + $0.id, row: .question($0)) }))
@@ -204,8 +219,6 @@ struct SidebarSpec {
         specs += grouping == "project" ? byProject() : byStatus()
         return specs
     }
-
-    private func nav(_ nav: SidebarNav) -> SidebarSpec { SidebarSpec(id: "nav:\(nav)", row: .nav(nav)) }
 
     private func header(_ kind: SidebarHeader.Kind, _ count: Int?, _ section: SidebarSection, ungroup: Bool = false, children: [SidebarSpec], peers: [String] = []) -> SidebarSpec {
         let key: String = {
@@ -393,6 +406,11 @@ struct SidebarSpec {
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         outline.onEndLiveResize = { [weak self] in self?.remeasureAll() }
+        outline.isFullWidth = { [weak self] row in
+            guard let item = self?.outline.item(atRow: row) as? SidebarOutlineItem, case .navigation = item.row else { return false }
+            return true
+        }
+        outline.onArrow = { [weak self] down in self?.arrow(down: down) ?? false }
     }
 
     static let minimumRowHeight: CGFloat = 28
@@ -400,7 +418,6 @@ struct SidebarSpec {
     /// A section header's row, as the list's. AppKit puts the space above it, as it does
     /// above any group row of a source list.
     static let headerHeight: CGFloat = 19
-    static let navHeight: CGFloat = 30
 
     private var hosts: [any WorkspaceHost] { inputs.map { [$0.model] + $0.remotes } ?? [] }
     private func host(_ index: Int) -> (any WorkspaceHost)? { hosts.indices.contains(index) ? hosts[index] : nil }
@@ -599,6 +616,47 @@ struct SidebarSpec {
         if inputs?.selected != destination { inputs?.destination = destination }
     }
 
+    /// A click on one of the top buttons (#489): the sidebar takes the keys, as a click on a
+    /// row does, so ↑ and ↓ go on from that page.
+    func select(_ destination: Destination) {
+        if outline.window?.firstResponder !== outline { outline.window?.makeFirstResponder(outline) }
+        if inputs?.selected != destination { inputs?.destination = destination }
+    }
+
+    /// ↑ and ↓ step through the top buttons' pages as they did through their rows: from the
+    /// last page down to the first selectable row, and from that row up to the last page.
+    /// Elsewhere the outline moves its selection itself.
+    func arrow(down: Bool) -> Bool {
+        guard let inputs, let spec = navigationSpec else { return false }
+        let pages = spec.destinations
+        guard !pages.isEmpty else { return false }
+        if let selected = inputs.selected, let index = pages.firstIndex(of: selected) {
+            if down, index == pages.count - 1 {
+                guard let row = firstSelectableRow else { return true }
+                outline.selectRowIndexes([row], byExtendingSelection: false)
+                outline.scrollRowToVisible(row)
+            } else {
+                let next = down ? min(index + 1, pages.count - 1) : max(index - 1, 0)
+                if next != index { inputs.destination = pages[next] }
+                if !down, index == 0, let row = navigationRow { outline.scrollRowToVisible(row) }
+            }
+            return true
+        }
+        if !down, outline.selectedRow >= 0, outline.selectedRow == firstSelectableRow {
+            inputs.destination = pages[pages.count - 1]
+            if let row = navigationRow { outline.scrollRowToVisible(row) }
+            return true
+        }
+        return false
+    }
+
+    private var navigationItem: SidebarOutlineItem? { roots.first { if case .navigation = $0.row { return true }; return false } }
+    private var navigationSpec: SidebarNavSpec? { if case .navigation(let spec)? = navigationItem?.row { return spec }; return nil }
+    private var navigationRow: Int? { navigationItem.map { outline.row(forItem: $0) }.flatMap { $0 >= 0 ? $0 : nil } }
+    private var firstSelectableRow: Int? {
+        (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? SidebarOutlineItem)?.row.destination != nil }
+    }
+
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard syncing == 0, collapsing == 0, let inputs else { return }
         guard let item = outline.item(atRow: outline.selectedRow) as? SidebarOutlineItem, let destination = item.row.destination else { return }
@@ -663,6 +721,8 @@ struct SidebarSpec {
         // Where AppKit puts the cells, for measuring rows before they're shown: a level's
         // cell is `indentationPerLevel` narrower than the level above's.
         guard inset == nil, let item = outlineView.item(atRow: row) as? SidebarOutlineItem else { return }
+        // The top buttons' cell spans the row (`SidebarOutlineView.frameOfCell`).
+        if case .navigation = item.row { return }
         let frame = outlineView.frameOfCell(atColumn: 0, row: row)
         guard frame.width > 0 else { return }
         let learned = outlineView.bounds.width - frame.width - CGFloat(item.level) * outlineView.indentationPerLevel
@@ -677,9 +737,8 @@ struct SidebarSpec {
         guard let item = item as? SidebarOutlineItem else { return Self.minimumRowHeight }
         switch item.row {
         case .header: return Self.headerHeight
-        case .nav: return Self.navHeight
         case .review, .emptyGroup, .showMore: return Self.minimumRowHeight
-        case .goal, .question: return measure(item)
+        case .goal, .question, .navigation: return measure(item)
         }
     }
 
@@ -690,7 +749,7 @@ struct SidebarSpec {
     /// The row's height as SwiftUI lays out its content at the row's width: a title on two
     /// lines makes a taller row (#249), as in the list.
     private func measure(_ item: SidebarOutlineItem) -> CGFloat {
-        let width = cellWidth(level: item.level)
+        let width = item.isNavigation ? navigationWidth : cellWidth(level: item.level)
         var goal: GoalSummary?
         if case .goal(let spec) = item.row { goal = host(spec.host)?.projection.cell(spec.id)?.summary }
         if let height = item.height, abs(item.measuredWidth - width) < 0.5, item.measuredGoal == goal { return height }
@@ -700,28 +759,42 @@ struct SidebarSpec {
             guard let goal else { return Self.minimumRowHeight }
             view = AnyView(NextGoalRow(goal: goal, remote: host(spec.host) as? RemoteHost))
         case .question(let session): view = AnyView(SidebarQuestionLabel(title: session.title))
+        case .navigation(let spec):
+            guard let grid = navigationGrid(spec) else { return Self.minimumRowHeight }
+            view = AnyView(grid)
         default: return Self.minimumRowHeight
         }
         sizer.rootView = AnyView(view.environment(\.workspaceTheme, inputs?.theme ?? .classic))
         let size = sizer.sizeThatFits(in: CGSize(width: width, height: 10_000))
-        let height = Self.rowHeight(content: size.height)
+        let height = item.isNavigation ? size.height.rounded(.up) : Self.rowHeight(content: size.height)
         item.height = height; item.measuredWidth = width; item.measuredGoal = goal
         return height
     }
 
     static func rowHeight(content: CGFloat) -> CGFloat { max(minimumRowHeight, (content + 8).rounded(.up)) }
 
+    /// The top buttons' cell: the row less the highlight's inset on each side (#489).
+    private var navigationWidth: CGFloat { max(40, outline.bounds.width - 2 * SidebarNavLayout.horizontalInset) }
+
+    private func navigationGrid(_ spec: SidebarNavSpec) -> SidebarNavGrid? {
+        guard let inputs else { return nil }
+        return SidebarNavGrid(spec: spec, model: inputs.model, inbox: inputs.inbox, enterInbox: inputs.enterInbox,
+                              select: { [weak self] in self?.select($0) })
+    }
+
     /// A row's content laid itself out at a height its row doesn't fit (its title changed, or
     /// the measure missed its width): the row takes that height.
     func contentHeight(_ height: CGFloat, of item: SidebarOutlineItem) {
         switch item.row {
-        case .goal, .question: break
+        case .goal, .question, .navigation: break
         default: return
         }
-        let wanted = Self.rowHeight(content: height)
+        // The top buttons take more or fewer rows as the sidebar's width changes: their row
+        // follows the grid's own height, padding included.
+        let wanted = item.isNavigation ? height.rounded(.up) : Self.rowHeight(content: height)
         guard item.height != wanted else { return }
         item.height = wanted
-        item.measuredWidth = cellWidth(level: item.level)
+        item.measuredWidth = item.isNavigation ? navigationWidth : cellWidth(level: item.level)
         if case .goal(let spec) = item.row { item.measuredGoal = host(spec.host)?.projection.cell(spec.id)?.summary }
         noteHeight(item)
     }
@@ -770,8 +843,9 @@ struct SidebarSpec {
         let theme = inputs.theme
         let body: AnyView
         switch item.row {
-        case .nav(let nav):
-            body = AnyView(SidebarNavRow(nav: nav, model: inputs.model, inbox: inputs.inbox, enter: inputs.enterInbox))
+        case .navigation(let spec):
+            guard let grid = navigationGrid(spec) else { return AnyView(EmptyView()) }
+            body = AnyView(grid)
         case .question(let session):
             let model = inputs.model
             body = AnyView(Button { model.ui.openConversation(session.id) } label: { SidebarQuestionLabel(title: session.title) }
@@ -825,9 +899,25 @@ struct SidebarSpec {
 /// The outline view, which says when a live resize ends so wrapped titles are measured again.
 final class SidebarOutlineView: NSOutlineView {
     var onEndLiveResize: (() -> Void)?
+    /// Rows whose cell spans the row less the highlight's inset, with no room for a caret:
+    /// the top buttons' (#489).
+    var isFullWidth: ((Int) -> Bool)?
+    /// ↑ (false) or ↓ (true) without modifiers; true if it was handled.
+    var onArrow: ((Bool) -> Bool)?
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
         onEndLiveResize?()
+    }
+
+    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+        guard row >= 0, row < numberOfRows, isFullWidth?(row) == true else { return super.frameOfCell(atColumn: column, row: row) }
+        return rect(ofRow: row).insetBy(dx: SidebarNavLayout.horizontalInset, dy: 0)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let arrows: [UInt16: Bool] = [125: true, 126: false]
+        if let down = arrows[event.keyCode], event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty, onArrow?(down) == true { return }
+        super.keyDown(with: event)
     }
 
     // Control-click asks only the hit view for a menu before sending mouseDown.
@@ -932,38 +1022,6 @@ struct SidebarIconLabelStyle: LabelStyle {
             configuration.icon.imageScale(.large)
             configuration.title
         }
-    }
-}
-
-/// The fixed rows above the sections. Each observes what it shows: the goal manager's and
-/// Quick chat's marks, and the counts (`SidebarCounts`).
-private struct SidebarNavRow: View {
-    let nav: SidebarNav
-    let model: any WorkspaceHost
-    let inbox: InboxController
-    let enter: () -> Void
-    @Environment(\.workspaceTheme) private var theme
-    var body: some View { row.labelStyle(SidebarIconLabelStyle()) }
-    @ViewBuilder private var row: some View {
-        switch nav {
-        case .inbox: InboxNavRow(inbox: inbox, enter: enter)
-        case .overview: label("Overview", "square.grid.3x1.below.line.grid.1x2").sidebarCaptureID("dest:overview")
-        case .manager:
-            let projection = model.projection
-            DiscussionNavRow(title: "Goal manager", symbol: "sparkles", running: projection.managerRunning, unseen: projection.managerUnseen, inboxCount: projection.managerInboxCount)
-                .sidebarCaptureID("dest:manager")
-        case .newGoal: label("New goal", "square.and.pencil").sidebarCaptureID("dest:newGoal").help("New goal (⌘N)")
-        case .quickChat:
-            DiscussionNavRow(title: "Quick chat", symbol: "bubble.left.and.text.bubble.right", running: model.projection.quickChatRunning, unseen: model.projection.quickChatUnseen)
-                .sidebarCaptureID("dest:quickChat").help("A goal-free agent for quick questions")
-        case .scheduled: ScheduledGoalsNavRow().sidebarCaptureID("dest:scheduledGoals")
-        }
-    }
-    /// Symbols differ in size and baseline, and automatic row heights follow them,
-    /// so the fixed rows got uneven spacing (#107). An empty box of one size,
-    /// with the symbol drawn over it, gives every row the same layout.
-    private func label(_ title: String, _ symbol: String) -> some View {
-        Label { Text(title) } icon: { Color.clear.frame(width: 20, height: 16).overlay(Image(systemName: symbol).foregroundStyle(theme.secondaryTextColor)) }.frame(minHeight: 22)
     }
 }
 

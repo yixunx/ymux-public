@@ -473,17 +473,43 @@ private struct RegionAnchor: NSViewRepresentable {
     }
 }
 
+/// A Mac-local preference shared by all workspace windows, including remote pages.
+struct PaneHighlight: DynamicProperty {
+    @AppStorage var enabled: Bool
+
+    init(store: UserDefaults? = nil) {
+        _enabled = AppStorage(wrappedValue: false, "highlightFocusedPane", store: store)
+    }
+
+    func shows(focused: Bool) -> Bool { enabled && focused }
+}
+
+/// Reply boxes draw their own focus outline over the usual text area border.
+struct ReplyBoxBorder: View {
+    let focused: Bool
+    var highlight = PaneHighlight()
+    @Environment(\.workspaceTheme) private var theme
+
+    var body: some View {
+        let show = highlight.shows(focused: focused)
+        RoundedRectangle(cornerRadius: 8)
+            .strokeBorder(show ? theme.focusColor.opacity(0.85) : theme.borderColor, lineWidth: show ? 2 : 1)
+    }
+}
+
 /// The thin outline drawn on the focused region, in the theme's focus color.
 private struct RegionOutline: View {
     @ObservedObject var state: FocusRegionState
+    var highlight = PaneHighlight()
     let region: FocusRegion
     @Environment(\.workspaceTheme) private var theme
     var body: some View {
-        RoundedRectangle(cornerRadius: region == .reply ? 8 : 4)
-            .strokeBorder(theme.focusColor, lineWidth: 2)
-            .opacity(state.region == region ? 0.85 : 0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        if highlight.shows(focused: state.region == region) {
+            RoundedRectangle(cornerRadius: 4)
+                .strokeBorder(theme.focusColor.opacity(0.85), lineWidth: 2)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -501,7 +527,7 @@ private struct KeyboardRegionModifier: ViewModifier {
 }
 
 extension View {
-    /// Marks this view as a focus region for ⌘1–⌘5/⌘R and draws its outline when focused.
+    /// Marks this view as a focus region for ⌘1–⌘5/⌘R and optionally outlines it when focused.
     func keyboardRegion(_ region: FocusRegion, outline: Bool = true, prefersContent: Bool = true, sendDictation: ((String) -> Void)? = nil) -> some View {
         modifier(KeyboardRegionModifier(region: region, outline: outline, prefersContent: prefersContent, sendDictation: sendDictation))
     }

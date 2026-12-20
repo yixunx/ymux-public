@@ -152,7 +152,7 @@ struct LedgerWebView: NSViewRepresentable {
     let html: String
     /// When set, `html` is these blocks inside `<main id="thread">`, and changes
     /// that keep the head are applied as a patch instead of a reload (#121).
-    var patchable: (head: String, blocks: [DiscussionPatch.Block])? = nil
+    var patchable: (head: NextThreadHTML.Head, blocks: [DiscussionPatch.Block])? = nil
     let assetDirectory: URL?
     let identity: String
     let entryCount: Int
@@ -205,6 +205,10 @@ struct LedgerWebView: NSViewRepresentable {
         let step = findChanged && find?.query == bridge.find?.query && find?.entryID == bridge.find?.entryID ? find?.step ?? 0 : 0
         if findChanged, step == 0 { bridge.findIndex = find?.arrivesAtEnd == true ? LedgerFindScript.lastMatch : LedgerFindScript.firstMatch }
         bridge.find = find
+        if let patchable, bridge.identity == identity, bridge.head?.colors != patchable.head.colors {
+            bridge.updateColors(patchable.head, html: html, in: view)
+            if let spare = stack.spare { stack.spareBridge?.updateColors(patchable.head, in: spare) }
+        }
         let unchanged = patchable.map { bridge.head == $0.head && bridge.blocks == $0.blocks } ?? (bridge.html == html)
         guard !unchanged || bridge.identity != identity else {
             if let target {
@@ -287,7 +291,7 @@ struct LedgerWebView: NSViewRepresentable {
     final class Bridge: NSObject, WKNavigationDelegate, WKURLSchemeHandler {
         var html = "", identity = "", entryCount = 0
         /// The blocks the page holds (or is loading), for patching; nil forces a reload.
-        var head: String?, blocks: [DiscussionPatch.Block]?
+        var head: NextThreadHTML.Head?, blocks: [DiscussionPatch.Block]?
         var loading = false, patches = 0, patchFailures = 0
         /// The page's goal links and bare goal IDs (#478). `html` and `blocks` keep their placeholders.
         let mentions = GoalMentionPage()
@@ -295,6 +299,15 @@ struct LedgerWebView: NSViewRepresentable {
         override init() {
             super.init()
             mentions.busy = { [weak self] in self?.loading != false }
+        }
+        /// A reload paints at the top before didFinish can scroll, and discards the selection.
+        /// Keep the live DOM and let any concurrent entry changes use the usual patch path.
+        func updateColors(_ next: NextThreadHTML.Head, html updatedHTML: String? = nil, in view: WKWebView) {
+            guard !loading, let head, head.base == next.base, head.colors != next.colors, let blocks else { return }
+            self.head = next
+            html = updatedHTML ?? NextThreadHTML.Thread(head: next, blocks: blocks).html
+            view.callAsyncJavaScript("document.getElementById('thread-colors').textContent = colors",
+                                     arguments: ["colors": next.colors], in: nil, in: .defaultClient, completionHandler: nil)
         }
         /// Loads `html`, with what its goal mentions are now.
         func load(_ view: WKWebView) {
@@ -376,7 +389,7 @@ struct LedgerWebView: NSViewRepresentable {
         /// the caller then loads the page. `presented` runs once the images on screen have loaded
         /// (at most 120 ms) and WebKit has put the new page on screen, or after 250 ms, or at once when the
         /// page had to be loaded instead.
-        func switchInPlace(_ view: WKWebView, identity: String, head: String, blocks: [DiscussionPatch.Block], html: String, entryCount: Int,
+        func switchInPlace(_ view: WKWebView, identity: String, head: NextThreadHTML.Head, blocks: [DiscussionPatch.Block], html: String, entryCount: Int,
                            anchor: String?, bottom: Bool, waitForViewport: Bool = false, presented: (() -> Void)? = nil) -> Bool {
             guard !loading, self.blocks != nil, self.head == head else { return false }
             let expected = blocks.map(\.id)

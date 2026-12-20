@@ -4,8 +4,8 @@ import XCTest
 import YmuxCore
 @testable import YmuxApp
 
-@MainActor private final class NavigationRows: NSObject, NSOutlineViewDataSource {
-    let items = [SidebarNav.newGoal, .quickChat, .scheduled].map { SidebarOutlineItem(id: "\($0)", row: .nav($0)) }
+@MainActor private final class FixedRows: NSObject, NSOutlineViewDataSource {
+    let items = [SidebarRow.showMore(.done), .showMore(.closedRuns), .emptyGroup("g")].enumerated().map { SidebarOutlineItem(id: "\($0.offset)", row: $0.element) }
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { item == nil ? items.count : 0 }
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { items[index] }
@@ -13,10 +13,10 @@ import YmuxCore
 }
 
 final class SidebarCellTests: XCTestCase {
-    @MainActor func testNavigationRowsCenterTheirHostsAfterReuse() throws {
+    @MainActor func testFixedRowsCenterTheirHostsAfterReuse() throws {
         _ = NSApplication.shared
         let controller = SidebarOutlineController()
-        let rows = NavigationRows()
+        let rows = FixedRows()
         let outline = controller.outline
         controller.scroll.frame.size = NSSize(width: 480, height: 320)
         outline.dataSource = rows
@@ -25,10 +25,10 @@ final class SidebarCellTests: XCTestCase {
         outline.selectRowIndexes([0], byExtendingSelection: false)
         controller.scroll.layoutSubtreeIfNeeded()
 
-        for (index, item) in rows.items.enumerated() {
+        for index in rows.items.indices {
             let cell = try XCTUnwrap(outline.view(atColumn: 0, row: index, makeIfNecessary: true) as? SidebarCellView)
             let host = try XCTUnwrap(cell.subviews.first { $0 is SidebarHostingView })
-            if item.row == .nav(.quickChat) {
+            if index == 1 {
                 let frame = cell.frame
                 // Reproduce a recycled cell whose goal changed from two lines to one
                 // before its host caught up, without depending on animation timing.
@@ -38,12 +38,12 @@ final class SidebarCellTests: XCTestCase {
                 cell.frame.size.height = 28
                 cell.autoresizesSubviews = true
                 cell.prepareForReuse()
-                cell.show(AnyView(Text("Quick chat")))
+                cell.show(AnyView(Text("Show more")))
                 cell.frame = frame
                 cell.layoutSubtreeIfNeeded()
             }
             let rect = outline.rect(ofRow: index)
-            XCTAssertEqual(rect.height, SidebarOutlineController.navHeight)
+            XCTAssertEqual(rect.height, SidebarOutlineController.minimumRowHeight)
             if index > 0 { XCTAssertEqual(rect.minY, outline.rect(ofRow: index - 1).maxY) }
             XCTAssertEqual(host.frame, cell.bounds)
             XCTAssertEqual(host.convert(host.bounds, to: outline).midY, rect.midY)
@@ -66,7 +66,7 @@ final class SidebarCellTests: XCTestCase {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 440),
                               styleMask: .titled, backing: .buffered, defer: false)
         window.contentView = controller.scroll
-        controller.configure(SidebarOutline(model: model, remotes: [], destination: .constant(.newGoal), selected: .newGoal,
+        controller.configure(SidebarOutline(model: model, remotes: [], destination: .constant(.goal(other.id)), selected: .goal(other.id),
             grouping: "status", sections: .init(collapsed: [], snoozed: false, done: false, background: false,
                                               closedRuns: false, doneLimit: 25, closedLimit: 25),
             memory: SidebarMemory(), theme: .classic, inbox: InboxController(), enterInbox: {},
@@ -101,9 +101,10 @@ final class SidebarCellTests: XCTestCase {
         }
         XCTAssertNotNil(try menu(cell.midX, rect.minY + 1, control: true)?.item(withTitle: "Rename…"))
         XCTAssertNotNil(try menu(cell.midX, outline.rect(ofRow: row + 1).midY)?.item(withTitle: "Show Goal"))
-        XCTAssertNil(try menu(cell.midX, outline.rect(ofRow: selected).midY))
+        // The top buttons' row has no menu.
+        XCTAssertNil(try menu(cell.midX, outline.rect(ofRow: 0).midY))
         // The menu from the margin must still act on this goal, even when
-        // another goal has the same menu and neither goal is selected.
+        // another goal, which has the same menu, is the selected one.
         let edge = try XCTUnwrap(menu(rect.maxX - 11, rect.midY))
         let move = try XCTUnwrap(edge.items.firstIndex { $0.title == "Move to Background" })
         edge.performActionForItem(at: move)

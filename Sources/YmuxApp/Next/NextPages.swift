@@ -161,7 +161,7 @@ struct DiscussionComposer<Leading: View>: View {
             .frame(height: expanded ? editorHeight : max(30, fontSize * 1.4 + 10))
             .padding(4)
             .background(RoundedRectangle(cornerRadius: 8).fill(theme.surfaceColor))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? theme.focusColor.opacity(0.85) : theme.borderColor, lineWidth: focused ? 2 : 1))
+            .overlay(ReplyBoxBorder(focused: focused))
             .keyboardRegion(.reply, outline: false, sendDictation: { submit(dictated: $0) })
             .animation(.easeOut(duration: 0.15), value: expanded)
             if let error { Text(error).font(.caption).foregroundStyle(theme.dangerColor).fixedSize(horizontal: false, vertical: true) }

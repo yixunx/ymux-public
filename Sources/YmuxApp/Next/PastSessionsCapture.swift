@@ -43,5 +43,27 @@ import YmuxCore
         button.performClick(nil); return true
     }
     static var window: NSWindow? { NSApp.windows.first { $0.title != "Settings" && $0.isVisible && $0.frame.width > 500 } }
+    /// The window's sidebar split, whose first divider a drag of the sidebar's edge moves (#489).
+    static var splitView: NSSplitView? {
+        window?.contentView.flatMap { WorkspaceKeyboard.descendants($0).lazy.compactMap { $0 as? NSSplitView }.first }
+    }
+    /// The sidebar's width and its first rows; with YMUX_CAPTURE_GROUPS set, also where each
+    /// top button is (its `dest:` capture marker), in the outline's coordinates (#489).
+    static func writeSidebarState(to file: URL) {
+        guard let root = window?.contentView,
+              let outline = WorkspaceKeyboard.descendants(root).lazy.compactMap({ $0 as? NSOutlineView }).first else {
+            try? "no outline\n".write(to: file, atomically: true, encoding: .utf8); return
+        }
+        var lines = ["sidebar \(Int(outline.enclosingScrollView?.frame.width ?? 0)) outline \(Int(outline.bounds.width)) rows \(outline.numberOfRows) selected \(outline.selectedRow)"]
+        for row in 0..<min(8, outline.numberOfRows) {
+            let rect = outline.rect(ofRow: row)
+            lines.append("row \(row) \((outline.item(atRow: row) as? SidebarOutlineItem)?.id ?? "-") y \(Int(rect.minY)) height \(Int(rect.height))")
+        }
+        for marker in WorkspaceKeyboard.descendants(outline).compactMap({ $0 as? SidebarCaptureIdentity }) where marker.id.hasPrefix("dest:") {
+            let frame = marker.convert(marker.bounds, to: outline)
+            lines.append("button \(marker.id) x \(Int(frame.minX)) y \(Int(frame.minY)) w \(Int(frame.width)) h \(Int(frame.height))")
+        }
+        try? (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+    }
 }
 #endif

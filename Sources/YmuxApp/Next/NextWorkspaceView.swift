@@ -2824,6 +2824,18 @@ extension NextWorkspaceView {
                 case "manager": destination = .manager
                 case "quick": destination = .quickChat
                 case "overview": destination = .overview
+                // The sidebar's top buttons and its width, as a click and a drag of the divider do (#489).
+                case "dest":
+                    switch value {
+                    case "newGoal": destination = .newGoal
+                    case "scheduled": destination = .scheduledGoals
+                    case "goal": destination = model.view.state.goals?.first.map { .goal($0.id) }
+                    default: return false
+                    }
+                case "sidebar":
+                    guard let width = Double(value), let split = PastSessionsCapture.splitView else { return false }
+                    split.setPosition(width, ofDividerAt: 0)
+                case "navstate": PastSessionsCapture.writeSidebarState(to: out.appendingPathComponent("navstate.txt"))
                 case "tab": conversationTab = ConversationTab(rawValue: value) ?? .discussion
                 case "search": past?.query = value
                 case "select": past?.move(Int(value) ?? 1)

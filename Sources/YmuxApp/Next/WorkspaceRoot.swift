@@ -26,14 +26,14 @@ struct WorkspaceRoot: View {
     }
 }
 
-private struct WindowChrome: NSViewRepresentable {
+struct WindowChrome: NSViewRepresentable {
     let background: NSColor
     let appearance: NSAppearance?
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         DispatchQueue.main.async {
             guard let window = view.window else { return }
-            window.titleVisibility = .visible
+            // Leave titleVisibility as set by openWorkspace. WorkspaceTitle already draws the title.
             window.toolbarStyle = .unified
             window.styleMask.insert(.fullSizeContentView)
             window.appearance = appearance

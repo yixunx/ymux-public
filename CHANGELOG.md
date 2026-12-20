@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.338.0
+
+- **Changing the theme no longer flickers** ([#487](https://github.com/yixunx/ymux/issues/487)). A theme change used to reload the discussion, which showed its top for a moment before scrolling back. Now only the colors change, and your place, selection and reply draft stay where they were. This also applies to the goal manager and quick chat. The toolbar no longer shows the goal's title twice after a theme change.
+- **The focused-pane outline is off by default** ([#488](https://github.com/yixunx/ymux/issues/488)). The accent outline around the focused pane, and the reply box's accent border, now only show when you turn on **Settings → Appearance → Highlight the focused pane**. ⌘1–⌘5 and ⌘R move focus as before.
+- **The sidebar's top buttons fit in less space** ([#489](https://github.com/yixunx/ymux/issues/489)). Inbox, Overview, Goal manager, New goal, Quick chat and Scheduled are bordered buttons, two to a row wherever both fit. At the default sidebar width they take 3 rows instead of 6, and a narrow sidebar puts the ones that don't fit on rows of their own. The Scheduled goals button now reads "Scheduled".
+- **The Needs you panel is compact on laptop screens** ([#490](https://github.com/yixunx/ymux/issues/490)). On a goal page shorter than 1,100 pt, each request takes one line (two when it's the only one), a chevron shows a cut-off request in full, and "Show N more" sits in the panel's header. With three long requests in an 850 pt window, the panel takes 112 pt instead of 222 pt. Taller windows look as before.
+
 ## 0.337.0
 
 - **Changing the theme no longer freezes ymux with a remote host** ([#486](https://github.com/yixunx/ymux/issues/486)). With a remote host connected, every theme or text-size change rebuilt the remote view and checked this Mac's file system for each worktree on the host. Paths under `/home` go through macOS's automounter, so with 36 remote worktrees this took about half a second each time. ymux now uses the host's links as they are. Rebuilding the remote view took about 0.2 ms instead of 400 ms in a test with 36 remote worktrees.

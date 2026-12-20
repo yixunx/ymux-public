@@ -9,12 +9,16 @@ struct NextSettingsView: View {
     /// The open tab, which `NextSettingsWindow.show(model:tab:)` can choose (#290).
     @ObservedObject var selection: SettingsSelection
     @State private var tidyingProjects = false
+    var paneHighlight = PaneHighlight()
     var body: some View {
         TabView(selection: $selection.tab) {
             general.frame(maxWidth: 640).tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
             ModelSettingsTab(model: model, refreshing: $selection.refreshingModels, provider: $selection.modelProvider).tabItem { Label("Models", systemImage: "cpu") }.tag(SettingsTab.models)
             Form {
                 Section("App icon") { AppIconSettings(model: model) }
+                Section("Keyboard navigation") {
+                    Toggle("Highlight the focused pane", isOn: paneHighlight.$enabled)
+                }
                 Section("Colors") { ThemeSettings(model: model) }
                 Section("Text size") { FontSizeSettings(model: model) }
                 Section("Discussion layout") { DiscussionWidthSettings(model: model) }

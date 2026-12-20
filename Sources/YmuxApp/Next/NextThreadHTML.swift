@@ -8,9 +8,9 @@ import YmuxProtocol
     /// A discussion page: the document shell plus one block per entry, so the
     /// page can be patched in place instead of reloaded (#121).
     struct Thread: Equatable {
-        let head: String
+        let head: Head
         let blocks: [DiscussionPatch.Block]
-        var html: String { head + "<main id=\"thread\">" + blocks.map(\.html).joined() + "</main><div id=\"end\"></div></body></html>" }
+        var html: String { head.html + "<main id=\"thread\">" + blocks.map(\.html).joined() + "</main><div id=\"end\"></div></body></html>" }
     }
 
     static func thread(_ model: any WorkspaceHost, goal: Goal, entries: [GoalLedgerEntry], discussion: GoalDiscussion) -> Thread {
@@ -268,19 +268,26 @@ import YmuxProtocol
     }
 
     static func document(_ body: String, theme: WorkspaceTheme, fontSize: Double = 15, maxWidth: Double? = nil) -> String {
-        head(theme: theme, fontSize: fontSize, maxWidth: maxWidth) + body + "<div id=\"end\"></div></body></html>"
+        head(theme: theme, fontSize: fontSize, maxWidth: maxWidth).html + body + "<div id=\"end\"></div></body></html>"
+    }
+
+    /// Only the color sheet can change without affecting layout or document policy.
+    struct Head: Equatable {
+        let colors: String
+        let base: String
+        var html: String { base + "<style id=\"thread-colors\">\(colors)</style></head><body>" }
     }
 
     /// Everything up to and including `<body>`; it changes only with appearance settings. With a
     /// math renderer (#317) it always carries its stylesheet and font source, page with math or
     /// not, so a reply that adds math is patched in and goal switches stay in place (#270).
-    static func head(theme: WorkspaceTheme, fontSize: Double = 15, maxWidth: Double? = nil) -> String {
+    static func head(theme: WorkspaceTheme, fontSize: Double = 15, maxWidth: Double? = nil) -> Head {
         let layout = maxWidth.map { "body{margin-inline:auto;max-width:\($0)px}" } ?? ""
-        return """
+        return Head(colors: palette(theme) + GoalMentionHTML.style(theme), base: """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: ymux-asset:\(LedgerMath.fontPolicy); style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'">
-        <style>html{font-size:\(Settings.textSize(fontSize, default: 15))px}\(css)\(InlineAppMarkup.css)\(palette(theme))\(GoalMentionHTML.style(theme))\(layout)\(LedgerMath.pageStyle)</style></head><body>
-        """
+        <style>html{font-size:\(Settings.textSize(fontSize, default: 15))px}\(css)\(InlineAppMarkup.css)\(layout)\(LedgerMath.pageStyle)</style>
+        """)
     }
 
     /// The user's theme overrides the default palette. Code blocks fall back to the

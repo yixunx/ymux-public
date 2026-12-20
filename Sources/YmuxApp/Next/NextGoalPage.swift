@@ -121,7 +121,7 @@ struct NextGoalPage: View {
             } else { baseDiscussion }
             VStack(spacing: 0) {
                 NeedsYouPanel(model: model, goal: goal, discussion: discussion, reveal: { reveal(.init(entryID: $0, action: $1), in: discussion) }, reply: reply,
-                              maxRowsHeight: max(120, pageHeight * 0.35)).id(goalID)
+                              pageHeight: pageHeight).id(goalID)
                 if goal.status != "done", !goal.checks.isEmpty { ScheduledChecksPanel(goal: goal, discuss: discuss, pollNow: { model.pollPullRequestWatchNow(goalID: goalID, checkID: $0.id) }, polling: model.view.pullRequestPollsRunning,
                                                                                          triggerApproval: { check in (model as? Coordinator).flatMap { c in check.scriptTrigger.map { c.resolve($0).word } } }, blockers: checkBlockers(goal), maxRowsHeight: max(100, pageHeight * 0.25)).id(goalID) }
                 notices(goal)
@@ -271,9 +271,14 @@ struct NeedsYouPanel: View {
     let discussion: GoalDiscussion
     let reveal: (String, String) -> Void
     let reply: (GoalActionSource) -> Void
-    var maxRowsHeight: CGFloat = .infinity
+    /// The goal page's height, which decides how much of it the panel takes (#490).
+    var pageHeight: CGFloat = .infinity
     @State private var rowsHeight: CGFloat = 0
+    @State private var width: CGFloat = .infinity
     @State private var showAll = false
+    /// Requests opened in place, and those cut off now (#490).
+    @State private var expanded: Set<GoalActionSource.ID> = []
+    @State private var cut: Set<GoalActionSource.ID> = []
     @State private var error: String?
     /// The action being rewritten in place (#159), and its draft text.
     @State private var editing: GoalActionSource.ID?
@@ -319,7 +324,8 @@ struct NeedsYouPanel: View {
         let hasRequests = !actions.isEmpty || !inputs.isEmpty || !problems.isEmpty
         if hasRequests || note != nil {
             let tint = theme.attentionPanelOpacity()
-            VStack(alignment: .leading, spacing: 8) {
+            let layout = NeedsYouLayout(pageHeight: pageHeight, rows: inputs.count + NeedsYouLayout.listed(actions.count, showAll: showAll), width: width)
+            VStack(alignment: .leading, spacing: layout.compact ? 6 : 8) {
                 if !problems.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: GoalSections.backgroundSymbol).font(.caption).foregroundStyle(theme.attentionColor)
@@ -345,22 +351,28 @@ struct NeedsYouPanel: View {
                     HStack(spacing: 6) {
                         Text("Needs you").font(.caption.weight(.semibold)).foregroundStyle(theme.attentionColor).textCase(.uppercase)
                         queuePlace.font(.caption).foregroundStyle(theme.secondaryTextColor)
+                        // In the header, so it doesn't take a line of its own (#490).
+                        if let more = NeedsYouLayout.moreButton(actions.count, showAll: showAll) {
+                            Spacer(minLength: 8)
+                            Button(more) { showAll.toggle() }.buttonStyle(.link).font(.caption).accessibilityIdentifier("needs-you-more")
+                        }
                     }
                 }
                 // Many questions or expanded actions scroll inside the panel instead of
                 // pushing the discussion off the page (#109).
-                let rows = VStack(alignment: .leading, spacing: 8) {
+                let rows = VStack(alignment: .leading, spacing: layout.rowSpacing) {
                     ForEach(inputs) { session in
-                        row(icon: "bubble.left.and.exclamationmark.bubble.right", text: workspaceView.agentName(session) + " is asking a question", context: nil) {
+                        row(icon: "bubble.left.and.exclamationmark.bubble.right", text: workspaceView.agentName(session) + " is asking a question", context: nil, lineLimit: layout.lineLimit) {
                             Button("Answer") { model.ui.openConversation(session.id) }.attentionProminent(theme)
                         }
                     }
-                    let visible = showAll ? actions : Array(actions.prefix(3))
+                    let visible = Array(actions.prefix(NeedsYouLayout.listed(actions.count, showAll: showAll)))
                     ForEach(visible) { source in
                         if editing == source.id { editRow(source) } else {
                         let denied = requests.denied[source.id]
                         let sourceID = source.goal.id == goal.id ? discussion.openActions.first { $0.action == source.action }?.sourceID : nil
-                        row(icon: "circle", text: source.action, actionGoalID: source.goal.id, context: source.goal.id == goal.id ? nil : "From subgoal · " + source.goal.title, open: {
+                        row(icon: "circle", text: source.action, actionGoalID: source.goal.id, context: source.goal.id == goal.id ? nil : "From subgoal · " + source.goal.title,
+                            lineLimit: layout.lineLimit, expandID: source.id, open: {
                             if let sourceID { reveal(sourceID, source.action) } else if source.goal.id != goal.id { model.ui.openGoalDiscussion(source.goal.id) }
                         }) {
                             Button { editText = source.action; editing = source.id; editFocused = true } label: { Image(systemName: "pencil") }
@@ -385,14 +397,11 @@ struct NeedsYouPanel: View {
                     }
                 }
                 ScrollView {
-                    rows.padding(.trailing, rowsHeight > maxRowsHeight ? 12 : 0)
+                    rows.padding(.trailing, rowsHeight > layout.maxRowsHeight ? 12 : 0)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(rowsHeight, maxRowsHeight))
-                if actions.count > 3 {
-                    Button(showAll ? "Show fewer" : "Show \(actions.count - 3) more") { showAll.toggle() }.buttonStyle(.link).font(.callout)
-                }
+                .frame(height: min(rowsHeight, layout.maxRowsHeight))
                 if let note, !noteCovered {
                     withButtons(HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
@@ -401,10 +410,11 @@ struct NeedsYouPanel: View {
                 }
                 if let error { Text(error).font(.caption).foregroundStyle(theme.dangerColor) }
             }
-            .padding(12)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .padding(.horizontal, 12).padding(.vertical, layout.verticalPadding)
             .background(RoundedRectangle(cornerRadius: 10).fill(theme.attentionColor.opacity(hasRequests ? tint.fill : 0)))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(hasRequests ? theme.attentionColor.opacity(tint.border) : theme.borderColor))
-            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 4)
+            .padding(.horizontal, 16).padding(.top, layout.compact ? 8 : 12).padding(.bottom, 4)
         }
     }
     /// A note and its buttons on one line while the note keeps room to be read; with more buttons
@@ -435,13 +445,21 @@ struct NeedsYouPanel: View {
                 .disabled(goal.reviewState == "sending")
         }
     }
-    private func row<Buttons: View>(icon: String, text: String, actionGoalID: String? = nil, context: String?, open: (() -> Void)? = nil, @ViewBuilder buttons: () -> Buttons) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+    /// A request's row. Its text takes `lineLimit` lines; with `expandID`, a cut-off request has a
+    /// chevron that shows all of it in place (#490).
+    private func row<Buttons: View>(icon: String, text: String, actionGoalID: String? = nil, context: String?, lineLimit: Int, expandID: GoalActionSource.ID? = nil,
+                                    open: (() -> Void)? = nil, @ViewBuilder buttons: () -> Buttons) -> some View {
+        let opened = expandID.map { expanded.contains($0) } ?? false
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: icon).font(.system(size: 11)).foregroundStyle(theme.attentionColor)
             VStack(alignment: .leading, spacing: 2) {
                 if let context { Text(context).font(.caption).foregroundStyle(.secondary) }
                 // Actions are Markdown; their safe links open on click (#187).
-                Group { if actionGoalID != nil { GoalMentionText(text, model: model) } else { Text(verbatim: text) } }.lineLimit(3).textSelection(.enabled)
+                CutOffText(words: Group { if actionGoalID != nil { GoalMentionText(text, model: model) } else { Text(verbatim: text) } }, lineLimit: opened ? nil : lineLimit) { isCut in
+                    guard let expandID else { return }
+                    if isCut { cut.insert(expandID) } else { cut.remove(expandID) }
+                }
+                    .textSelection(.enabled)
                     .tint(theme.linkColor) // Links in the text; the app's tint is the accent.
                     .environment(\.openURL, OpenURLAction { url in
                         if ReviewLinks.open(url) { return .handled }
@@ -458,6 +476,14 @@ struct NeedsYouPanel: View {
             // Expose the row's action to VoiceOver.
             .accessibilityAddTraits(open == nil ? [] : .isButton)
             .accessibilityAction { open?() }
+            if let expandID, opened || cut.contains(expandID) {
+                Button { if opened { expanded.remove(expandID) } else { expanded.insert(expandID) } } label: {
+                    Image(systemName: opened ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(.borderless).foregroundStyle(theme.secondaryTextColor)
+                .help(opened ? "Show less of this request" : "Show all of this request")
+                .accessibilityLabel(opened ? "Show less" : "Show all").accessibilityIdentifier("needs-you-expand")
+            }
             HStack(spacing: 6) { buttons() }.controlSize(.small)
         }
     }
@@ -804,8 +830,7 @@ struct NextComposer: View, Equatable {
             .frame(height: expanded ? editorHeight : max(30, fontSize * 1.4 + 10))
             .padding(4)
             .background(RoundedRectangle(cornerRadius: 8).fill(theme.surfaceColor))
-            // The box's own accent border is its focus outline.
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? theme.focusColor.opacity(0.85) : theme.borderColor, lineWidth: focused ? 2 : 1))
+            .overlay(ReplyBoxBorder(focused: focused))
             .keyboardRegion(.reply, outline: false, sendDictation: { send(dictated: $0) })
             .animation(.easeOut(duration: 0.15), value: expanded)
             HStack(spacing: 10) {
@@ -1050,5 +1075,24 @@ private struct ComposerTargetMenu: View {
         .menuStyle(.borderlessButton).fixedSize()
         .tint(theme.linkColor) // A choice, not the primary action.
         .help(agent == nil ? "Recorded in the discussion; the lead agent reads it" : "Sent straight to this agent's conversation; not recorded in the discussion")
+    }
+}
+
+/// Text cut to `lineLimit` lines that says whether anything was cut off (#490): a hidden copy laid
+/// out whole at the same width gives the height to compare with.
+private struct CutOffText<Words: View>: View {
+    let words: Words
+    let lineLimit: Int?
+    let cutOff: (Bool) -> Void
+    @State private var shown: CGFloat = 0
+    @State private var full: CGFloat = 0
+    var body: some View {
+        words.lineLimit(lineLimit)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
+            .background(alignment: .topLeading) {
+                words.lineLimit(nil).fixedSize(horizontal: false, vertical: true).hidden().accessibilityHidden(true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full = $0 }
+            }
+            .onChange(of: NeedsYouLayout.isCut(full: full, shown: shown), initial: true) { _, isCut in cutOff(isCut) }
     }
 }

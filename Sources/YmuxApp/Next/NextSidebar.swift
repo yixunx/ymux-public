@@ -118,30 +118,6 @@ struct SidebarSheetHosts: ViewModifier {
     @Published var expanded: Set<String> = []
 }
 
-/// Goes into Inbox mode (#376): how many things need you, and the way in.
-struct InboxNavRow: View {
-    @ObservedObject var inbox: InboxController
-    let enter: () -> Void
-    @Environment(\.workspaceTheme) private var theme
-    var body: some View {
-        // Every host's, added up when one of them changes (`SidebarCounts`).
-        let count = RemoteHosts.shared.counts.inbox
-        Button(action: enter) {
-            Label {
-                HStack(spacing: 4) {
-                    Text("Inbox")
-                    Spacer(minLength: 4)
-                    if count > 0 { Text(count > 99 ? "99+" : String(count)).font(.caption).monospacedDigit().foregroundStyle(theme.attentionColor).frame(minWidth: 14, minHeight: 14) }
-                }
-            } icon: { Color.clear.frame(width: 20, height: 16).overlay(Image(systemName: "tray").foregroundStyle(theme.secondaryTextColor)) }.frame(minHeight: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).help("One thing at a time: what needs you, next to its goal (⇧⌘I)")
-        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityIdentifier("inbox-entry")
-        .sidebarCaptureID("dest:inbox")
-    }
-}
-
 /// The sections' headers, which the outline's header rows (`SidebarOutline`) and the goal page share.
 enum GoalSections {
     static let backgroundSymbol = "rectangle.stack"
@@ -202,57 +178,6 @@ struct SidebarGoalRow: View {
 
 /// One goal in the sidebar. It shows only its summary, so it redraws only when
 /// that summary changes.
-/// The Goal manager's (#280) and Quick chat's (#303) sidebar rows, marked as a goal's row is
-/// (`NextGoalRow`): the icon in the working color with a play mark while it works, and an
-/// unread dot and a semibold title when it answered since you looked.
-/// Scheduled goals, with the number of script triggers waiting for the user's approval on
-/// every host (`SidebarCounts`): it redraws when that number changes, not with the sidebar.
-struct ScheduledGoalsNavRow: View {
-    var body: some View {
-        let pending = RemoteHosts.shared.counts.scheduled
-        DiscussionNavRow(title: "Scheduled goals", symbol: NavigationTarget.scheduledGoalsIcon, running: false, unseen: false, inboxCount: pending,
-                         countHelp: "\(pending) trigger\(pending == 1 ? "" : "s") waiting for your approval")
-            .help(pending > 0 ? "Goals ymux creates at times you choose, and \(pending) trigger\(pending == 1 ? "" : "s") waiting for your approval" : "Goals ymux creates at times you choose")
-    }
-}
-
-struct DiscussionNavRow: View {
-    @Environment(\.workspaceTheme) private var theme
-    let title: String
-    let symbol: String
-    let running: Bool
-    let unseen: Bool
-    var inboxCount = 0
-    /// The count's tooltip; the goal manager's inbox by default.
-    var countHelp: String?
-    var body: some View {
-        Label {
-            HStack(spacing: 4) {
-                Text(title).fontWeight(unseen || inboxCount > 0 ? .semibold : nil)
-                Spacer(minLength: 4)
-                if inboxCount > 0 {
-                    Text(inboxCount > 99 ? "99+" : String(inboxCount)).font(.caption).monospacedDigit()
-                        .foregroundStyle(theme.unreadColor).frame(minWidth: 14, minHeight: 14)
-                        .help(countHelp ?? "\(inboxCount) messages waiting for the goal manager. Talk to it to have it read them.")
-                } else if unseen {
-                    Circle().fill(theme.unreadColor).frame(width: 8, height: 8).frame(width: 14, height: 14)
-                        .help(title + " answered since you last looked")
-                }
-            }
-        } icon: {
-            Color.clear.frame(width: 20, height: 16).overlay(
-                Image(systemName: symbol).foregroundStyle(running ? AnyShapeStyle(theme.workingColor) : AnyShapeStyle(theme.secondaryTextColor))
-                    .overlay(alignment: .topTrailing) {
-                        if running { Image(systemName: "play.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(theme.workingColor).offset(x: 5, y: -4) }
-                    })
-        }
-        .frame(minHeight: 22)
-        .help(running ? title + " is working" : "")
-        .accessibilityElement(children: .combine)
-        .accessibilityValue((inboxCount > 0 ? "\(inboxCount) inbox messages waiting, " : "") + (unseen ? "Unread, " : "") + (running ? "Working" : ""))
-    }
-}
-
 struct NextGoalRow: View, Equatable {
     @Environment(\.workspaceTheme) private var theme
     let goal: GoalSummary
