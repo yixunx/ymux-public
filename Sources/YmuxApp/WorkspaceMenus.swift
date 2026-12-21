@@ -8,7 +8,7 @@ import YmuxMac
 /// the current goal and agent in `validateCommand(_:)`.
 enum MenuCommand: String {
     case focusSidebar, focusDiscussion, focusCanvas, focusArtifacts, focusAgent, focusReply
-    case nextNeedsYou, previousNeedsYou, inboxToggle, inboxSnooze, back, forward, goTo, newGoalOptions
+    case nextNeedsYou, previousNeedsYou, inboxToggle, inboxSnooze, back, forward, goTo, openGoalManager, newGoalOptions
     case toggleGoalDone, chooseReplyTarget, completeReplyTarget, askAside, requestUpdate, showLead
     case rename, toggleReviewHidden, snoozePreset, snoozeCustom, resume, projects, moveUnder, changeIcon, moveUp, moveDown, newGoalInProject, openGoalInObsidian
     case interrupt, previousTab, nextTab, details, inbox, changeModel, togglePin
@@ -52,6 +52,7 @@ extension AppDelegate {
         edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z").keyEquivalentModifierMask = [.command, .shift]
         edit.addItem(.separator())
         for (title, action, key) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] { edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: key) }
+        edit.addItem(withTitle: "Paste as Text", action: #selector(NSTextView.pasteAsPlainText(_:)), keyEquivalent: "v").keyEquivalentModifierMask = [.command, .option, .shift]
         edit.addItem(.separator())
         // A focused terminal searches its scrollback; otherwise AppDelegate's
         // fallbacks route to the workspace page or the review file editor.
@@ -178,7 +179,8 @@ extension AppDelegate {
             createGoal.keyEquivalent = "n"
             if active { nextGoal.keyEquivalent = "n" }
         }
-        for (title, action) in [("Goal manager", #selector(showManager)), ("Reconnect Codex", #selector(reconnectCodex)), ("New manager…", #selector(newManager)), ("New worker…", #selector(newWorker))] {
+        workspace.addItem(item("Open Goal manager", .openGoalManager, "g", [.command, .option]))
+        for (title, action) in [("Show Goal manager in panel", #selector(showManager)), ("Reconnect Codex", #selector(reconnectCodex)), ("New manager…", #selector(newManager)), ("New worker…", #selector(newWorker))] {
             let item = workspace.addItem(withTitle: title, action: action, keyEquivalent: ""); item.target = self
             // In the agent panel, beside the page (#398).
             if action == #selector(showManager) { item.keyEquivalent = "m"; item.keyEquivalentModifierMask = [.command, .shift] }
@@ -230,6 +232,7 @@ extension AppDelegate {
         case .back: commands.send(.history(forward: false))
         case .forward: commands.send(.history(forward: true))
         case .goTo: showQuickSwitcher()
+        case .openGoalManager: commands.send(.goalManagerPage)
         case .newGoalOptions: NotificationCenter.default.post(name: .newGoalOptions, object: nil)
         case .toggleGoalDone:
             // On a review (#309), the review is what's marked done.
@@ -321,6 +324,7 @@ extension AppDelegate {
         let keyboard = commands.keyboard
         switch command {
         case .focusSidebar, .focusAgent, .focusCanvas, .goTo: return true
+        case .openGoalManager: return model.view.topManager != nil
         case .newGoalOptions: return commands.destination == .newGoal
         case .focusDiscussion: return commands.destination != nil && commands.destination != .overview
         case .focusReply:
@@ -474,15 +478,15 @@ extension AppDelegate {
     private var panel: NSPanel?
     static let sections: [(String, [(String, String)])] = [
         ("Go", [("⌘1", "Sidebar (also brings the window forward)"), ("⌘2 · ⌥⌘1", "Discussion"), ("⌘3 · ⌥⌘2", "Canvas (Overview outside a goal)"), ("⌘4 · ⌥⌘3", "Artifacts"), ("⌥⌘4", "The goal's first review"), ("⌘5", "Agent terminal"), ("⌘R", "Reply box, answering the goal's first request"),
-                ("⌘J · ⇧⌘J", "Next / previous thing that needs you"), ("⌘[ · ⌘] · ⌘← · ⌘→", "Back / forward through goals, tabs, reviews and their steps (⌘← ⌘→ not while typing)"), ("⌘P", "Go to a goal, project, agent or page")]),
+                ("⌘J · ⇧⌘J", "Next / previous thing that needs you"), ("⌘[ · ⌘] · ⌘← · ⌘→", "Back / forward through goals, tabs, reviews and their steps (⌘← ⌘→ not while typing)"), ("⌘P", "Go to a goal, project, agent or page"), ("⌥⌘G", "Open the Goal manager page")]),
         ("New goal", [("⌃Tab", "Between the title or context and the Project / Model / Next-action chips"), ("Tab · ⇧Tab · ← →", "Next / previous chip"),
                       ("↩ · Space · ↓", "Open the chip's picker or menu"), ("Esc", "Back to the text"), ("Tab · ⇧Tab", "From Next action into \"What do you need to do first?\" and back"), ("⌘↩", "Create")]),
         ("Goal", [("⇧⌘D", "Mark goal done / reopen"), ("⌘D", "Mark the reply's request done"), ("⇧⌘K", "Ask aside"), ("⌥⌘↑ · ⌥⌘↓", "Move goal up / down (sidebar focused)"), ("⌘N", "New goal outside Inbox")]),
-        ("Reply box", [("⌘↩", "Send"), ("⌘R", "Answer the next request, then none, then the first again"), ("Esc", "Back to where you were; the draft stays"), ("⌘J", "Next request, keeping this draft")]),
+        ("Reply box", [("⌘↩", "Send"), ("⌥⇧⌘V", "Paste as text, even for a long paste"), ("⌘R", "Answer the next request, then none, then the first again"), ("Esc", "Back to where you were; the draft stays"), ("⌘J", "Next request, keeping this draft")]),
         ("Inbox", [("⇧⌘I", "One goal at a time: everything it needs from you, next to its page; again to leave it"), ("⌘N · ⌘J", "Next goal; one with something open goes to the end of the queue"), ("⌘B · ⇧⌘J", "Previous goal, including handled ones"), ("⌘N · ⌘B · ⌘J · ⇧⌘J", "On another goal or page: back to the Inbox item that was paused"), ("⌘[ · ⌘←", "Back through visited pages and cards, then leave Inbox"), ("⌘] · ⌘→", "Forward through Inbox history while Inbox is open"), ("⌘D", "Done, with Undo for a few seconds, then the goal's next request; of several reviews, approves the one on the page"), ("⌘1, then ↑ ↓ · ↩", "Choose one of the goal's requests, or of a request's reviews"),
                    ("⇧⌘S", "Snooze its goal"), ("⌥⌘N", "New goal in the agent panel, a side goal of the item's goal"), ("⌥⌘O", "Open the goal you just made from the item"), ("⌃⌘S", "Collapse the card to a bar, or bring it back"), ("Esc", "Leave Inbox mode (not while typing)")]),
         ("Review", ReviewShortcuts.list.filter { $0.0 != "⌥⌘4" }),
-        ("Agent", [("⌘.", "Interrupt"), ("⇧⌘M", "The goal manager in the agent panel, beside the page; Esc goes back"), ("⇧⌘[ · ⇧⌘]", "Previous / next agent tab"), ("↑ ↓ · ↩", "Choose and submit an agent's question or approval")]),
+        ("Agent", [("⌘.", "Interrupt"), ("⇧⌘M", "Show Goal manager in the panel beside this page (Esc to return)"), ("⇧⌘[ · ⇧⌘]", "Previous / next agent tab"), ("↑ ↓ · ↩", "Choose and submit an agent's question or approval")]),
         ("Window", [("⇧⌘N", "New window (also in the Dock icon's menu)")]),
         ("View", [("⌃⌘S", "Show or hide the sidebar"), ("⌥⌘I", "Show or hide the agent panel"), ("⌘+ · ⌘− · ⌘0", "Zoom the canvas in, out, to fit")]),
         ("Help", [("⇧⌘/", "Search the menus"), ("⌘/", "This list")]),

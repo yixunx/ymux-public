@@ -28,8 +28,8 @@ struct GoalCommentEditor: View {
                 LedgerWebView(html: LedgerMarkdown.document(LedgerMarkdown.render(text), theme: workspaceView.state.settings.workspaceTheme, fontSize: workspaceView.state.settings.discussionTextSize), assetDirectory: model.goalLedgerURL(goalID)?.deletingLastPathComponent(), identity: "edit-" + entry.id, entryCount: 0, onLink: { LocalLinks.openGoalLink($0, model: model, goalID: goalID) }, mentionHost: model, onAction: { _, _, _ in }).frame(minHeight: 220)
             } else {
                 // Takes pasted, dropped and attached files as the reply box does (#325).
-                AttachmentTextEditor(text: $text, focused: $focused, fontSize: workspaceView.state.settings.discussionTextSize, label: "Edit comment Markdown", handle: attachmentEditor, attachmentPaste: { board in
-                    do { let result = try model.importGoalLedgerPasteboard(goalID, pasteboard: board); error = nil; return result }
+                AttachmentTextEditor(text: $text, focused: $focused, fontSize: workspaceView.state.settings.discussionTextSize, label: "Edit comment Markdown", handle: attachmentEditor, attachmentPaste: { paste in
+                    do { let result = try model.importGoalLedgerPasteboard(goalID, pasteboard: paste.board, reply: paste.reply); error = nil; return result }
                     catch { self.error = error.localizedDescription; throw error }
                 })
                 .frame(minHeight: 220)
@@ -180,11 +180,15 @@ struct LedgerWebView: NSViewRepresentable {
     func makeCoordinator() -> Bridge { Bridge() }
     func makeNSView(context: Context) -> LedgerStack {
         PerfMarks.mark("web.make.begin"); defer { PerfMarks.mark("web.make.end") }
-        return LedgerStack(bridge: context.coordinator, spare: handle != nil)
+        // A goal page switches goals in its spare (#270); every discussion uses one for themes (#496).
+        return LedgerStack(bridge: context.coordinator, spare: patchable != nil)
     }
     func updateNSView(_ stack: LedgerStack, context: Context) {
         if let handle { handle.stack = stack }
         stack.appPage = apps
+        // A theme change whose page is ready in the spare view (#496), shown in the update that
+        // changes the rest of the window.
+        if let patchable { ThemeChange.flip(stack, identity: identity, head: patchable.head, blocks: patchable.blocks) }
         // A goal switch whose page is ready in the spare view (#270): show it in this update,
         // the one that changes the rest of the window, so they change in the same frame.
         if let patchable, let spare = stack.spareBridge, spare.ready, spare.identity == identity, spare.head == patchable.head, spare.blocks == patchable.blocks {
@@ -226,7 +230,7 @@ struct LedgerWebView: NSViewRepresentable {
             bridge.mentions.show(html, on: mentionHost, in: view)
             bridge.patches += 1
             let generation = bridge.patches
-            if appended, revealNewEntry, let window = stack.window {
+            if appended, revealNewEntry || incoming != nil, let window = stack.window {
                 bridge.replyViewport = (stack.convert(stack.bounds, to: nil).maxY, window.frame.size)
             }
             let expand = bridge.pendingExpand; bridge.pendingExpand = nil
@@ -330,6 +334,7 @@ struct LedgerWebView: NSViewRepresentable {
         var onChoice: ((String, Int, [String]) -> Void)?
         var replyViewport: (top: CGFloat, windowSize: CGSize)?
         var replyPlacement = 0
+        weak var replyClip: CALayer?
         var onAction: ((String, String, String) -> Void)?
         var onFindEdge: ((Int) -> Void)?
         var fetchAsset: (@MainActor (String) async -> Bool)?
@@ -556,7 +561,7 @@ final class LedgerStack: NSView {
         #endif
     }()
     /// Waits for a WebKit commit. The callers also set a deadline for covered windows.
-    fileprivate static func afterPresentation(_ view: WKWebView, then: @escaping () -> Void) {
+    static func afterPresentation(_ view: WKWebView, then: @escaping () -> Void) {
         let selector = NSSelectorFromString("_doAfterNextPresentationUpdate:")
         if presentationCallback, view.responds(to: selector) {
             let block: @convention(block) () -> Void = { then() }
@@ -576,15 +581,25 @@ final class LedgerStack: NSView {
             if (oldValue == nil) != (appPage == nil) || oldValue.map({ Set($0.apps.keys) }) != appPage.map({ Set($0.apps.keys) }) { requestSlots() }
         }
     }
+    /// The stacks with spare views, for theme changes (#496).
+    private static let all = NSHashTable<LedgerStack>.weakObjects()
+    /// Those in windows on screen. A covered window may not draw, so its pages would never be ready.
+    static var onScreen: [LedgerStack] {
+        all.allObjects.filter { $0.window?.occlusionState.contains(.visible) == true && !$0.isHiddenOrHasHiddenAncestor }
+    }
     init(bridge: LedgerWebView.Bridge, spare wantsSpare: Bool) {
         currentBridge = bridge
         current = ReadOnlyWebView(frame: .zero, configuration: Self.configuration(bridge, store: store, listener: listener))
         super.init(frame: .zero)
+        clipsToBounds = true
         overlay.frame = bounds; overlay.autoresizingMask = [.width, .height]
         addSubview(overlay)
         add(current, bridge: bridge)
         listener.stack = self
-        if wantsSpare { bridge.onLoaded = { [weak self] in self?.refreshSpare() } }
+        if wantsSpare {
+            bridge.onLoaded = { [weak self] in self?.refreshSpare() }
+            Self.all.add(self)
+        }
     }
     /// Receives messages from the app's scripts in the two discussion views.
     final class PageListener: NSObject, WKScriptMessageHandler {
@@ -603,23 +618,42 @@ final class LedgerStack: NSView {
         currentBridge.onChoice?(fields[1], index, Array(fields.dropFirst(3)))
     }
 
-    /// When Needs You shrinks, AppKit moves the last painted frame up before
-    /// WebKit can paint the patched page at its new scroll position. Give WebKit
-    /// the new size immediately, but keep that frame at its old window position
-    /// until the resize is presented. Growing at the composer edge needs no offset.
+    /// When Needs You opens or closes, size WebKit immediately but keep the
+    /// previous frame at its window position until the new frame is presented.
+    /// Changes at the composer edge alone need no offset.
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         super.resizeSubviews(withOldSize: oldSize)
         let bridge = currentBridge
         guard let previous = bridge.replyViewport, previous.windowSize == window?.frame.size,
-              bounds.width == oldSize.width, bounds.height > oldSize.height else { return }
-        let rise = convert(bounds, to: nil).maxY - previous.top
-        guard rise > 0 else { return }
-        current.setFrameOrigin(NSPoint(x: 0, y: -rise))
+              bounds.width == oldSize.width, bounds.height != oldSize.height else { return }
+        let offset = previous.top - convert(bounds, to: nil).maxY
+        guard offset != 0 else { return }
+        if offset > 0 {
+            // The stack clips the top under the new panel. WebKit's viewport layer
+            // already has the smaller size and would also cut off the old bottom.
+            if bridge.replyClip == nil {
+                bridge.replyClip = current.layer?.sublayers?.first { $0.frame == current.bounds && $0.masksToBounds }
+                bridge.replyClip?.masksToBounds = false
+            }
+            // After the patch, a new post still below the viewport means the reader
+            // stayed in history. Keep that text at its window position. A followed
+            // post (including a tall one opened at its start) needs no adjustment.
+            let delta = offset - current.frame.minY
+            current.evaluateJavaScript("""
+                if (document.querySelector('#thread > :last-child')?.getBoundingClientRect().top >= innerHeight) {
+                    if (window.__ymuxPin) window.__ymuxPin.end = false;
+                    window.scrollBy(0,\(delta));
+                }
+                """, completionHandler: nil)
+        }
+        current.setFrameOrigin(NSPoint(x: 0, y: offset))
         bridge.replyPlacement += 1
         let ticket = bridge.replyPlacement
         let finish = { [weak bridge, weak current] in
             guard let bridge, bridge.replyPlacement == ticket else { return }
             bridge.replyPlacement += 1
+            bridge.replyClip?.masksToBounds = true
+            bridge.replyClip = nil
             current?.setFrameOrigin(.zero)
         }
         Self.afterPresentation(current, then: finish)
@@ -661,6 +695,17 @@ final class LedgerStack: NSView {
         if window == nil { overlay.clear() } else { requestSlots() }
     }
     required init?(coder: NSCoder) { fatalError() }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        followAppearance()
+    }
+    /// A theme change between light and dark shows its page in the new appearance before the
+    /// window has it (#496). Once the window has it too, the views inherit it again.
+    func followAppearance() {
+        for view in [current, spare].compactMap({ $0 }) where view.appearance?.isDark == effectiveAppearance.isDark {
+            view.appearance = nil
+        }
+    }
     override func accessibilityChildren() -> [Any]? { [current] }
     private static func configuration(_ bridge: LedgerWebView.Bridge, store: WKWebsiteDataStore, listener: PageListener) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
@@ -711,13 +756,15 @@ final class LedgerStack: NSView {
     /// when the spare isn't ready for it.
     func prepare(identity: String, thread: NextThreadHTML.Thread, entryCount: Int, assets: URL?, host: (any WorkspaceHost)? = nil, then: @escaping () -> Void) -> Bool {
         guard let spare, let bridge = spareBridge, window != nil, !isHiddenOrHasHiddenAncestor else { return false }
+        ThemeChange.release(self)
         bridge.ready = false; bridge.assets = assets; bridge.mentionHost = host
         spare.alphaValue = 0; spare.isHidden = false
         return bridge.switchInPlace(spare, identity: identity, head: thread.head, blocks: thread.blocks, html: thread.html, entryCount: entryCount,
                                     anchor: nil, bottom: true) { [weak bridge] in bridge?.ready = true; then() }
     }
-    /// Shows the spare's prepared page and hides the other view, which becomes the spare.
-    func flip() {
+    /// Shows the spare's prepared page and hides the other view, which becomes the spare. `now`
+    /// (a theme change) shows it in this update; a goal switch waits for the new goal's layout.
+    func flip(now: Bool = false) {
         guard let spare, let bridge = spareBridge else { return }
         let old = current, oldBridge = currentBridge
         let focused = window?.firstResponder === old
@@ -727,7 +774,7 @@ final class LedgerStack: NSView {
         oldBridge.mentions.stop()
         current.isSpare = false; current.isHidden = false
         old.isSpare = true; old.alphaValue = 0; old.isHidden = true
-        bridge.hide(current); bridge.show(current, preparedSize: current.bounds.size)
+        bridge.hide(current); bridge.show(current, now: now, preparedSize: current.bounds.size)
         if focused { window?.makeFirstResponder(current) }
         // The shown page changed: its apps are the new page's.
         overlay.clear(); requestSlots()

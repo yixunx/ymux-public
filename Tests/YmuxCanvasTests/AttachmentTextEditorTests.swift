@@ -38,7 +38,7 @@ import XCTest
         window.contentView?.addSubview(view)
         XCTAssertFalse(view.acceptableDragTypes.contains(.png), "no import, no image drops")
         var imported: [NSPasteboard] = []
-        view.attachmentPaste = { board in imported.append(board); return board.availableType(from: [.fileURL, .png]) == nil ? nil : "[notes.txt](assets/x/notes.txt)" }
+        view.attachmentPaste = { paste in imported.append(paste.board); return paste.board.availableType(from: [.fileURL, .png]) == nil ? nil : "[notes.txt](assets/x/notes.txt)" }
         XCTAssertTrue(Set(view.acceptableDragTypes).isSuperset(of: [.fileURL, .png, .tiff]), "\(view.acceptableDragTypes)")
         view.string = "before after"
 
@@ -68,7 +68,7 @@ import XCTest
         let text = NSPasteboard.withUniqueName(); defer { text.releaseGlobally() }
         text.clearContents(); text.setString("words", forType: .string)
         imported = []
-        view.attachmentPaste = { board in imported.append(board); return nil }
+        view.attachmentPaste = { paste in imported.append(paste.board); return nil }
         _ = view.performDragOperation(FakeDrop(text, at: .zero))
         XCTAssertTrue(imported.isEmpty)
         XCTAssertFalse(view.dropAttachments(from: text, at: 0))

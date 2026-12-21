@@ -53,6 +53,23 @@ final class ReviewAttachmentTests: XCTestCase {
     /// The path inside `markdown`'s `(assets/…)` link.
     private func target(_ markdown: String) -> String { String(markdown.split(separator: "(").last!.dropLast()) }
 
+    #if os(macOS)
+    @MainActor func testLongTextPasteReachesLeadAsAReadableFile() throws {
+        let s = try fixture(); defer { s.cleanup() }
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        let text = String(repeating: "日志 🧑🏽‍💻\r\n", count: 9000) + "end  "
+        board.setString(text, forType: .string)
+        let link = try XCTUnwrap(s.c.importGoalLedgerPasteboard(s.goal.id, pasteboard: board))
+        XCTAssertTrue(link.hasPrefix("[Pasted.txt](assets/\(s.goal.id)/"))
+        try s.c.postGoalLedgerReply(s.goal.id, text: "Explain this:\n" + link, action: nil, clearDraft: true)
+        let path = s.assets.appendingPathComponent(target(link)).path
+        let delivered = try prompt(s).text
+        XCTAssertTrue(delivered.contains(path))
+        XCTAssertFalse(delivered.contains("日志"))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), Data(text.utf8))
+    }
+    #endif
+
     @MainActor func testPastedFilesReachTheLeadAsPathsInCommentsRepliesAndTools() async throws {
         let s = try fixture(); defer { s.cleanup() }
         // What pasting a picture and a file into the box inserts (the discussion's importer).

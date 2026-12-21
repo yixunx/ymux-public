@@ -69,6 +69,7 @@ struct SidebarSectionState: Equatable {
 enum SidebarRow: Equatable {
     /// The top buttons, in one row of their own (#489).
     case navigation(SidebarNavSpec)
+    case manager, quickChat
     /// A question from an agent outside any goal.
     case question(Session.Ref)
     case header(SidebarHeader)
@@ -80,6 +81,8 @@ enum SidebarRow: Equatable {
 
     var destination: Destination? {
         switch self {
+        case .manager: return .manager
+        case .quickChat: return .quickChat
         case .goal(let goal): return .goal(goal.id)
         case .review(let review): return .review(goal: review.goalID, guide: review.review.id)
         // Its buttons select their pages themselves; the row itself never is.
@@ -88,27 +91,24 @@ enum SidebarRow: Equatable {
     }
 }
 
-enum SidebarNav: Hashable {
-    case inbox, overview, manager, newGoal, quickChat, scheduled
+enum SidebarNav: CaseIterable, Hashable {
+    case inbox, overview, newGoal, scheduled
     var destination: Destination? {
         switch self {
         case .inbox: return nil
         case .overview: return .overview
-        case .manager: return .manager
         case .newGoal: return .newGoal
-        case .quickChat: return .quickChat
         case .scheduled: return .scheduledGoals
         }
     }
 }
 
-/// The top buttons (#489), and which of them is the page the window shows.
+/// The four top buttons, and which of them is the page the window shows.
 struct SidebarNavSpec: Equatable {
-    let items: [SidebarNav]
+    let items = SidebarNav.allCases
     let selected: SidebarNav?
-    init(items: [SidebarNav], selected: Destination?) {
-        self.items = items
-        self.selected = selected == nil ? nil : items.first { $0.destination == selected }
+    init(selected: Destination?) {
+        self.selected = selected.flatMap { page in SidebarNav.allCases.first { $0.destination == page } }
     }
     /// The pages the keyboard steps through, in order: every button but Inbox.
     var destinations: [Destination] { items.compactMap(\.destination) }
@@ -209,10 +209,9 @@ struct SidebarSpec {
 
     func specs() -> [SidebarSpec] {
         let projection = model.projection
-        var navs: [SidebarNav] = [.inbox, .overview]
-        if projection.hasTopManager { navs.append(.manager) }
-        navs += [.newGoal, .quickChat, .scheduled]
-        var specs = [SidebarSpec(id: "navigation", row: .navigation(SidebarNavSpec(items: navs, selected: selected)))]
+        var specs = [SidebarSpec(id: "navigation", row: .navigation(SidebarNavSpec(selected: selected)))]
+        if projection.hasTopManager { specs.append(SidebarSpec(id: "nav:manager", row: .manager)) }
+        specs.append(SidebarSpec(id: "nav:quickChat", row: .quickChat))
         if !projection.unfiledInputSessions.isEmpty {
             specs.append(header(.questions, nil, .collapsible("questions"),
                                 children: projection.unfiledInputSessions.map { SidebarSpec(id: "q:" + $0.id, row: .question($0)) }))
@@ -740,6 +739,7 @@ struct SidebarSpec {
         guard let item = item as? SidebarOutlineItem else { return Self.minimumRowHeight }
         switch item.row {
         case .header: return Self.headerHeight
+        case .manager, .quickChat: return 30
         case .review, .emptyGroup, .showMore: return Self.minimumRowHeight
         case .goal, .question, .navigation: return measure(item)
         }
@@ -785,7 +785,7 @@ struct SidebarSpec {
 
     private func navigationGrid(_ spec: SidebarNavSpec) -> SidebarNavGrid? {
         guard let inputs else { return nil }
-        return SidebarNavGrid(spec: spec, model: inputs.model, inbox: inputs.inbox, enterInbox: inputs.enterInbox,
+        return SidebarNavGrid(spec: spec, inbox: inputs.inbox, enterInbox: inputs.enterInbox,
                               select: { [weak self] in self?.select($0) })
     }
 
@@ -853,6 +853,11 @@ struct SidebarSpec {
         case .navigation(let spec):
             guard let grid = navigationGrid(spec) else { return AnyView(EmptyView()) }
             body = AnyView(grid)
+        case .manager:
+            body = AnyView(ManagerNavRow(model: inputs.model).sidebarCaptureID("dest:manager"))
+        case .quickChat:
+            body = AnyView(QuickChatNavRow(model: inputs.model).sidebarCaptureID("dest:quickChat")
+                .help("A goal-free agent for quick questions"))
         case .question(let session):
             let model = inputs.model
             body = AnyView(Button { model.ui.openConversation(session.id) } label: { SidebarQuestionLabel(title: session.title) }

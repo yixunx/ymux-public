@@ -444,6 +444,19 @@ struct InboxProgress: View {
     }
 }
 
+struct InboxScopeLabel: View {
+    let title: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).fixedSize()
+        }
+        .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
 private struct InboxHeading: View {
     let scope: InboxSession.Scope?
     let scopes: [InboxSession.Scope]
@@ -467,11 +480,11 @@ private struct InboxHeading: View {
                     }
                 }.pickerStyle(.inline)
             } label: {
-                // A borderless menu puts a separate symbol before its title.
-                Text(scopeTitle + " ⌄").lineLimit(1)
+                InboxScopeLabel(title: scopeTitle)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden)
-            .font(.callout).foregroundStyle(theme.secondaryTextColor)
+            // The borderless style moves a separate symbol ahead of the title.
+            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
+            .foregroundStyle(theme.accentColor)
             .help("Inbox scope: " + scopeTitle)
             .accessibilityLabel("Inbox scope: " + scopeTitle)
             .accessibilityIdentifier("inbox-scope-menu")

@@ -276,6 +276,8 @@ import YmuxProtocol
         let colors: String
         let base: String
         var html: String { base + "<style id=\"thread-colors\">\(colors)</style></head><body>" }
+        /// This head in `theme`'s colors, as `head(theme:)` makes it with the same layout settings.
+        @MainActor func recolored(_ theme: WorkspaceTheme) -> Head { Head(colors: NextThreadHTML.colors(theme), base: base) }
     }
 
     /// Everything up to and including `<body>`; it changes only with appearance settings. With a
@@ -283,12 +285,14 @@ import YmuxProtocol
     /// not, so a reply that adds math is patched in and goal switches stay in place (#270).
     static func head(theme: WorkspaceTheme, fontSize: Double = 15, maxWidth: Double? = nil) -> Head {
         let layout = maxWidth.map { "body{margin-inline:auto;max-width:\($0)px}" } ?? ""
-        return Head(colors: palette(theme) + GoalMentionHTML.style(theme), base: """
+        return Head(colors: colors(theme), base: """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: ymux-asset:\(LedgerMath.fontPolicy); style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'">
         <style>html{font-size:\(Settings.textSize(fontSize, default: 15))px}\(css)\(InlineAppMarkup.css)\(layout)\(LedgerMath.pageStyle)</style>
         """)
     }
+
+    private static func colors(_ theme: WorkspaceTheme) -> String { palette(theme) + GoalMentionHTML.style(theme) }
 
     /// The user's theme overrides the default palette. Code blocks fall back to the
     /// surface color when the theme's code color matches its background.

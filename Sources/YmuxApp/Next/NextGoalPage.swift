@@ -769,7 +769,7 @@ struct TriggerWaitingRow: View {
     /// attachment, a restored draft), telling the editor to show the new text.
     private(set) var replaced = 0
     /// The most characters a message can have.
-    static let maxLength = 32000
+    static let maxLength = ReplyPaste.limit
     var textBlocker: String? { Self.textBlocker(blank: isBlank, tooLong: tooLong) }
     static func textBlocker(_ text: String) -> String? {
         textBlocker(blank: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, tooLong: text.count > maxLength)
@@ -830,33 +830,39 @@ struct NextComposer: View, Equatable {
         let current = current
         VStack(alignment: .leading, spacing: 6) {
             if expanded { resizeGrip }
-            if target == nil, let action {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrowshape.turn.up.left").foregroundStyle(theme.attentionColor)
-                    // The request as the Needs-you panel shows it, without its Markdown marks.
-                    Text(GoalMentionHosts.shared.plain(action, on: model)).lineLimit(1).foregroundStyle(.secondary).help(GoalMentionHosts.shared.plain(action, on: model))
-                    Button { self.action = nil; save() } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.tertiary).accessibilityLabel("Stop replying to this request")
-                }.font(.caption)
-            }
-            ZStack(alignment: .topLeading) {
-                if preview {
-                    LedgerWebView(html: NextThreadHTML.preview(current.text, theme: theme, fontSize: fontSize), assetDirectory: model.goalLedgerURL(goalID)?.deletingLastPathComponent(), identity: "next-preview-" + goalID, entryCount: 0, onLink: { LocalLinks.openGoalLink($0, model: model, goalID: goalID) }, mentionHost: model, onAction: { _, _, _ in })
-                } else {
-                    ComposerEditor(state: current, focused: $focused, holdsLayout: $holdsLayout, fontSize: fontSize, label: target == nil ? "Reply to the discussion" : "Message the agent directly", changed: { if target == nil { save() } }, attachmentPaste: { board in
-                        do { let result = try model.importGoalLedgerPasteboard(goalID, pasteboard: board); error = nil; return result }
-                        catch { self.error = error.localizedDescription; throw error }
-                    })
-                    .id(target == nil ? "discussion" : "direct")
-                    if current.isEmpty {
-                        ComposerPlaceholder(model: model, target: target, replying: action != nil, fontSize: fontSize)
+            // The target and the editor share the expanded height. Clearing the target
+            // must not resize the discussion from below while Needs You closes above.
+            let inset: CGFloat = 4
+            VStack(alignment: .leading, spacing: 6) {
+                if target == nil, let action {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrowshape.turn.up.left").foregroundStyle(theme.attentionColor)
+                        // The request as the Needs-you panel shows it, without its Markdown marks.
+                        Text(GoalMentionHosts.shared.plain(action, on: model)).lineLimit(1).foregroundStyle(.secondary).help(GoalMentionHosts.shared.plain(action, on: model))
+                        Button { self.action = nil; save() } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.tertiary).accessibilityLabel("Stop replying to this request")
+                    }.font(.caption)
+                }
+                ZStack(alignment: .topLeading) {
+                    if preview {
+                        LedgerWebView(html: NextThreadHTML.preview(current.text, theme: theme, fontSize: fontSize), assetDirectory: model.goalLedgerURL(goalID)?.deletingLastPathComponent(), identity: "next-preview-" + goalID, entryCount: 0, onLink: { LocalLinks.openGoalLink($0, model: model, goalID: goalID) }, mentionHost: model, onAction: { _, _, _ in })
+                    } else {
+                        ComposerEditor(state: current, focused: $focused, holdsLayout: $holdsLayout, fontSize: fontSize, label: target == nil ? "Reply to the discussion" : "Message the agent directly", changed: { if target == nil { save() } }, attachmentPaste: { paste in
+                            do { let result = try model.importGoalLedgerPasteboard(goalID, pasteboard: paste.board, reply: paste.reply); error = nil; return result }
+                            catch { self.error = error.localizedDescription; throw error }
+                        })
+                        .id(target == nil ? "discussion" : "direct")
+                        if current.isEmpty {
+                            ComposerPlaceholder(model: model, target: target, replying: action != nil, fontSize: fontSize)
+                        }
                     }
                 }
+                .frame(height: expanded ? nil : max(30, fontSize * 1.4 + 10))
+                .padding(inset)
+                .background(RoundedRectangle(cornerRadius: 8).fill(theme.surfaceColor))
+                .overlay(ReplyBoxBorder(focused: focused))
+                .keyboardRegion(.reply, outline: false, sendDictation: { send(dictated: $0) })
             }
-            .frame(height: expanded ? editorHeight : max(30, fontSize * 1.4 + 10))
-            .padding(4)
-            .background(RoundedRectangle(cornerRadius: 8).fill(theme.surfaceColor))
-            .overlay(ReplyBoxBorder(focused: focused))
-            .keyboardRegion(.reply, outline: false, sendDictation: { send(dictated: $0) })
+            .frame(height: expanded ? editorHeight + 2 * inset : nil)
             .animation(.easeOut(duration: 0.15), value: expanded)
             HStack(spacing: 10) {
                 ComposerTargetMenu(model: model, goalID: goalID, target: $target, preview: $preview)
@@ -979,7 +985,12 @@ struct NextComposer: View, Equatable {
         } else {
             do {
                 try model.postGoalLedgerReply(goalID, text: text, action: replyAction, clearDraft: dictated == nil)
-                if dictated == nil { box.replace(""); action = nil; preview = false; error = nil }
+                if dictated == nil {
+                    // Publish the local answer with the editor change, so Needs You,
+                    // the sidebar and the discussion all get the same update.
+                    if action != nil, model is Coordinator { model.projection.applyIfStale() }
+                    box.replace(""); action = nil; preview = false; error = nil
+                }
             } catch {
                 if dictated != nil { retainDictation(text, in: box, recipient: recipient, replyAction: replyAction, reason: error.localizedDescription) }
                 else { self.error = error.localizedDescription }
@@ -1000,6 +1011,12 @@ struct NextComposer: View, Equatable {
     }
 }
 
+extension EditorPaste {
+    var reply: ReplyPaste? {
+        isDrop ? nil : ReplyPaste(draft: draft, selection: selection, asText: asText, markdown: { self.markdown })
+    }
+}
+
 /// The text view itself. Typing changes no SwiftUI state: the text view already shows the
 /// edit, and the state's text (which isn't observed) takes it, so a key press redraws and
 /// lays out nothing else. A re-render compares the text view with the state's text, which
@@ -1014,7 +1031,7 @@ struct ComposerEditor: View {
     let fontSize: Double
     let label: String
     let changed: () -> Void
-    let attachmentPaste: (NSPasteboard) throws -> String?
+    let attachmentPaste: (EditorPaste) throws -> String?
     var body: some View {
         // Observed, so a replacement re-renders the editor and its update shows the new text.
         let _ = state.replaced

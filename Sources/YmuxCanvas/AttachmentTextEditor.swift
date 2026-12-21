@@ -1,6 +1,21 @@
 import AppKit
 import SwiftUI
 
+/// Snapshot for one paste. Reuse the same Markdown both for checking the
+/// proposed edit and for inserting it. A drop never converts dragged text.
+public final class EditorPaste {
+    public let board: NSPasteboard
+    public let draft: String
+    public let selection: NSRange
+    public let asText: Bool
+    public let isDrop: Bool
+    public lazy var markdown = asText ? nil : PastedLinks.markdown(from: board)
+
+    public init(_ board: NSPasteboard, draft: String, selection: NSRange, asText: Bool = false, isDrop: Bool = false) {
+        self.board = board; self.draft = draft; self.selection = selection; self.asText = asText; self.isDrop = isDrop
+    }
+}
+
 /// Plain Markdown editing with native selection, undo and input-method handling.
 public struct AttachmentTextEditor: NSViewRepresentable {
     @Binding var text: String
@@ -9,13 +24,13 @@ public struct AttachmentTextEditor: NSViewRepresentable {
     let backgroundColor: NSColor
     let autohidesScrollers: Bool
     let handle: Handle?
-    let attachmentPaste: (NSPasteboard) throws -> String?
+    let attachmentPaste: (EditorPaste) throws -> String?
     let onEscape: (() -> Bool)?
     public var fontSize: CGFloat
     /// Setting `focused` to true makes the editor first responder; it becomes
     /// false when the editor loses focus. `onEscape` runs for Esc outside an
     /// input-method composition; returning true consumes the key.
-    public init(text: Binding<String>, focused: Binding<Bool>, fontSize: CGFloat = NSFont.systemFontSize, backgroundColor: NSColor = .textBackgroundColor, label: String = "Goal reply Markdown", autohidesScrollers: Bool = false, onEscape: (() -> Bool)? = nil, handle: Handle? = nil, attachmentPaste: @escaping (NSPasteboard) throws -> String?) {
+    public init(text: Binding<String>, focused: Binding<Bool>, fontSize: CGFloat = NSFont.systemFontSize, backgroundColor: NSColor = .textBackgroundColor, label: String = "Goal reply Markdown", autohidesScrollers: Bool = false, onEscape: (() -> Bool)? = nil, handle: Handle? = nil, attachmentPaste: @escaping (EditorPaste) throws -> String?) {
         _text = text; _focused = focused; self.fontSize = fontSize; self.backgroundColor = backgroundColor; self.label = label
         self.autohidesScrollers = autohidesScrollers; self.onEscape = onEscape; self.handle = handle; self.attachmentPaste = attachmentPaste
     }
@@ -151,7 +166,7 @@ public final class AttachmentTextView: NSTextView {
     }
     /// Returns Markdown for a pasted or dropped pasteboard's attachments and file paths.
     /// nil when it holds neither, which pastes or drops it as text.
-    public var attachmentPaste: ((NSPasteboard) throws -> String?)? {
+    public var attachmentPaste: ((EditorPaste) throws -> String?)? {
         didSet { if (oldValue == nil) != (attachmentPaste == nil) { updateDragTypeRegistration() } }
     }
     public var focusChanged: ((Bool) -> Void)?
@@ -185,24 +200,28 @@ public final class AttachmentTextView: NSTextView {
     fileprivate func insertAttachment(_ markdown: String) {
         insertText(markdown + "\n", replacementRange: selectedRange())
     }
-    /// Returns true for consumed attachments, including a surfaced import failure.
-    @discardableResult public func pasteAttachments(from board: NSPasteboard) -> Bool {
+    /// Returns true for a handled paste, including a surfaced import failure.
+    @discardableResult public func pasteAttachments(from board: NSPasteboard, asText: Bool = false) -> Bool {
+        guard isEditable else { return false }
+        let paste = EditorPaste(board, draft: string, selection: selectedRange(), asText: asText)
         do {
-            guard let markdown = try attachmentPaste?(board) else { return false }
-            insertAttachment(markdown)
-        } catch { NSSound.beep() }
+            if let markdown = try attachmentPaste?(paste) {
+                breakUndoCoalescing()
+                insertAttachment(markdown)
+                breakUndoCoalescing()
+            } else if let text = asText ? board.string(forType: .string) : paste.markdown {
+                breakUndoCoalescing()
+                insertText(text, replacementRange: paste.selection)
+                breakUndoCoalescing()
+            } else { return false }
+        } catch { /* The importing editor displays the error. */ }
         return true
     }
     public override func paste(_ sender: Any?) {
-        let board = NSPasteboard.general
-        guard !pasteAttachments(from: board) else { return }
-        if isEditable, let markdown = PastedLinks.markdown(from: board) {
-            breakUndoCoalescing()
-            insertText(markdown, replacementRange: selectedRange())
-            breakUndoCoalescing()
-        } else {
-            super.paste(sender)
-        }
+        if !pasteAttachments(from: .general) { super.paste(sender) }
+    }
+    public override func pasteAsPlainText(_ sender: Any?) {
+        pasteAttachments(from: .general, asText: true)
     }
 
     // Drag and drop (#325): files from Finder and images dragged from other apps go through
@@ -237,7 +256,7 @@ public final class AttachmentTextView: NSTextView {
     /// they were inserted or their import failed (it beeps; the text isn't changed).
     @discardableResult public func dropAttachments(from board: NSPasteboard, at index: Int) -> Bool {
         do {
-            guard let markdown = try attachmentPaste?(board) else { return false }
+            guard let markdown = try attachmentPaste?(EditorPaste(board, draft: string, selection: selectedRange(), isDrop: true)) else { return false }
             if window?.firstResponder !== self { window?.makeFirstResponder(self) }
             let location = min(max(0, index), (string as NSString).length)
             setSelectedRange(NSRange(location: location, length: 0))
@@ -246,6 +265,7 @@ public final class AttachmentTextView: NSTextView {
         return true
     }
     public override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(pasteAsPlainText(_:)) { return isEditable }
         if item.action == #selector(paste(_:)), isEditable,
            NSPasteboard.general.availableType(from: [.png, .tiff, .fileURL]) != nil { return true }
         return super.validateUserInterfaceItem(item)

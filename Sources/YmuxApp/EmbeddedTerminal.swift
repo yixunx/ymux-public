@@ -401,7 +401,7 @@ final class EmbeddedTerminalView: NSView, NSTextInputClient {
         if window?.firstResponder === self, TerminalKeyRouting.claimsKeyEquivalent(event) { keyDown(with: event); return true }
         guard event.modifierFlags.contains(.command) else { return false }
         if event.charactersIgnoringModifiers?.lowercased() == "f" { findInTerminal(nil); return true }
-        if event.charactersIgnoringModifiers?.lowercased() == "g", !findBar.isHidden {
+        if event.charactersIgnoringModifiers?.lowercased() == "g", !findBar.isHidden, !event.modifierFlags.contains(.option) {
             if event.modifierFlags.contains(.shift) { findPreviousInTerminal(nil) } else { findNextInTerminal(nil) }
             return true
         }

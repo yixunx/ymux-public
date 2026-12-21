@@ -139,6 +139,11 @@ public enum DiscussionPatch {
         "(()=>{\(highlightHelpers)clearHighlight(\(onlyReveal))})()"
     }
 
+    /// Rings element `id` again without scrolling, for a page rebuilt in another view (#496).
+    public static func ringScript(_ id: String, transient: Bool) -> String {
+        "(()=>{const e=document.getElementById(\(json(id)));if(!e)return;\(highlightHelpers)highlight(e,\(transient))})()"
+    }
+
     public static func revealScript(_ entryID: String, highlight: Bool) -> String {
         """
         (()=>{const e=document.getElementById(\(json("entry-" + entryID)));if(!e)return;

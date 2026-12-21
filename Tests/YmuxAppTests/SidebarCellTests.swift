@@ -124,6 +124,7 @@ final class SidebarCellTests: XCTestCase {
         let model = try Coordinator(directory: directory)
         var goal = Goal(managerID: "manager", title: "Trip")
         goal.reviewGuides = [ReviewGuide(goalID: goal.id, worktree: directory.path)]
+        model.state.sessions = [Session(projectID: "meta", title: "Goal manager", workspace: "meta", manager: true)]
         let other = Goal(managerID: "manager", title: "Other")
         model.state.goals = [other, goal]
         model.projection.applyIfStale()
@@ -167,8 +168,10 @@ final class SidebarCellTests: XCTestCase {
         }
         XCTAssertNotNil(try menu(cell.midX, rect.minY + 1, control: true)?.item(withTitle: "Rename…"))
         XCTAssertNotNil(try menu(cell.midX, outline.rect(ofRow: row + 1).midY)?.item(withTitle: "Show Goal"))
-        // The top buttons' row has no menu.
-        XCTAssertNil(try menu(cell.midX, outline.rect(ofRow: 0).midY))
+        // The buttons and both discussion rows have no goal actions.
+        for index in 0...2 {
+            XCTAssertNil(try menu(cell.midX, outline.rect(ofRow: index).midY))
+        }
         // The menu from the margin must still act on this goal, even when
         // another goal, which has the same menu, is the selected one.
         let edge = try XCTUnwrap(menu(rect.maxX - 11, rect.midY))

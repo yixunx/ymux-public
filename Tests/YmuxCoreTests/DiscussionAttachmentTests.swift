@@ -27,6 +27,25 @@ final class DiscussionAttachmentTests: XCTestCase {
         c.state.sessions = [manager, chat]
         return Setup(c: c, root: root, manager: manager, chat: chat)
     }
+    #if os(macOS)
+    @MainActor func testLongTextPasteUsesEachDiscussionsOwnFolder() throws {
+        let s = try fixture(); defer { s.cleanup() }
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        for kind in SessionDiscussionKind.allCases {
+            board.clearContents()
+            board.setString(String(repeating: "文", count: 7999), forType: .string)
+            XCTAssertNil(try s.c.importDiscussionPasteboard(kind, pasteboard: board))
+            let text = String(repeating: "文", count: 8000)
+            board.clearContents(); board.setString(text, forType: .string)
+            let link = try XCTUnwrap(s.c.importDiscussionPasteboard(kind, pasteboard: board))
+            let folder = try XCTUnwrap(s.c.discussionAttachmentDirectory(kind))
+            let file = folder.appendingPathComponent(target(link))
+            XCTAssertEqual(file.lastPathComponent, "Pasted.txt")
+            XCTAssertEqual(try Data(contentsOf: file), Data(text.utf8))
+            XCTAssertTrue(s.c.discussionDelivery(kind == .quickChat ? s.chat.id : s.manager.id, text: link).contains(file.path))
+        }
+    }
+    #endif
     private func png() throws -> Data {
         #if os(macOS)
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 8, bitsPerPixel: 32)!

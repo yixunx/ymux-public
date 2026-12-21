@@ -620,12 +620,7 @@ struct NextWorkspaceView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         let layout = toolbarLayout
-        // AppKit does not measure an overflowed custom item again when its SwiftUI view
-        // shrinks. A new item when the width changes makes it consider the smaller title.
-        ToolbarItem(id: "workspace-title-\(Int(layout.titleWidth))", placement: .navigation) {
-            // Its own body, so the subtitle's reads (the goal's agents) redraw only the title.
-            WorkspaceTitle(heading: { title }, caption: { subtitle }, captionInHelp: goalHead != nil, maxWidth: layout.titleWidth)
-        }
+        WorkspaceTitle(heading: { title }, caption: { subtitle }, captionInHelp: goalHead != nil, maxWidth: layout.titleWidth)
         if let goal = goalHead {
             let tabs = ToolbarItem(placement: .principal) {
                 // At the tightest widths, AppKit sizes every segment for the longest label.
@@ -981,6 +976,12 @@ struct NextWorkspaceView: View {
             GoalActions.present(.snooze, host, id, inbox: inbox)
         case .toggleSidebar: columns = columns == .detailOnly ? .all : .detailOnly
         case .toggleInspector: showInspector.toggle()
+        case .goalManagerPage:
+            // Inbox replaces the sidebar. Restore it, then use the same selection
+            // binding as its Goal manager button, including selectFromSidebar.
+            if inbox.active { exitInbox() }
+            sidebarSelection = .manager
+            if columns != .detailOnly { keyboard.focus(.sidebar) }
         case .goalManagerPanel:
             guard model.view.topManager != nil else { commands.createRole = "manager"; return }
             agentPanelMode = .goalManager
@@ -1234,20 +1235,26 @@ private struct PageTitles: ViewModifier {
     func body(content: Content) -> some View { content.navigationTitle(title()).navigationSubtitle(subtitle()) }
 }
 
-/// The title in the toolbar, from its own body (`NextWorkspaceView`).
-private struct WorkspaceTitle: View {
+/// Read the subtitle (including the goal's agents) in the title's own body.
+struct WorkspaceTitle: ToolbarContent {
     let heading: () -> String
     let caption: () -> String
     let captionInHelp: Bool
     let maxWidth: CGFloat
-    var body: some View {
+
+    var body: some ToolbarContent {
         let heading = heading(), caption = caption()
-        VStack(alignment: .leading, spacing: 0) {
-            Text(heading).font(.headline).lineLimit(1).truncationMode(.tail)
-            if !caption.isEmpty {
-                Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-        }.frame(maxWidth: maxWidth, alignment: .leading).help(captionInHelp && !caption.isEmpty ? heading + "\n" + caption : heading)
+        // AppKit can keep a custom item's previous width, even when it overflows.
+        // A different page often has the same budget but a different fitting size.
+        let id = "workspace-title-\(Int(maxWidth))-\(heading.hashValue)-\(caption.hashValue)"
+        ToolbarItem(id: id, placement: .navigation) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(heading).font(.headline).lineLimit(1).truncationMode(.tail)
+                if !caption.isEmpty {
+                    Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }.frame(maxWidth: maxWidth, alignment: .leading).help(captionInHelp && !caption.isEmpty ? heading + "\n" + caption : heading)
+        }
     }
 }
 

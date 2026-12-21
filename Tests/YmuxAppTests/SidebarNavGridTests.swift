@@ -48,8 +48,6 @@ final class SidebarNavGridTests: XCTestCase {
                                                                              Slot(row: 2, column: 0, span: 1), Slot(row: 2, column: 1, span: 1)])
         XCTAssertEqual(SidebarNavLayout.height(rows: 4), 4 * 26 + 3 * 4)
         XCTAssertEqual(SidebarNavLayout.height(rows: 0), 0)
-        // Six buttons alone are no taller than the six 30pt rows they replaced.
-        XCTAssertLessThanOrEqual(SidebarNavLayout.topPadding + SidebarNavLayout.height(rows: 6) + SidebarNavLayout.bottomPadding, 6 * 30)
 
         // Whole points; the right button takes the odd point; a button alone spans the row.
         let frames = SidebarNavLayout.frames(width: 261, natural: natural)
@@ -59,16 +57,11 @@ final class SidebarNavGridTests: XCTestCase {
         XCTAssertEqual(frames[4], CGRect(x: 132, y: 60, width: 129, height: 26))
     }
 
-    /// A button keeps room for its bold title and a dot or a one-digit count, so those never
-    /// change the rows: the face showing them is no wider than that.
+    /// The reserve covers a semibold label and a one-digit count where applicable.
     @MainActor func testButtonsKeepRoomForTheirMarks() {
         _ = NSApplication.shared
-        for nav in [SidebarNav.inbox, .overview, .manager, .newGoal, .quickChat, .scheduled] {
-            let badge: SidebarNavBadge? = switch nav.marks {
-            case .none: nil
-            case .count, .emphasizedCount: .count(8, .unread, help: nil)
-            case .emphasizedDot: .dot(.unread, help: "")
-            }
+        for nav in SidebarNav.allCases {
+            let badge: SidebarNavBadge? = nav.showsCount ? .count(8, .unread, help: nil) : nil
             let emphasized = nav.emphasizable
             for (emphasis, mark) in [(emphasized, badge), (false, nil)] {
                 let host = NSHostingView(rootView: SidebarNavButtonFace(title: nav.label, symbol: nav.symbol, emphasized: emphasis, badge: mark,
@@ -79,11 +72,9 @@ final class SidebarNavGridTests: XCTestCase {
                 appearance: SidebarNavAppearance(theme: .classic, selected: false, state: .rest)).environment(\.workspaceTheme, .classic))
             XCTAssertGreaterThan(full.fittingSize.width, nav.reservedWidth - 2, "\(nav): the reserve follows the face's metrics")
         }
-        // The default sidebar (280 pt, a 260 pt grid) has all six in two columns; the narrowest
-        // (220 pt) pairs Inbox with Overview, and the others take a row each.
-        let all: [SidebarNav] = [.inbox, .overview, .manager, .newGoal, .quickChat, .scheduled]
-        XCTAssertEqual(SidebarNavLayout.rows(width: 260, natural: all.map(\.reservedWidth)), [[0, 1], [2, 3], [4, 5]])
-        XCTAssertEqual(SidebarNavLayout.rows(width: 200, natural: all.map(\.reservedWidth)), [[0, 1], [2], [3], [4], [5]])
+        let widths = SidebarNav.allCases.map(\.reservedWidth)
+        XCTAssertEqual(SidebarNavLayout.rows(width: 260, natural: widths), [[0, 1], [2, 3]])
+        XCTAssertEqual(SidebarNavLayout.rows(width: 200, natural: widths), [[0, 1], [2], [3]])
         XCTAssertEqual(SidebarNav.scheduled.label, "Scheduled")
         XCTAssertEqual(SidebarNav.scheduled.title, "Scheduled goals", "VoiceOver and tooltips keep the full title")
     }
@@ -106,71 +97,105 @@ final class SidebarNavGridTests: XCTestCase {
         }
     }
 
-    func testSpecSelectsOnlyItsOwnPages() {
-        let items: [SidebarNav] = [.inbox, .overview, .newGoal, .quickChat, .scheduled]
-        XCTAssertEqual(SidebarNavSpec(items: items, selected: .newGoal).selected, .newGoal)
-        XCTAssertEqual(SidebarNavSpec(items: items, selected: .scheduledGoals).selected, .scheduled)
-        XCTAssertNil(SidebarNavSpec(items: items, selected: .goal("g")).selected)
-        XCTAssertNil(SidebarNavSpec(items: items, selected: nil).selected)
-        XCTAssertNil(SidebarNavSpec(items: items, selected: .manager).selected, "no Goal manager button without a manager")
-        XCTAssertEqual(SidebarNavSpec(items: items, selected: nil).destinations, [.overview, .newGoal, .quickChat, .scheduledGoals])
-        XCTAssertNil(SidebarRow.navigation(SidebarNavSpec(items: items, selected: .overview)).destination, "the row itself never selects")
+    @MainActor func testCountsDoNotMoveButtonsAtTheBreakpoint() {
+        _ = NSApplication.shared
+        let width = 2 * SidebarNav.scheduled.reservedWidth + SidebarNavLayout.spacing
+        for count in [0, 1, 12, 100] {
+            let grid = SidebarNavGridLayout {
+                ForEach(SidebarNav.allCases, id: \.self) { nav in
+                    SidebarNavButtonFace(title: nav.label, symbol: nav.symbol, emphasized: nav.emphasizable && count > 0,
+                        badge: nav.showsCount && count > 0 ? .count(count, .unread, help: nil) : nil,
+                        appearance: SidebarNavAppearance(theme: .classic, selected: false, state: .rest))
+                        .layoutValue(key: SidebarNavReservedWidth.self, value: nav.reservedWidth)
+                }
+            }
+            let host = NSHostingController(rootView: grid)
+            XCTAssertEqual(host.sizeThatFits(in: CGSize(width: width, height: 500)).height, SidebarNavLayout.height(rows: 2))
+            XCTAssertEqual(host.sizeThatFits(in: CGSize(width: width - 1, height: 500)).height, SidebarNavLayout.height(rows: 3))
+        }
     }
 
-    /// The outline's first row holds the buttons: fewer rows in a wide sidebar, more in a
-    /// narrow one, and the row's height follows when the width changes.
+    func testSpecSelectsOnlyItsOwnPages() {
+        XCTAssertEqual(SidebarNavSpec(selected: .newGoal).selected, .newGoal)
+        XCTAssertEqual(SidebarNavSpec(selected: .scheduledGoals).selected, .scheduled)
+        XCTAssertNil(SidebarNavSpec(selected: .goal("g")).selected)
+        XCTAssertNil(SidebarNavSpec(selected: nil).selected)
+        XCTAssertNil(SidebarNavSpec(selected: .manager).selected)
+        XCTAssertNil(SidebarNavSpec(selected: .quickChat).selected)
+        XCTAssertEqual(SidebarNavSpec(selected: nil).destinations, [.overview, .newGoal, .scheduledGoals])
+        XCTAssertNil(SidebarRow.navigation(SidebarNavSpec(selected: .overview)).destination)
+    }
+
     @MainActor func testRowFollowsTheSidebarsWidth() throws {
-        let fixture = try Fixture(selected: .overview)
+        let fixture = try Fixture(selected: .overview, manager: true)
         defer { fixture.close() }
         let outline = fixture.controller.outline
         let item = try XCTUnwrap(outline.item(atRow: 0) as? SidebarOutlineItem)
         guard case .navigation(let spec) = item.row else { return XCTFail("row 0 is \(item.row)") }
-        XCTAssertEqual(spec.items, [.inbox, .overview, .newGoal, .quickChat, .scheduled])
+        XCTAssertEqual(spec.items, [.inbox, .overview, .newGoal, .scheduled])
         XCTAssertEqual(spec.selected, .overview)
         XCTAssertEqual(outline.selectedRow, -1, "a button's page selects no row")
-        let padding = SidebarNavLayout.topPadding + SidebarNavLayout.bottomPadding
-
-        // 460 pt of grid: all five pair up but Scheduled goals, alone at the end.
-        XCTAssertEqual(outline.rect(ofRow: 0).height, padding + SidebarNavLayout.height(rows: 3))
         XCTAssertEqual(outline.frameOfCell(atColumn: 0, row: 0), outline.rect(ofRow: 0).insetBy(dx: 10, dy: 0))
         let cell = try XCTUnwrap(outline.view(atColumn: 0, row: 0, makeIfNecessary: false) as? SidebarCellView)
         XCTAssertEqual(cell.frame.minX, 10)
         XCTAssertEqual(cell.frame.width, outline.bounds.width - 20)
 
-        // 220 pt, the narrowest: Inbox and Overview share a row; New goal, whose neighbours
-        // don't fit half a row, Quick chat and Scheduled goals take one each.
-        fixture.resize(width: 220)
-        XCTAssertEqual(outline.rect(ofRow: 0).height, padding + SidebarNavLayout.height(rows: 4))
-        fixture.resize(width: 480)
-        XCTAssertEqual(outline.rect(ofRow: 0).height, padding + SidebarNavLayout.height(rows: 3))
+        for width: CGFloat in [420, 280, 220, 280, 420] {
+            fixture.resize(width: width)
+            // Use the actual section gap in this outline as the reference, including after a resize.
+            let groupGap = outline.rect(ofRow: 3).minY - outline.rect(ofRow: 2).maxY
+            XCTAssertGreaterThan(groupGap, 0)
+            let buttons = SidebarNavLayout.height(rows: width == 220 ? 3 : 2)
+            let lastButtonBottom = outline.rect(ofRow: 0).minY + buttons
+            XCTAssertEqual(outline.rect(ofRow: 1).minY - lastButtonBottom, groupGap)
+            XCTAssertEqual(outline.rect(ofRow: 1).height, 30)
+            XCTAssertEqual(outline.rect(ofRow: 2).height, 30)
+            XCTAssertEqual(outline.rect(ofRow: 2).maxY - outline.rect(ofRow: 0).minY, buttons + groupGap + 60)
+            XCTAssertEqual((outline.item(atRow: 1) as? SidebarOutlineItem)?.row, .manager)
+            XCTAssertEqual((outline.item(atRow: 2) as? SidebarOutlineItem)?.row, .quickChat)
+            guard case .header = (outline.item(atRow: 3) as? SidebarOutlineItem)?.row else { return XCTFail("expected section") }
+        }
     }
 
-    /// The buttons' pages are on the keyboard's path as their rows were: ↓ from the last one
-    /// goes to the first goal, ↑ from there comes back.
-    @MainActor func testArrowsStepThroughTheButtonsPages() throws {
-        let fixture = try Fixture(selected: .overview)
-        defer { fixture.close() }
-        let controller = fixture.controller
-        func press(_ down: Bool) -> Bool {
-            let handled = controller.arrow(down: down)
-            fixture.reconfigure()
-            return handled
+    /// Drive the outline itself so the boundary between button navigation and native selection
+    /// is exercised in both directions, including a workspace without a manager.
+    @MainActor func testArrowsStepThroughButtonsDiscussionsAndGoals() throws {
+        for manager in [true, false] {
+            let fixture = try Fixture(selected: .overview, manager: manager)
+            defer { fixture.close() }
+            let outline = fixture.controller.outline
+            func press(_ down: Bool, expecting destination: Destination) throws {
+                let key = down ? "\u{f701}" : "\u{f700}"
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+                    timestamp: 0, windowNumber: fixture.window.windowNumber, context: nil, characters: key,
+                    charactersIgnoringModifiers: key, isARepeat: false, keyCode: down ? 125 : 126))
+                outline.keyDown(with: event)
+                fixture.reconfigure()
+                XCTAssertEqual(fixture.destination, destination)
+                let selected = (outline.item(atRow: outline.selectedRow) as? SidebarOutlineItem)?.row.destination
+                XCTAssertEqual(selected, SidebarNavSpec(selected: destination).selected == nil ? destination : nil)
+            }
+            var path: [Destination] = [.overview, .newGoal, .scheduledGoals]
+            if manager { path.append(.manager) }
+            path += [.quickChat, .goal(fixture.goal.id)]
+            try press(false, expecting: .overview)
+            for page in path.dropFirst() { try press(true, expecting: page) }
+            for page in path.dropLast().reversed() { try press(false, expecting: page) }
         }
-        XCTAssertTrue(press(false))
-        XCTAssertEqual(fixture.destination, .overview, "↑ on the first page stays")
-        XCTAssertTrue(press(true)); XCTAssertEqual(fixture.destination, .newGoal)
-        XCTAssertTrue(press(true)); XCTAssertEqual(fixture.destination, .quickChat)
-        XCTAssertTrue(press(true)); XCTAssertEqual(fixture.destination, .scheduledGoals)
-        XCTAssertEqual(fixture.controller.outline.selectedRow, -1)
-        XCTAssertTrue(press(true))
-        XCTAssertEqual(fixture.destination, .goal(fixture.goal.id), "↓ from the last page goes to the first goal")
-        let row = fixture.controller.outline.selectedRow
-        XCTAssertEqual((fixture.controller.outline.item(atRow: row) as? SidebarOutlineItem)?.row.destination, .goal(fixture.goal.id))
-        XCTAssertFalse(press(true), "↓ among the goals is the outline's own")
-        XCTAssertTrue(press(false))
-        XCTAssertEqual(fixture.destination, .scheduledGoals, "↑ from the first goal goes to the last page")
-        XCTAssertEqual(fixture.controller.outline.selectedRow, -1)
-        XCTAssertTrue(press(false)); XCTAssertEqual(fixture.destination, .quickChat)
+    }
+
+    @MainActor func testClickDiscussionSelectsItsRow() throws {
+        let fixture = try Fixture(selected: .newGoal, manager: true)
+        defer { fixture.close() }
+        let outline = fixture.controller.outline
+        for (row, page) in [(1, Destination.manager), (2, .quickChat)] {
+            let item = try XCTUnwrap(outline.item(atRow: row) as? SidebarOutlineItem)
+            fixture.controller.clicked(item)
+            fixture.reconfigure()
+            XCTAssertEqual(fixture.destination, page)
+            XCTAssertEqual(outline.selectedRow, row)
+            XCTAssertTrue(fixture.window.firstResponder === outline)
+        }
     }
 
     /// A click on a button goes to its page and gives the sidebar the keys, as a row's click does.
@@ -193,8 +218,8 @@ final class SidebarNavGridTests: XCTestCase {
         let themes = ["classic", "github-light", "monokai", "switchboard", "lantern", "overcast", "everforest-light", "midnight"]
         for id in themes {
             let theme = WorkspaceTheme.resolve(id)
-            func face(_ nav: SidebarNav, _ selected: Bool, _ state: SidebarNavAppearance.State, running: Bool = false, badge: SidebarNavBadge? = nil) -> some View {
-                SidebarNavButtonFace(title: nav.label, symbol: nav.symbol, running: running, emphasized: badge != nil, badge: badge,
+            func face(_ nav: SidebarNav, _ selected: Bool, _ state: SidebarNavAppearance.State, badge: SidebarNavBadge? = nil) -> some View {
+                SidebarNavButtonFace(title: nav.label, symbol: nav.symbol, emphasized: badge != nil, badge: badge,
                                      appearance: SidebarNavAppearance(theme: theme, selected: selected, state: state))
             }
             let view = VStack(alignment: .leading, spacing: 10) {
@@ -206,13 +231,12 @@ final class SidebarNavGridTests: XCTestCase {
                 Text("Badges, a working agent, and a narrow button").font(.caption).foregroundStyle(theme.secondaryTextColor)
                 HStack(spacing: 6) {
                     face(.inbox, false, .rest, badge: .count(54, .attention, help: nil))
-                    face(.manager, false, .rest, running: true, badge: .count(3, .unread, help: nil))
-                    face(.quickChat, false, .rest, badge: .dot(.unread, help: ""))
+                    DiscussionNavRow(title: "Goal manager", symbol: "sparkles", running: true, unseen: true, inboxCount: 3)
+                    DiscussionNavRow(title: "Quick chat", symbol: "bubble.left.and.text.bubble.right", running: false, unseen: true)
                     face(.scheduled, false, .rest, badge: .count(120, .unread, help: nil))
                 }.frame(width: 640, height: 26)
                 HStack(spacing: 6) {
                     face(.scheduled, false, .rest, badge: .count(2, .unread, help: nil)).frame(width: 110)
-                    face(.manager, true, .rest, badge: .count(12, .unread, help: nil)).frame(width: 100)
                     face(.inbox, false, .rest, badge: .count(7, .attention, help: nil)).frame(width: 70)
                 }.frame(height: 26)
             }
@@ -234,7 +258,7 @@ final class SidebarNavGridTests: XCTestCase {
     }
 }
 
-/// A sidebar on a fresh coordinator with one goal, no goal manager: five buttons.
+/// A sidebar on a fresh coordinator with one goal and an optional manager.
 @MainActor private final class Fixture {
     let directory: URL
     let model: Coordinator
@@ -243,12 +267,13 @@ final class SidebarNavGridTests: XCTestCase {
     let window: NSWindow
     var destination: Destination?
 
-    init(selected: Destination) throws {
+    init(selected: Destination, manager: Bool = false) throws {
         _ = NSApplication.shared
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         model = try Coordinator(directory: directory)
         goal = Goal(managerID: "manager", title: "Trip")
+        if manager { model.state.sessions = [Session(projectID: "meta", title: "Goal manager", workspace: "meta", manager: true)] }
         model.state.goals = [goal]
         model.projection.applyIfStale()
         destination = selected

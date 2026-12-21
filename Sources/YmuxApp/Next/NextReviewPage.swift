@@ -1204,11 +1204,11 @@ struct NextReviewPage: View {
 
     /// The goal's discussion folder, where comment boxes keep pasted and attached files (#256).
     private var attachmentFolder: URL? { model.goalLedgerURL(goal.id)?.deletingLastPathComponent() }
-    /// Files or a picture pasted into comment box `id`, stored as a discussion reply's are.
-    private func pasteAttachments(_ board: NSPasteboard, _ id: String) throws -> String? {
+    /// Attachments pasted into comment box `id`, stored as a discussion reply's are.
+    private func pasteAttachments(_ paste: EditorPaste, _ id: String) throws -> String? {
         do {
-            let markdown = try model.importGoalLedgerPasteboard(goal.id, pasteboard: board)
-            if markdown != nil { setDraftError(id, nil) }
+            let markdown = try model.importGoalLedgerPasteboard(goal.id, pasteboard: paste.board, reply: paste.reply)
+            setDraftError(id, nil)
             return markdown
         } catch { setDraftError(id, error.localizedDescription); throw error }
     }
@@ -1476,7 +1476,7 @@ final class ReviewWKWebView: WKWebView {
     var onLink: ((URL) -> Void)?
     /// Stores pasted files for the comment box with this draft ID and returns
     /// their Markdown, or nil for an ordinary paste (#256).
-    var onAttachmentPaste: ((NSPasteboard, String) throws -> String?)?
+    var onAttachmentPaste: ((EditorPaste, String) throws -> String?)?
     var identity = ""
     /// Reads the place a page still loading will get back, not its top (#259).
     weak var reload: ReviewPageReload?
@@ -1545,16 +1545,10 @@ final class ReviewWKWebView: WKWebView {
         if modifiers == .command, Self.isReturn(event), window?.firstResponder === self, editingText, !composing {
             composerKey("submit"); return true
         }
-        // WebKit can paste directly in the page on ⌘V. Handle attachments and links
-        // here as well as in the Paste action; modified shortcuts still go to WebKit.
-        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "v",
-           window?.firstResponder === self, editingText, !composing {
-            let board = NSPasteboard.general
-            if onAttachmentPaste != nil, Self.hasAttachments(board) {
-                paste(nil); return true
-            }
-            if pasteLinks(from: board) { return true }
-        }
+        // WebKit can paste directly in the page without going through Paste.
+        if modifiers == .command || modifiers == [.command, .option, .shift],
+           event.charactersIgnoringModifiers?.lowercased() == "v", window?.firstResponder === self,
+           editingText, !composing, pasteFrom(.general, asText: modifiers != .command) { return true }
         return super.performKeyEquivalent(with: event)
     }
     override func keyDown(with event: NSEvent) {
@@ -1625,31 +1619,36 @@ final class ReviewWKWebView: WKWebView {
 
     // MARK: Pasting files (#256)
 
-    /// Files and images paste into a comment box as in a discussion reply: the
-    /// app stores them with the goal's discussion and the box gets their
-    /// Markdown. WebKit implements `paste:` privately, so this replaces it by
-    /// selector and calls WebKit's own for an ordinary paste.
+    /// WebKit implements paste: privately. Leave inline source edits and
+    /// unsupported pasteboard types to WebKit's original implementation.
     @objc func paste(_ sender: Any?) {
-        let board = NSPasteboard.general
-        guard editingText else { webKitPaste(sender); return }
-        guard let attach = onAttachmentPaste, Self.hasAttachments(board) else {
-            if !pasteLinks(from: board, sender: sender) { webKitPaste(sender) }
-            return
-        }
-        evaluateJavaScript(ReviewPage.focusedDraftScript) { [weak self] value, _ in
-            guard let self else { return }
-            guard let found = value as? [String: Any], let id = found["d"] as? String else { NSSound.beep(); return }
+        if !editingText || !pasteFrom(.general, sender: sender) { webKitPaste(sender) }
+    }
+    @objc func pasteAsPlainText(_ sender: Any?) {
+        if editingText { _ = pasteFrom(.general, asText: true, sender: sender) }
+    }
+    func pasteFrom(_ board: NSPasteboard, asText: Bool = false, sender: Any? = nil) -> Bool {
+        guard let attach = onAttachmentPaste, Self.hasAttachments(board) || board.availableType(from: [.string]) != nil else { return false }
+        let change = board.changeCount, page = identity
+        let script = """
+        (()=>{const box=\(ReviewPage.focusedDraftScript), a=document.activeElement;
+        return box&&!a.readOnly?{...box,start:a.selectionStart,end:a.selectionEnd}:null})()
+        """
+        evaluateJavaScript(script) { [weak self] value, _ in
+            guard let self, page == self.identity, change == board.changeCount,
+                  let found = value as? [String: Any], let id = found["d"] as? String, let draft = found["t"] as? String,
+                  let start = found["start"] as? Int, let end = found["end"] as? Int,
+                  start >= 0, end >= start, end <= draft.utf16.count else { return }
             if id == self.inlineDraft { self.webKitPaste(sender); return }
+            let paste = EditorPaste(board, draft: draft, selection: NSRange(location: start, length: end - start), asText: asText)
             do {
-                if let markdown = try attach(board, id) {
-                    self.insertDraftText(markdown + "\n", draft: id)
-                } else if let markdown = PastedLinks.markdown(from: board) {
-                    self.insertDraftText(markdown, draft: id)
-                } else {
-                    self.webKitPaste(sender)
+                let link = try attach(paste, id)
+                if let text = link.map({ $0 + "\n" }) ?? paste.markdown ?? board.string(forType: .string) {
+                    self.insertDraftText(text, draft: id, paste: paste)
                 }
-            } catch { NSSound.beep() }
+            } catch { /* The draft shows the import error. */ }
         }
+        return true
     }
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
@@ -1657,22 +1656,6 @@ final class ReviewWKWebView: WKWebView {
         guard editingText, let item = menu.item(withTag: WebMenuItemTagPaste) else { return }
         item.target = self
         item.action = #selector(paste(_:))
-    }
-    private func pasteLinks(from board: NSPasteboard, sender: Any? = nil) -> Bool {
-        guard let markdown = PastedLinks.markdown(from: board) else { return false }
-        // Comment and reply boxes use Markdown. The inline source editor accepts plain code.
-        if let inlineDraft {
-            evaluateJavaScript(ReviewPage.focusedDraftScript) { [weak self] value, _ in
-                guard let id = (value as? [String: Any])?["d"] as? String, id != inlineDraft else {
-                    self?.webKitPaste(sender)
-                    return
-                }
-                self?.insertDraftText(markdown, draft: id)
-            }
-        } else {
-            insertDraftText(markdown, draft: "")
-        }
-        return true
     }
     static func hasAttachments(_ board: NSPasteboard) -> Bool { board.availableType(from: [.fileURL, .png, .tiff]) != nil }
     private func webKitPaste(_ sender: Any?) {
@@ -1682,14 +1665,28 @@ final class ReviewWKWebView: WKWebView {
         unsafeBitCast(method_getImplementation(method), to: Action.self)(self, selector, sender as AnyObject?)
     }
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(pasteAsPlainText(_:)) { return editingText }
         if super.validateUserInterfaceItem(item) { return true }
         // WebKit may not offer Paste for a file or an image in a plain text box. Asked only
         // then: menus are validated on every keystroke, and this asks the pasteboard (#432).
         return item.action == #selector(paste(_:)) && editingText && onAttachmentPaste != nil && Self.hasAttachments(.general)
     }
     /// Puts Markdown into a comment box at its selection, as typing would.
-    func insertDraftText(_ text: String, draft: String) {
-        callAsyncJavaScript(ReviewPage.insertDraftTextBody, arguments: ["d": draft, "s": text], in: nil, in: .page) { [weak self] result in
+    func insertDraftText(_ text: String, draft: String, paste: EditorPaste? = nil) {
+        var arguments: [String: Any] = ["d": draft, "s": text]
+        var script = ReviewPage.insertDraftTextBody
+        if let paste {
+            // A key or click between the two calls can invalidate the length
+            // check. Never replace a different selection or refocus a stale box.
+            arguments["original"] = paste.draft
+            arguments["start"] = paste.selection.location
+            arguments["end"] = NSMaxRange(paste.selection)
+            script = """
+            const box = document.activeElement;
+            if(box.id !== 'draft-'+d || box.value !== original || box.selectionStart !== start || box.selectionEnd !== end) return null;
+            """ + script
+        }
+        callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page) { [weak self] result in
             if case .success(let value) = result, value is String { self?.scheduleSnapshot() } else { NSSound.beep() }
         }
     }
@@ -1737,7 +1734,7 @@ struct ReviewWebView: NSViewRepresentable {
     var assets: URL?
     /// Markdown for attached files to put into a comment box.
     var insert: ReviewInsertRequest?
-    var onAttachmentPaste: ((NSPasteboard, String) throws -> String?)?
+    var onAttachmentPaste: ((EditorPaste, String) throws -> String?)?
     /// Match count and current index (-1 when none) after each search.
     var onFind: ((Int, Int) -> Void)?
     /// Whether a reveal found its lines.

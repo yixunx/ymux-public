@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.348.0
+
+- **Theme changes repaint the whole window at once** ([#496](https://github.com/yixunx/ymux/issues/496)). Switching themes used to change the discussion a moment after the rest of the window, so the message cards and text visibly jumped after the sidebar and the terminal. ymux now draws the discussion in the new colors first, then changes the whole window, the terminals and the discussion together, also between light and dark themes. The window's own light or dark appearance changes in the same update, which also removes a brief flicker when switching between light and dark. The fades from 0.345.0 are gone. This works on goal pages, Goal manager and Quick chat; if you switch very quickly, ymux changes the theme directly.
+
+## 0.347.0
+
+- **More room below the sidebar buttons** ([#501](https://github.com/yixunx/ymux/issues/501)). The gap between the top sidebar buttons and Goal manager now matches the spacing between goal groups, so Goal manager and Quick chat sit clearly apart from the buttons at every sidebar width.
+
+## 0.346.0
+
+- **A new request no longer pushes the discussion down.** When a lead posted a message together with a new Needs you request while you had the goal open, the request bar appeared first and pushed the whole discussion down, and only then did the new message appear. Now the discussion stays in place as the bar opens and goes straight to the new message. If you were reading earlier messages, you keep your place.
+
+## 0.345.0
+
+- **Theme changes fade the whole window** ([#496](https://github.com/yixunx/ymux/issues/496)). The fade added in 0.342.0 only touched the discussion's text and cards, while the sidebar, the discussion background and the terminal still snapped, so it was hard to see. Switching between two dark themes or two light themes now fades the workspace, the discussion and the terminal together over 140 ms. Switching between light and dark, and Reduce Motion, still change instantly.
+
+## 0.344.0
+
+- **Typing an answer to a request no longer makes the discussion jump.** When you typed a reply to a Needs you request and sent it, the line above the reply box disappeared first, so the discussion slid down a little, and only then did the request close and your reply appear. Now the reply box, the Needs you panel, the sidebar and the discussion update together and the discussion goes straight to your reply.
+
+## 0.343.0
+
+- **⌥⌘G opens the Goal manager page** ([#498](https://github.com/yixunx/ymux/issues/498)). **Workspace → Open Goal manager** (⌥⌘G) now shows the full Goal manager page and selects it in the sidebar, the same as clicking it there, from any page including Quick chat and Inbox. ⇧⌘M is now labeled **Show Goal manager in panel** and still opens the manager beside the current page. ⌥⌘G also works while a terminal or its find bar has focus; ⌘G and ⇧⌘G still find the next and previous match.
+- **The Inbox scope menu's caret lines up with its title** ([#499](https://github.com/yixunx/ymux/issues/499)). The caret after "All goals" sat below the text and disappeared when a long group name was truncated. It's now centered beside the title and stays visible.
+- **Goal manager and Quick chat are sidebar rows again** ([#500](https://github.com/yixunx/ymux/issues/500)). Inbox, Overview, New goal and Scheduled stay as bordered buttons, two by two at the default width. Goal manager and Quick chat are back to plain rows below them, above your goals, so they look like the goal discussions they are. Quick chat's icon no longer touches its title.
+
+## 0.342.0
+
+- **Long pastes become an attachment** ([#497](https://github.com/yixunx/ymux/issues/497)). On Mac, pasting 8,000 characters or more into a reply box, or enough to take the message past its 32,000-character limit, now adds the text as a `Pasted.txt` attachment instead, so the message can still be sent. Shorter pastes are inserted as text as before. To paste the text itself, undo and choose **Edit → Paste as Text** (⌥⇧⌘V). This works in goal discussions, direct messages, Quick chat, the Goal manager and guided review comments.
+- **The toolbar title fits after switching pages** ([#495](https://github.com/yixunx/ymux/issues/495)). Switching between pages could leave the title cut short, such as "Goal m…", with plenty of room, or sitting too far from the sidebar. The title is now measured for each page.
+- **Theme changes ease in** ([#496](https://github.com/yixunx/ymux/issues/496)). When you switch themes, the discussion's messages now fade into the new colors over 180 ms instead of snapping a few frames after the rest of the window. Switches between light and dark, and Reduce Motion, still change instantly.
+
 ## 0.341.0
 
 - **Sidebar rows keep their height** ([#493](https://github.com/yixunx/ymux/issues/493)). A goal with a one-line title could suddenly become as tall as a two-line title after switching groups or adding a review, until you scrolled it out of view and back. Rows are now measured at the width they're actually shown at; titles that really wrap still get two lines.

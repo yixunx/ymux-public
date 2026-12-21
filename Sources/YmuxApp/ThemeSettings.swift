@@ -5,6 +5,8 @@ struct ThemeSettings: View {
     @ObservedObject var model: Coordinator
     @State private var editing: WorkspaceTheme?
     @State private var deleting = false
+    /// The choice until it's applied (#496), so the next arrow key moves on from it.
+    @State private var choice: String?
     private var theme: WorkspaceTheme { model.state.settings.workspaceTheme }
     var body: some View {
         HStack {
@@ -15,7 +17,11 @@ struct ThemeSettings: View {
             Button("Edit…") { editing = theme }.disabled(!theme.isCustom)
             Button("Delete…", role: .destructive) { deleting = true }.disabled(!theme.isCustom)
         }
-        ThemeGalleryView(themes: model.state.settings.workspaceThemes, selected: theme.id) { model.state.settings.theme = $0 }
+        ThemeGalleryView(themes: model.state.settings.workspaceThemes, selected: choice ?? theme.id) { id in
+            choice = id
+            ThemeChange.choose(id, model: model)
+        }
+        .onChange(of: theme.id) { _, _ in choice = nil }
         Text("Applies to the workspace, discussion and terminals. Click a theme, or use the arrow keys, to switch. Duplicate a theme to customize its colors.").font(.caption).foregroundStyle(.secondary)
         ThemeFilesInfo(files: model.themeFiles)
             .sheet(item: $editing) { theme in ThemeEditor(model: model, theme: theme) }

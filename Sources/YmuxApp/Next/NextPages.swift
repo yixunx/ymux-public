@@ -149,8 +149,8 @@ struct DiscussionComposer<Leading: View>: View {
                 if preview {
                     LedgerWebView(html: NextThreadHTML.preview(state.text, theme: theme, fontSize: fontSize), assetDirectory: model.discussionAttachmentDirectory(attachments), identity: label + "-preview", entryCount: 0, mentionHost: model, onAction: { _, _, _ in })
                 } else {
-                    ComposerEditor(state: state, focused: $focused, holdsLayout: $holdsLayout, fontSize: fontSize, label: label, changed: { draftSave.schedule(state, key: draftKey) }, attachmentPaste: { board in
-                        do { let result = try model.importDiscussionPasteboard(attachments, pasteboard: board); error = nil; return result }
+                    ComposerEditor(state: state, focused: $focused, holdsLayout: $holdsLayout, fontSize: fontSize, label: label, changed: { draftSave.schedule(state, key: draftKey) }, attachmentPaste: { paste in
+                        do { let result = try model.importDiscussionPasteboard(attachments, pasteboard: paste.board, reply: paste.reply); error = nil; return result }
                         catch { self.error = error.localizedDescription; throw error }
                     })
                     if state.isEmpty {

@@ -4,15 +4,50 @@ import ImageIO
 import UniformTypeIdentifiers
 import YmuxCore
 
+/// The text a paste would replace in a reply. AppKit and WebKit both report
+/// UTF-16 offsets, but the send limit counts Swift Characters.
+public struct ReplyPaste {
+    public static let limit = 32_000
+    public static let attachmentThreshold = 8_000
+    private let draft: String
+    private let selection: NSRange
+    fileprivate let asText: Bool
+    private let markdown: () -> String?
+
+    public init(draft: String = "", selection: NSRange = NSRange(), asText: Bool = false, markdown: @escaping () -> String? = { nil }) {
+        self.draft = draft; self.selection = selection; self.asText = asText; self.markdown = markdown
+    }
+
+    fileprivate func fits(_ insertion: String) -> Bool {
+        let original = draft as NSString
+        guard selection.location >= 0, selection.location <= original.length,
+              selection.length >= 0, selection.length <= original.length - selection.location else { return false }
+        return original.replacingCharacters(in: selection, with: insertion).count <= Self.limit
+    }
+
+    fileprivate func shouldAttach(_ text: String) -> Bool {
+        // Stop counting early on large logs and don't parse their HTML. For
+        // shorter copies include any link destinations restored by the editor.
+        return text.index(text.startIndex, offsetBy: Self.attachmentThreshold, limitedBy: text.endIndex) != nil || !fits(markdown() ?? text)
+    }
+}
+
 /// Reading attachments on macOS: the pasteboard, file types and image decoding.
 /// Core's `LedgerAttachments` stores what these pass it.
 public extension LedgerAttachments {
     private static var maximumFileBytes: Int { 16 * 1024 * 1024 }
 
     /// nil means ordinary text paste. File URLs can yield attachment links or local paths.
-    /// `directory` is worked out only for files and pictures: a goal's folder makes sure
+    /// Resolve the directory only for actual imports: a goal's folder makes sure
     /// its discussion archive is written, which a text paste mustn't wait for (#432).
-    static func pasteboard(_ pasteboard: NSPasteboard, directory: @autoclosure () throws -> URL, namespace id: String) throws -> String? {
+    static func pasteboard(_ pasteboard: NSPasteboard, directory: @autoclosure () throws -> URL, namespace id: String, reply: ReplyPaste? = nil) throws -> String? {
+        // Paste as Text takes only the string, even if there's also a file or image.
+        if let reply, reply.asText {
+            if let text = pasteboard.string(forType: .string), !reply.fits(text) {
+                throw YmuxError.message("Too long to paste as text. Use Paste to attach it.")
+            }
+            return nil
+        }
         let files = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         if !files.isEmpty {
             guard files.count <= 20 else { throw YmuxError.message("Paste up to 20 files at a time") }
@@ -22,7 +57,15 @@ public extension LedgerAttachments {
         for type in [NSPasteboard.PasteboardType.png, .tiff] {
             if let data = pasteboard.data(forType: type) { return try image(data, directory: directory(), namespace: id) }
         }
-        return nil
+        guard let reply, let text = pasteboard.string(forType: .string), reply.shouldAttach(text) else { return nil }
+        guard text.utf8.count <= maximumFileBytes else { throw YmuxError.message("Paste up to 16 MB of text at a time.") }
+        // storeFile uses a fresh UUID under the namespace. Include the newline
+        // the editors add, and refuse before creating a file if even that won't fit.
+        let name = "Pasted.txt"
+        guard reply.fits("[\(name)](assets/\(id)/\(UUID().uuidString)/\(name))\n") else {
+            throw YmuxError.message("Shorten the draft to make room for the attachment.")
+        }
+        return try storeFile(Data(text.utf8), named: name, directory: directory(), namespace: id)
     }
 
     static func file(_ url: URL, directory: URL, namespace id: String) throws -> String {
@@ -60,8 +103,8 @@ public extension LedgerAttachments {
 /// Importing into a goal's ledger folder (`goalLedgerAttachmentDirectory`), on any host
 /// whose files are local. Step 6: a remote host gets an upload instead.
 @MainActor public extension WorkspaceLocalFiles {
-    func importGoalLedgerPasteboard(_ id: String, pasteboard: NSPasteboard) throws -> String? {
-        try LedgerAttachments.pasteboard(pasteboard, directory: goalLedgerAttachmentDirectory(id), namespace: id)
+    func importGoalLedgerPasteboard(_ id: String, pasteboard: NSPasteboard, reply: ReplyPaste? = ReplyPaste()) throws -> String? {
+        try LedgerAttachments.pasteboard(pasteboard, directory: goalLedgerAttachmentDirectory(id), namespace: id, reply: reply)
     }
     func importGoalLedgerFile(_ id: String, url: URL) throws -> String {
         try LedgerAttachments.file(url, directory: goalLedgerAttachmentDirectory(id), namespace: id)
@@ -78,8 +121,8 @@ public extension LedgerAttachments {
         guard let directory = discussionAttachmentDirectory(kind) else { throw YmuxError.message("Attachments aren't available here") }
         return directory
     }
-    func importDiscussionPasteboard(_ kind: SessionDiscussionKind, pasteboard: NSPasteboard) throws -> String? {
-        try LedgerAttachments.pasteboard(pasteboard, directory: discussionDirectory(kind), namespace: UUID().uuidString)
+    func importDiscussionPasteboard(_ kind: SessionDiscussionKind, pasteboard: NSPasteboard, reply: ReplyPaste? = ReplyPaste()) throws -> String? {
+        try LedgerAttachments.pasteboard(pasteboard, directory: discussionDirectory(kind), namespace: UUID().uuidString, reply: reply)
     }
     func importDiscussionFile(_ kind: SessionDiscussionKind, url: URL) throws -> String {
         try LedgerAttachments.file(url, directory: discussionDirectory(kind), namespace: UUID().uuidString)

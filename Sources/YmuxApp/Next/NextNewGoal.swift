@@ -96,8 +96,8 @@ struct NextNewGoalView: View {
                             backFromTitle(); return .handled
                         }
                     ZStack(alignment: .topLeading) {
-                        AttachmentTextEditor(text: Binding(get: { context.text }, set: { v in context.typed(v); model.stageNewGoalDraft(draft) }), focused: $focused, fontSize: workspaceView.state.settings.discussionTextSize, backgroundColor: .clear, label: "Goal context", handle: attachmentEditor, attachmentPaste: { board in
-                            do { let result = try LedgerAttachments.pasteboard(board, directory: model.newGoalDraftDirectory(draft), namespace: draft.id); error = nil; return result }
+                        AttachmentTextEditor(text: Binding(get: { context.text }, set: { v in context.typed(v); model.stageNewGoalDraft(draft) }), focused: $focused, fontSize: workspaceView.state.settings.discussionTextSize, backgroundColor: .clear, label: "Goal context", handle: attachmentEditor, attachmentPaste: { paste in
+                            do { let result = try LedgerAttachments.pasteboard(paste.board, directory: model.newGoalDraftDirectory(draft), namespace: draft.id); error = nil; return result }
                             catch { self.error = error.localizedDescription; throw error }
                         })
                         if draft.detail.isEmpty {

@@ -30,16 +30,19 @@ struct WindowChrome: NSViewRepresentable {
     let background: NSColor
     let appearance: NSAppearance?
     func makeNSView(context: Context) -> NSView { NSView() }
+    /// In the update itself once the view has a window, so the system appearance (controls, scroll
+    /// bars, system text colors) changes with the theme's colors and discussion (#496). A later
+    /// turn could also run after a newer update and put back an older theme's appearance.
     func updateNSView(_ view: NSView, context: Context) {
-        DispatchQueue.main.async {
-            guard let window = view.window else { return }
-            // Leave titleVisibility as set by openWorkspace. WorkspaceTitle already draws the title.
-            window.toolbarStyle = .unified
-            window.styleMask.insert(.fullSizeContentView)
-            window.appearance = appearance
-            window.backgroundColor = background
-            // Let the theme background show through the toolbar instead of the system material.
-            window.titlebarAppearsTransparent = true
-        }
+        if let window = view.window { configure(window) } else { DispatchQueue.main.async { view.window.map(configure) } }
+    }
+    private func configure(_ window: NSWindow) {
+        // Leave titleVisibility as set by openWorkspace. WorkspaceTitle already draws the title.
+        if window.toolbarStyle != .unified { window.toolbarStyle = .unified }
+        if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
+        if window.appearance?.name != appearance?.name { window.appearance = appearance }
+        if window.backgroundColor != background { window.backgroundColor = background }
+        // Let the theme background show through the toolbar instead of the system material.
+        if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
     }
 }

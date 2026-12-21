@@ -20,6 +20,7 @@ enum WorkspaceAction {
     case needsYou(forward: Bool)
     case toggleSidebar, toggleInspector
     case askAside
+    case goalManagerPage
     /// Shows the goal manager in the agent panel, beside the page (#398).
     case goalManagerPanel
     /// Enters or leaves Inbox mode (#376); snoozes its current goal.

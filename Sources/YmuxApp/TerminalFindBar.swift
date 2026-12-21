@@ -80,7 +80,9 @@ final class TerminalFindBar: NSView, NSSearchFieldDelegate {
         guard hasSearchFocus, event.modifierFlags.contains(.command) else { return false }
         switch event.charactersIgnoringModifiers?.lowercased() {
         case "f": field.selectText(nil); return true
-        case "g": onNavigate?(event.modifierFlags.contains(.shift)); return true
+        case "g":
+            guard !event.modifierFlags.contains(.option) else { return false } // ⌥⌘G opens the Goal manager page.
+            onNavigate?(event.modifierFlags.contains(.shift)); return true
         default: return super.performKeyEquivalent(with: event)
         }
     }

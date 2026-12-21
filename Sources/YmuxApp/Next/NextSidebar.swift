@@ -176,6 +176,66 @@ struct SidebarGoalRow: View {
     }
 }
 
+/// Each discussion observes its own marks, so a reply only redraws its row.
+struct ManagerNavRow: View {
+    let model: any WorkspaceHost
+    var body: some View {
+        let projection = model.projection
+        DiscussionNavRow(title: "Goal manager", symbol: "sparkles", running: projection.managerRunning,
+                         unseen: projection.managerUnseen, inboxCount: projection.managerInboxCount)
+    }
+}
+
+struct QuickChatNavRow: View {
+    let model: any WorkspaceHost
+    var body: some View {
+        DiscussionNavRow(title: "Quick chat", symbol: "bubble.left.and.text.bubble.right",
+                         running: model.projection.quickChatRunning, unseen: model.projection.quickChatUnseen)
+    }
+}
+
+struct DiscussionNavRow: View {
+    @Environment(\.workspaceTheme) private var theme
+    let title: String
+    let symbol: String
+    let running: Bool
+    let unseen: Bool
+    var inboxCount = 0
+    var body: some View {
+        HStack(spacing: 0) {
+            // Fit wide symbols inside the icon box and start the title in the goal column.
+            Image(systemName: symbol).resizable().scaledToFit()
+                .frame(width: NextGoalRow.iconWidth, height: 16, alignment: .leading)
+                .frame(width: 20)
+                .foregroundStyle(running ? theme.workingColor : theme.secondaryTextColor)
+                .overlay(alignment: .topTrailing) {
+                    if running {
+                        Image(systemName: "play.fill").font(.system(size: 7, weight: .bold))
+                            .foregroundStyle(theme.workingColor).offset(x: 3, y: -4)
+                    }
+                }
+                .frame(width: NextGoalRow.titleInset, alignment: .leading)
+            HStack(spacing: 4) {
+                Text(title).fontWeight(unseen || inboxCount > 0 ? .semibold : nil)
+                Spacer(minLength: 4)
+                if inboxCount > 0 {
+                    Text(inboxCount > 99 ? "99+" : String(inboxCount)).font(.caption).monospacedDigit()
+                        .foregroundStyle(theme.unreadColor).frame(minWidth: 14, minHeight: 14)
+                        .help("\(inboxCount) messages waiting for the goal manager. Talk to it to have it read them.")
+                } else if unseen {
+                    Circle().fill(theme.unreadColor).frame(width: 8, height: 8).frame(width: 14, height: 14)
+                        .help(title + " answered since you last looked")
+                }
+            }
+        }
+        .frame(minHeight: 22)
+        .help(running ? title + " is working" : "")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityValue((inboxCount > 0 ? "\(inboxCount) inbox messages waiting, " : "") + (unseen ? "Unread, " : "") + (running ? "Working" : ""))
+    }
+}
+
 /// One goal in the sidebar. It shows only its summary, so it redraws only when
 /// that summary changes.
 struct NextGoalRow: View, Equatable {
