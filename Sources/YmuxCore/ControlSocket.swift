@@ -51,8 +51,9 @@ public final class ControlSocket: @unchecked Sendable {
         self.source = source
         source.resume()
     }
-    /// Stops listening and removes the socket file.
-    public func stop() { source?.cancel(); source = nil }
+    /// Stops listening and removes the socket file. Keeps `source`, whose cancel handler closes
+    /// `fd`: without it, `deinit` would close that number again, which may be another file's by then.
+    public func stop() { source?.cancel() }
     deinit { if let source { source.cancel() } else { close(fd) } }
 
     private func acceptOne() {

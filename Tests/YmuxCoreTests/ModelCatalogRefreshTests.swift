@@ -52,7 +52,9 @@ import YmuxProtocol
         return Fixture(server: server, service: service, host: host, pipe: pipe, requests: requests)
     }
     private func wait(_ condition: () -> Bool) async throws {
-        for _ in 0..<500 { if condition() { return }; try await Task.sleep(nanoseconds: 10_000_000) }
+        // A refresh starts the user's login shell, which gets 10 s (`ShellEnvironment.load`).
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline { if condition() { return }; try await Task.sleep(nanoseconds: 10_000_000) }
         XCTFail("Model refresh fixture did not converge")
     }
     func testRefreshCapabilitiesRefreshesMacAndConnectedFeatureHostsWithoutRestart() async throws {

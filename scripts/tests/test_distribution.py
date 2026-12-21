@@ -8,6 +8,7 @@ import plistlib
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -329,10 +330,9 @@ class ReleaseYmuxdTests(unittest.TestCase):
             work = Path(tmp) / 'dist/releases/v1.2.3'
             binary = (work / d.YMUXD_ASSET).read_bytes()
             self.assertEqual(binary, b'\x7fELF ymuxd')
-            # Built and checked before the app is tested, built or notarized.
-            self.assertLess(fake.index(['build-ymuxd-linux.sh']), fake.index(['swift', 'test']))
-            self.assertLess(fake.index(['docker', 'run']), fake.index(['build_app']))
-            self.assertLess(fake.index(['docker', 'run']), fake.index(['notarize']))
+            # Built and checked, beside the apps, before anything goes to Apple.
+            self.assertLess(fake.index(['docker', 'info']), fake.index(['build_app']))
+            self.assertLess(fake.index(['docker', 'run']), min(i for i, c in enumerate(fake.commands) if c[0] == 'submit'))
             sums = (work / 'SHA256SUMS').read_text().splitlines()
             self.assertEqual(sums[1], f'{hashlib.sha256(binary).hexdigest()}  {d.YMUXD_ASSET}')
             self.assertTrue(sums[0].endswith(f'  {d.APP_ASSET}'))
@@ -417,7 +417,7 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
             # Both are built and checked before Apple sees either, and both are submitted before
             # the first is waited for, so their processing overlaps.
             submits = [i for i, c in enumerate(fake.commands) if c[0] == 'submit']
-            self.assertEqual([fake.commands[i][1:] for i in submits], [['submission', 'ymux.app'], ['nophone_submission', 'nophone/ymux.app']])
+            self.assertCountEqual([fake.commands[i][1:] for i in submits], [['submission', 'ymux.app'], ['nophone_submission', 'nophone/ymux.app']])
             self.assertLess(fake.index(['build_app', '--no-phone']), submits[0])
             self.assertLess(submits[1], fake.index(['notarize']))
             self.assertEqual(fake.notarized, ['submission', 'nophone_submission'])
@@ -487,14 +487,31 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
                     os.environ.pop('YMUX_NO_PHONE', None)
                 self.assertEqual(d.phone_requested(no_phone), expected)
 
-    def test_swift_variant_sets_the_manifest_switch_and_its_own_build_folder(self):
+    def test_swift_variant_sets_the_manifest_switch(self):
         with patch.dict(os.environ, {'YMUX_NO_PHONE': '1'}):
-            env, options = d.swift_variant(True)
-            self.assertNotIn('YMUX_NO_PHONE', env, 'a build with phone access ignores an exported YMUX_NO_PHONE')
-            self.assertEqual(options, [])
-            env, options = d.swift_variant(False)
-            self.assertEqual(env['YMUX_NO_PHONE'], '1')
-            self.assertEqual(options, ['--scratch-path', d.NOPHONE_SCRATCH])
+            self.assertNotIn('YMUX_NO_PHONE', d.swift_variant(True), 'a build with phone access ignores an exported YMUX_NO_PHONE')
+            self.assertEqual(d.swift_variant(False)['YMUX_NO_PHONE'], '1')
+
+    def compile_release(self, binaries):
+        with tempfile.TemporaryDirectory() as tmp:
+            builds = []
+            def run(*args, capture=False, check=True, env=None):
+                if '--show-bin-path' not in args:
+                    builds.append((list(args), env))
+                    (Path(tmp) / 'ymux').write_bytes(binaries[len(builds) - 1])
+                return subprocess.CompletedProcess(args, 0, tmp if capture else None, '')
+            with patch.object(d, 'run', side_effect=run):
+                d.compile_release()
+            return builds
+
+    def test_compiling_ahead_builds_what_the_release_will_and_checks_both_variants(self):
+        builds = self.compile_release([b'ymux', b'ymux YmuxPhone'])
+        # The full app last: a release builds it first and finds it as it needs it.
+        self.assertEqual([env.get('YMUX_NO_PHONE') for _, env in builds], ['1', None])
+        for args, _ in builds:
+            self.assertEqual(args, ['swift', 'build', '-c', 'release', '--scratch-path', d.RELEASE_SCRATCH, '--product', 'ymux'])
+        with self.assertRaisesRegex(RuntimeError, 'has the phone module'):
+            self.compile_release([b'ymux YmuxPhone', b'ymux YmuxPhone'])
 
     def test_both_variants_bundle_katex(self):
         """Math in Markdown pages (#317) reads KaTeX from Contents/Resources/KaTeX in either app."""
@@ -596,7 +613,7 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
             self.assertTrue(builds)
             for args, env in builds:
                 self.assertEqual(env['YMUX_NO_PHONE'], '1')
-                self.assertEqual(args[args.index('--scratch-path') + 1], d.NOPHONE_SCRATCH)
+                self.assertEqual(args[args.index('--scratch-path') + 1], d.RELEASE_SCRATCH)
             self.assertEqual(target, root / 'dist/nophone/ymux.app')
             info, staged_target = replaced[0]
             self.assertEqual(staged_target, target)
@@ -629,16 +646,19 @@ class VerifiedTestsTests(unittest.TestCase):
         self.git(root, 'commit', '-qm', 'base')
         return root
 
-    def verify(self, root):
+    def verify(self, root, jobs=(), alone=(), **options):
         runs = []
         def run(*args, capture=False, check=True, env=None):
             args = [str(a) for a in args]
-            if args[:2] in (['swift', 'test'], ['swift', 'build']) or args[1:3] == ['-m', 'unittest']:
+            if args[0] == 'swift' or args[1:3] == ['-m', 'unittest'] or args[0].startswith(str(root / 'scripts')) or args[1].startswith(str(root / 'scripts')):
                 runs.append((args, env))
+                if '--record' in args:
+                    Path(args[args.index('--record') + 1]).write_text(json.dumps({'alone': list(alone)}))
                 return subprocess.CompletedProcess(args, 0, '', '')
             return subprocess.run(args, cwd=root, check=check, text=True, capture_output=capture)
-        with patch.object(d, 'ROOT', root), patch.object(d, 'run', side_effect=run):
-            d.verify_tests()
+        with patch.object(d, 'ROOT', root), patch.object(d, 'run', side_effect=run), patch.object(d, 'docker_running', return_value=True), \
+                patch.object(d, 'release_compiles', side_effect=lambda: [d.Background(*job) for job in jobs]):
+            d.verify_tests(**options)
         return runs
 
     def covers(self, root, commit):
@@ -650,7 +670,8 @@ class VerifiedTestsTests(unittest.TestCase):
             root = self.repo(tmp)
             tested = self.git(root, 'rev-parse', 'HEAD')
             runs = self.verify(root)
-            self.assertEqual([r[:2] for r, _ in runs], [['swift', 'test'], ['swift', 'build'], [runs[2][0][0], '-m']])
+            runs = runs[1:]  # After prepare-ghostty.sh.
+            self.assertEqual([r[:2] for r, _ in runs], [[sys.executable, str(root / 'scripts/run-tests.py')], ['swift', 'build'], [sys.executable, '-m']])
             # The app without phone access must build too (#310).
             self.assertEqual(runs[1][1]['YMUX_NO_PHONE'], '1')
             self.assertNotIn('YMUX_NO_PHONE', runs[0][1])
@@ -661,6 +682,46 @@ class VerifiedTestsTests(unittest.TestCase):
             self.git(root, 'commit', '-qm', 'Prepare release')
             prepared = self.git(root, 'rev-parse', 'HEAD')
             self.assertEqual(self.covers(root, prepared)['commit'], tested)
+
+    def record(self, root):
+        return json.loads((root / 'dist/verified' / (self.git(root, 'rev-parse', 'HEAD') + '.json')).read_text())
+
+    def test_the_record_says_how_it_ran_and_names_tests_that_passed_only_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.repo(tmp)
+            runs = self.verify(root, alone=['A.B/c'], linux=True)
+            self.assertIn([str(root / 'scripts/linux-test.sh'), '--parallel'], [args for args, _ in runs])
+            self.assertEqual({k: self.record(root)[k] for k in ('parallel', 'linux', 'alone')}, {'parallel': True, 'linux': True, 'alone': ['A.B/c']})
+            runs = self.verify(root, serial=True)
+            self.assertIn(['swift', 'test'], [args for args, _ in runs])
+            self.assertEqual({k: self.record(root)[k] for k in ('parallel', 'linux', 'alone')}, {'parallel': False, 'linux': False, 'alone': []})
+
+    def test_a_release_that_does_not_compile_records_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.repo(tmp)
+            with self.assertRaisesRegex(RuntimeError, 'compile-apps failed'), patch('sys.stderr'):
+                self.verify(root, jobs=[('compile-apps', '/bin/sh', '-c', 'echo broken; exit 1')])
+            self.assertFalse((root / 'dist/verified').exists())
+            self.verify(root, jobs=[('compile-apps', '/usr/bin/true')])
+            self.assertTrue(self.record(root))
+
+    def test_a_failed_test_run_stops_the_background_compile_with_its_children(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.repo(tmp)
+            started = []
+            def suites(*args):
+                # The job's child has started before the tests fail.
+                while not (root / 'dist/child').exists():
+                    time.sleep(0.01)
+                started.append(int((root / 'dist/child').read_text()))
+                raise RuntimeError('tests failed')
+            with patch.object(d, 'test_suites', side_effect=suites), self.assertRaisesRegex(RuntimeError, 'tests failed'):
+                self.verify(root, jobs=[('compile-apps', '/bin/sh', '-c', 'sleep 60 & echo $! > dist/new; mv dist/new dist/child; wait')])
+            self.assertFalse((root / 'dist/verified').exists())
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and subprocess.run(['kill', '-0', str(started[0])], capture_output=True).returncode == 0:
+                time.sleep(0.02)
+            self.assertNotEqual(subprocess.run(['kill', '-0', str(started[0])], capture_output=True).returncode, 0)
 
     def test_a_source_change_after_the_tested_commit_is_not_covered(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -704,14 +765,14 @@ class VerifiedTestsTests(unittest.TestCase):
             fake = FakeRelease(Path(tmp))
             with patch.object(d, 'verified_record', return_value={'commit': COMMIT}):
                 fake.release()
-            self.assertNotIn(['swift', 'test'], fake.commands)
+            self.assertFalse(any('run-tests.py' in part for c in fake.commands for part in c))
             self.assertIn(['build_app'], fake.commands)
 
     def test_release_runs_the_suites_without_a_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = FakeRelease(Path(tmp))
             fake.release()
-            self.assertIn(['swift', 'test'], fake.commands)
+            self.assertTrue(any('run-tests.py' in part for c in fake.commands for part in c))
 
 
 if __name__ == '__main__':

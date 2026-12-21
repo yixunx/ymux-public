@@ -306,9 +306,13 @@ private struct ModelSettingsTab: View {
 enum SettingsTab: Hashable { case general, models, appearance, pane(String), remoteHosts, advanced }
 /// A Settings tab from a part of the app that a build can leave out (`AppExtensions`, #310):
 /// Phone, in builds with phone access. It sits after Appearance.
-struct SettingsPane: Identifiable {
-    let id: String, title: String, systemImage: String
+package struct SettingsPane: Identifiable {
+    package let id: String
+    let title: String, systemImage: String
     let content: () -> AnyView
+    package init(id: String, title: String, systemImage: String, content: @escaping () -> AnyView) {
+        self.id = id; self.title = title; self.systemImage = systemImage; self.content = content
+    }
 }
 @MainActor final class SettingsSelection: ObservableObject {
     @Published var tab = SettingsTab.general

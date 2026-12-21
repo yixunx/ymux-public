@@ -45,11 +45,12 @@ if phone {
 products += [
     // The inline apps' sandbox (#356), WebKit on macOS and iOS: the app and the iPhone app use it.
     .library(name: "YmuxInlineApps", targets: ["YmuxInlineApps"]),
-    .executable(name: "ymux", targets: ["YmuxApp"]),
+    .executable(name: "ymux", targets: ["YmuxMain"]),
     .executable(name: "ymux-probe", targets: ["YmuxProbe"])
 ]
 // What the app and the probe add for phone access: the modules, and YMUX_PHONE for the one
-// place in each that names them (YmuxApp's AppExtensions.swift, YmuxProbe's main.swift).
+// place in each that names them (YmuxMain's PhoneExtension.swift, YmuxProbe's main.swift).
+// Everything else is the same with and without it, so both variants share its compiled modules.
 let phoneDependencies: [Target.Dependency] = phone ? ["YmuxPhone", "YmuxPairing"] : []
 let phoneSettings: [SwiftSetting] = phone ? [.define("YMUX_PHONE")] : []
 targets += [
@@ -58,8 +59,9 @@ targets += [
     .target(name: "YmuxMac", dependencies: ["YmuxCore", "YmuxProtocol"]),
     .target(name: "YmuxCanvas"),
     .target(name: "YmuxInlineApps", dependencies: ["YmuxProtocol"]),
-    .executableTarget(name: "YmuxApp", dependencies: ["YmuxCore", "YmuxProtocol", "YmuxMac", "YmuxCanvas", "YmuxInlineApps", "GhosttyKit"] + phoneDependencies,
-        swiftSettings: phoneSettings,
+    // The ymux executable: YmuxApp plus phone access where the build has it.
+    .executableTarget(name: "YmuxMain", dependencies: ["YmuxApp", "YmuxCore", "YmuxProtocol"] + phoneDependencies, swiftSettings: phoneSettings),
+    .target(name: "YmuxApp", dependencies: ["YmuxCore", "YmuxProtocol", "YmuxMac", "YmuxCanvas", "YmuxInlineApps", "GhosttyKit"],
         linkerSettings: [.linkedLibrary("c++"), .linkedFramework("Metal"), .linkedFramework("QuartzCore"), .linkedFramework("IOSurface"), .linkedFramework("UniformTypeIdentifiers"), .linkedFramework("Carbon"),
         // libghostty's Breakpad handler finds this through dlsym when a child process crashes; a release
         // build dead-strips it and ymux then exits(1) (#196). Keep it; a test checks the built binary.

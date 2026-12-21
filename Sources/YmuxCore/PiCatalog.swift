@@ -38,6 +38,7 @@ enum PiCatalog {
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
         process.environment = environment; process.currentDirectoryURL = FileManager.default.temporaryDirectory
         process.standardInput = stdin; process.standardOutput = output; process.standardError = FileHandle.nullDevice
+        stdin.throwsWithoutReader()
         try process.run()
         defer { try? stdin.fileHandleForWriting.close(); if process.isRunning { process.terminate() }; try? output.fileHandleForReading.close() }
         if let input { try stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8)) } else { try? stdin.fileHandleForWriting.close() }
@@ -51,7 +52,12 @@ enum PiCatalog {
                 guard bytes.count < 8_000_000 else { throw YmuxError.message("pi model response is too large") }
                 let text = String(decoding: bytes, as: UTF8.self)
                 if until?(text) == true { return text }
-            } else if !process.isRunning { return String(decoding: bytes, as: UTF8.self) }
+            } else if !process.isRunning {
+                // It may have answered and ended after that poll: read what it left first. Without
+                // an end of file, something it started still holds the pipe open.
+                fd.revents = 0
+                if poll(&fd, 1, 0) <= 0 { return String(decoding: bytes, as: UTF8.self) }
+            }
         }
         throw YmuxError.message("pi's capability query timed out. Check pi's CLI and login in a terminal.")
     }

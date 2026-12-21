@@ -27,6 +27,12 @@ import YmuxProtocol
         var s = Session(projectID: root.path, title: "Pi", workspace: root.path); s.modelChoice = pi; s.threadID = UUID().uuidString.lowercased()
         XCTAssertTrue(try Coordinator.piArguments(executable: cli.path, session: s, extensionFile: root.appendingPathComponent("extension.ts")).contains(pi.model))
     }
+    /// A CLI that ends before it reads its input fails its query; it doesn't end ymux with SIGPIPE.
+    func testWritingToACLIThatEndedThrows() throws {
+        let pipe = Pipe(); pipe.throwsWithoutReader()
+        try pipe.fileHandleForReading.close()
+        XCTAssertThrowsError(try pipe.fileHandleForWriting.write(contentsOf: Data("{}\n".utf8)))
+    }
     func testHostCatalogListsDisabledPiAndExplicitChoicesEnableIt() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString); defer { try? FileManager.default.removeItem(at: root) }
         let c = try Coordinator(directory: root); c.state.settings.modelCatalog = [capability()]; c.state.settings.piExecutable = "/bin/echo"

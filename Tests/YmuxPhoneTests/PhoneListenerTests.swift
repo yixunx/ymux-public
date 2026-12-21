@@ -140,8 +140,13 @@ import YmuxProtocol
         // The first one still works, and once it's off the second can start.
         _ = try await WebSocketHostConnection.open(pairing, device: "Owner")
         first.enabled = false
-        second.enabled = false; second.enabled = true
-        let now = await second.waitUntilReady()
+        // The system frees the first one's port a moment later.
+        var now = false
+        for _ in 0..<100 where !now {
+            second.enabled = false; second.enabled = true
+            now = await second.waitUntilReady()
+            if !now { try await Task.sleep(nanoseconds: 50_000_000) }
+        }
         XCTAssertTrue(now, "\(second.status)")
         XCTAssertEqual(second.pairing?.port, pairing.port)
     }

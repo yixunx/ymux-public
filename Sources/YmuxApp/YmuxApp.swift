@@ -4,8 +4,10 @@ import Combine
 import YmuxCore
 import YmuxMac
 
-@main struct YmuxApp {
-    @MainActor static func main() {
+/// The app's entry point, called by the executable (`Sources/YmuxMain`).
+package enum AppMain {
+    @MainActor package static func run(_ extensions: AppExtensions) {
+        AppExtensions.current = extensions
         let arguments = Array(CommandLine.arguments.dropFirst())
         if arguments.first == "--message-manager" { exit(ControlCommand.messageManager(Array(arguments.dropFirst()))) }
         if let option = arguments.first(where: { $0.hasPrefix("--") && $0 != "--version" }) {
@@ -162,7 +164,7 @@ enum AppVersion {
         restart.quitting = { [weak self] in self?.quitting == true }
         restart.interruptedAgents = { [weak model] in model?.agentsInterruptedByQuit.count ?? 0 }
         // Phone access, in builds that have it (#310). Off by default; while off it holds no listener or host service.
-        NextSettingsWindow.shared.panes = AppExtensions.start(model: model!, version: AppVersion.version, restarter: restart)
+        NextSettingsWindow.shared.panes = AppExtensions.current.start(model!, AppVersion.version, restart)
         update.restart = { [weak self] in self?.restart.restartFromMac() }
         let primary = openWorkspace(primary: true)
         // The restored selection is the primary window's.

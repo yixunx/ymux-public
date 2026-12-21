@@ -17,7 +17,7 @@ import Musl
 /// is confined to that queue; the methods may be called from any thread.
 public final class PTYProcess: @unchecked Sendable {
     public let pid: pid_t
-    private let primary: Int32
+    let primary: Int32
     private let queue: DispatchQueue
     private var source: DispatchSourceRead?
     private var stream: TerminalStream

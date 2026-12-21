@@ -87,6 +87,18 @@ public struct ConversationBinding: Codable, Equatable {
     public var time: Date
 }
 
+extension Pipe {
+    /// A write after the reader has gone (a CLI that ends before it reads its input) throws,
+    /// instead of ending ymux with SIGPIPE.
+    func throwsWithoutReader() {
+        #if canImport(Darwin)
+        _ = fcntl(fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #else
+        _ = ignoreBrokenPipes
+        #endif
+    }
+}
+
 /// A capability query only: no user turn, tools, conversation persistence or
 /// changes to the user's Claude configuration. Runs off the main actor.
 enum ClaudeCatalog {
@@ -101,13 +113,19 @@ enum ClaudeCatalog {
         process.currentDirectoryURL = FileManager.default.temporaryDirectory
         process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
         process.environment = try ShellEnvironment.load()
+        input.throwsWithoutReader()
         try process.run()
         defer { try? input.fileHandleForWriting.close(); if process.isRunning { process.terminate() }; try? output.fileHandleForReading.close() }
         try input.fileHandleForWriting.write(contentsOf: Data("{\"type\":\"control_request\",\"request_id\":\"ymux-catalog\",\"request\":{\"subtype\":\"initialize\"}}\n".utf8))
         let deadline = Date().addingTimeInterval(45); var buffer = Data()
-        while Date() < deadline, process.isRunning {
+        while Date() < deadline {
             var fd = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
-            if poll(&fd, 1, 200) <= 0 { continue }
+            if poll(&fd, 1, 200) <= 0 {
+                if process.isRunning { continue }
+                // It may have answered and ended after that poll: read what it left first.
+                fd.revents = 0
+                if poll(&fd, 1, 0) <= 0 { break }
+            }
             let data = output.fileHandleForReading.availableData; if data.isEmpty { break }; buffer.append(data)
             guard buffer.count < 4_000_000 else { throw YmuxError.message("Claude capability response is too large") }
             while let newline = buffer.firstIndex(of: 10) {

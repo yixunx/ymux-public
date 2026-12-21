@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local macOS build/install/release tooling. Uses only Python's standard library."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import ctypes
 import hashlib
@@ -11,9 +12,11 @@ import plistlib
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,8 +39,9 @@ APP_ASSET = "ymux-macos-arm64.zip"
 FULL_ASSET = "ymux-full-macos-arm64.zip"
 # Its Info.plist says so (`YmuxVariant`; `ymux --version` and About show it).
 NOPHONE_VARIANT = "no phone"
-# It builds in its own folder, so switching variants doesn't rebuild the other's app.
-NOPHONE_SCRATCH = ".build/nophone"
+# Release builds have their own folder, so `verify` can compile them while the debug build and its
+# tests use .build. Both variants share it: only YmuxMain differs, so the second takes seconds.
+RELEASE_SCRATCH = ".build/ship"
 # Every symbol and type descriptor of the phone module carries its name; `check_variant`
 # looks for it in a built binary.
 PHONE_MODULE = b"YmuxPhone"
@@ -61,6 +65,16 @@ def run(*args, capture=False, check=True, env=None):
     return subprocess.run([str(a) for a in args], cwd=ROOT, check=check, env=env,
                           text=True, stdout=subprocess.PIPE if capture else None,
                           stderr=subprocess.PIPE if capture else None)
+
+
+@contextmanager
+def timed(stage):
+    """Prints how long a stage took, for finding what makes a release slow."""
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        print(f"[{time.monotonic() - started:6.1f} s] {stage}", flush=True)
 
 
 def output(*args, env=None):
@@ -140,11 +154,27 @@ def phone_requested(no_phone=False):
 
 
 def swift_variant(phone):
-    """The environment and `swift build` options for a build with or without phone access (Package.swift)."""
+    """The environment for a build with or without phone access (Package.swift)."""
     env = {k: v for k, v in os.environ.items() if k != "YMUX_NO_PHONE"}
-    if phone:
-        return env, []
-    return dict(env, YMUX_NO_PHONE="1"), ["--scratch-path", NOPHONE_SCRATCH]
+    return env if phone else dict(env, YMUX_NO_PHONE="1")
+
+
+def swift_build(phone, dev=False):
+    """Builds the ymux executable and returns its path. Only what changed since the last build compiles."""
+    options = ["-c", "debug"] if dev else ["-c", "release", "--scratch-path", RELEASE_SCRATCH]
+    env = swift_variant(phone)
+    run("swift", "build", *options, "--product", "ymux", env=env)
+    return Path(output("swift", "build", *options, "--show-bin-path", env=env)) / "ymux"
+
+
+def compile_release():
+    """Compiles both release variants, unsigned and unpackaged, for a later `build_app` to pick up.
+
+    The version isn't compiled in (Info.plist has it), so this still holds after the "Prepare
+    release" commit. The full app is last: a release builds it first.
+    """
+    for phone in (False, True):
+        check_variant(swift_build(phone), phone)
 
 
 def check_variant(binary, phone):
@@ -159,10 +189,7 @@ def build_app(dev=False, preview=False, phone=True):
     signing = identity()  # Fail before doing an unsigned build.
     version, build = versions()
     run(ROOT / "scripts/prepare-ghostty.sh")
-    configuration = "debug" if dev else "release"
-    env, options = swift_variant(phone)
-    run("swift", "build", "-c", configuration, *options, env=env)
-    binary_dir = Path(output("swift", "build", "-c", configuration, *options, "--show-bin-path", env=env))
+    binary = swift_build(phone, dev)
     name, bundle_id = ("ymux Preview", PREVIEW_ID) if preview else ("ymux Dev", DEV_ID) if dev else ("ymux", RELEASE_ID)
     # Same name and identity either way, so it replaces the other variant and keeps its data and privacy grants.
     target = ROOT / "dist" / ("" if phone else "nophone") / (name + ".app")
@@ -170,7 +197,7 @@ def build_app(dev=False, preview=False, phone=True):
     with tempfile.TemporaryDirectory(prefix=".ymux-build-", dir=target.parent) as temp:
         app = Path(temp) / (name + ".app")
         (app / "Contents/MacOS").mkdir(parents=True)
-        shutil.copy2(binary_dir / "ymux", app / "Contents/MacOS/ymux")
+        shutil.copy2(binary, app / "Contents/MacOS/ymux")
         check_variant(app / "Contents/MacOS/ymux", phone)
         commit = output("git", "rev-parse", "--short=12", "HEAD")
         if output("git", "status", "--porcelain"):
@@ -306,33 +333,92 @@ def verified_folder():
     return ROOT / "dist/verified"
 
 
-def test_suites(parallel=False):
-    env, _ = swift_variant(True)
-    run("swift", "test", *(["--parallel"] if parallel else []), env=env)
-    # The app must still build without phone access (#310); a release publishes that too.
-    env, options = swift_variant(False)
-    run("swift", "build", *options, env=env)
-    run(sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests", "-v")
+class Background:
+    """A command that runs while others do, with its output in a file, shown only if it fails."""
+
+    def __init__(self, name, *args):
+        folder = ROOT / "dist/logs"
+        folder.mkdir(parents=True, exist_ok=True)
+        self.name, self.log, self.started = name, folder / f"{name}.log", time.monotonic()
+        with self.log.open("wb") as log:
+            # Its own process group, so `stop` reaches the compilers it starts.
+            self.process = subprocess.Popen([str(a) for a in args], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log,
+                                            stderr=subprocess.STDOUT, start_new_session=True)
+
+    def finish(self):
+        waited = time.monotonic()
+        code = self.process.wait()
+        now = time.monotonic()
+        print(f"[{now - self.started:6.1f} s] {self.name}, in the background (waited {now - waited:.1f} s for it)", flush=True)
+        if code != 0:
+            print(self.log.read_text(errors="replace")[-6000:], file=sys.stderr)
+            fail(f"{self.name} failed; its output is in {self.log}")
+
+    def stop(self):
+        if self.process.poll() is None:
+            os.killpg(self.process.pid, signal.SIGTERM)
+            self.process.wait()
 
 
-def verify_tests(parallel=False):
+def release_compiles():
+    """Starts compiling what a release publishes, which mostly keeps one core busy for minutes."""
+    jobs = [Background("compile-apps", sys.executable, ROOT / "scripts/distribute.py", "compile")]
+    if docker_running():
+        jobs.append(Background("compile-ymuxd", ROOT / "scripts/build-ymuxd-linux.sh", "--compile-only"))
+    else:
+        print("Docker isn't running, so ymuxd for Linux isn't compiled ahead; the release will do it.", flush=True)
+    return jobs
+
+
+def test_suites(serial=False, linux=False, record=None):
+    env = swift_variant(True)
+    with timed("Mac tests"):
+        if serial:
+            run("swift", "test", env=env)
+        else:
+            run(sys.executable, ROOT / "scripts/run-tests.py", *(["--record", record] if record else []), env=env)
+    # The app and the probe must still build without phone access (#310); a release publishes that too.
+    with timed("debug build without phone access"):
+        run("swift", "build", env=swift_variant(False))
+    with timed("script tests"):
+        run(sys.executable, "-m", "unittest", "discover", "-b", "-s", "scripts/tests")
+    if linux:
+        with timed("Linux tests"):
+            run(ROOT / "scripts/linux-test.sh", "--parallel")
+
+
+def verify_tests(serial=False, linux=False, compiles=True):
     """Runs the test suites on a clean checkout and records the commit they passed on.
 
     A release of that commit, or of a commit after it that changes only VERSION_FILES (the
-    "Prepare release" commit), then skips running the same suites again (#299).
+    "Prepare release" commit), then skips running the same suites again (#299). Meanwhile it
+    compiles that release, which then has only to package, sign and publish it.
     """
     if output("git", "status", "--porcelain"):
         fail("Verify needs a clean checkout: the record names a commit")
+    if linux and not docker_running():
+        fail("The Linux tests need Docker, which isn't running (open -a Docker)")
     commit = output("git", "rev-parse", "HEAD")
     started = time.time()
-    test_suites(parallel)
+    run(ROOT / "scripts/prepare-ghostty.sh")
+    jobs = release_compiles() if compiles else []
+    try:
+        with tempfile.TemporaryDirectory(prefix="ymux-verify-") as temp:
+            report = Path(temp) / "tests.json"
+            test_suites(serial, linux, report)
+            alone = json.loads(report.read_text())["alone"] if report.exists() else []
+        for job in jobs:
+            job.finish()
+    finally:
+        for job in jobs:
+            job.stop()
     if output("git", "status", "--porcelain") or output("git", "rev-parse", "HEAD") != commit:
         fail("The checkout changed while the tests ran; not recording them")
     folder = verified_folder()
     folder.mkdir(parents=True, exist_ok=True)
-    record = {"commit": commit, "verified": time.time(), "seconds": round(time.time() - started), "parallel": parallel}
+    record = {"commit": commit, "verified": time.time(), "seconds": round(time.time() - started), "parallel": not serial, "linux": linux, "alone": alone}
     (folder / f"{commit}.json").write_text(json.dumps(record) + "\n")
-    print(f"Tests passed on {commit[:12]}; a release of it (or of a version-only commit after it) won't run them again.")
+    print(f"Tests passed on {commit[:12]} in {record['seconds']} s; a release of it (or of a version-only commit after it) won't run them again.")
     return record
 
 
@@ -371,10 +457,14 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+STATE_LOCK = threading.Lock()
+
+
 def save_state(path, state):
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(state, indent=2) + "\n")
-    temp.replace(path)
+    with STATE_LOCK:  # The parts of a release that run at once share one state.
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(dict(state), indent=2) + "\n")
+        temp.replace(path)
 
 
 def notary_args():
@@ -440,15 +530,18 @@ def notarize(app, zip_path, state_path, state, timeout, key="submission"):
             fail(f"Apple returned {status}; inspect notarytool log for submission {state[key]}. Nothing published.")
         if time.monotonic() >= deadline:
             fail("Apple is still processing. Rerun the same release command to resume this submission; nothing published.")
-        time.sleep(min(15, max(0, deadline - time.monotonic())))
+        time.sleep(min(5, max(0, deadline - time.monotonic())))
+
+
+def docker_running():
+    try:
+        return run("docker", "info", capture=True, check=False).returncode == 0
+    except OSError:  # No docker command.
+        return False
 
 
 def require_docker():
-    try:
-        running = run("docker", "info", capture=True, check=False).returncode == 0
-    except OSError:  # No docker command.
-        running = False
-    if not running:
+    if not docker_running():
         fail("Docker isn't running; a release builds and checks ymuxd for Linux with it. Start Docker Desktop (open -a Docker) and rerun. Nothing published.")
 
 
@@ -467,8 +560,8 @@ def ymuxd_version(binary):
 def stage_ymuxd(work, state_path, state, version, commit):
     """Builds ymuxd into the release directory once, then checks it is unchanged and reports this release.
 
-    Runs before the app is built or notarized, so a missing Docker or a failed Linux build
-    stops the release early. A resumed release reuses the staged binary.
+    Runs while the app is built and must succeed before anything goes to Apple; a missing
+    Docker stops the release before either. A resumed release reuses the staged binary.
     """
     require_docker()
     binary = work / YMUXD_ASSET
@@ -539,8 +632,24 @@ def release(tag, timeout):
     state = json.loads(state_path.read_text()) if state_path.exists() else {"commit": commit, "version": version, "build": build}
     if state["commit"] != commit:
         fail("Release staging belongs to a different commit; use a new version")
-    ymuxd = stage_ymuxd(work, state_path, state, version, commit)
-    # Both apps are built and checked before either goes to Apple (#310).
+    require_docker()
+    with ThreadPoolExecutor(max_workers=len(RELEASE_APPS)) as pool:
+        # ymuxd compiles in Docker while the apps compile here.
+        linux = pool.submit(stage_ymuxd, work, state_path, state, version, commit)
+        with timed("both apps, built, signed and checked"):
+            stage_apps(work, state_path, state, version, build, commit)
+        with timed("ymuxd, after the apps"):
+            ymuxd = linux.result()
+        # Everything is built and checked before Apple sees any of it (#310). Apple then
+        # processes the two submissions at the same time; each is waited for and stapled.
+        with timed("submitting both apps to Apple"):
+            for sent in [pool.submit(submit, work / path, work / f"{key}notary.zip", state_path, state, key + "submission") for _, path, key, _ in RELEASE_APPS]:
+                sent.result()
+    finish_release(tag, timeout, work, state_path, state, ymuxd, commit, version, build, notes, existing, local_tag)
+
+
+def stage_apps(work, state_path, state, version, build, commit):
+    """Builds both apps into the release directory once, and checks that they are this release's."""
     tested = False
     for phone, path, key, _ in RELEASE_APPS:
         app = work / path
@@ -567,12 +676,14 @@ def release(tag, timeout):
         if digest(app / "Contents/MacOS/ymux") != state[key + "binary_sha256"]:
             fail("Staged executable changed after preparation")
         check_variant(app / "Contents/MacOS/ymux", phone)
-    # Apple processes the two submissions at the same time; then each is waited for and stapled.
-    for _, path, key, _ in RELEASE_APPS:
-        submit(work / path, work / f"{key}notary.zip", state_path, state, key + "submission")
+
+
+def finish_release(tag, timeout, work, state_path, state, ymuxd, commit, version, build, notes, existing, local_tag):
+    """Waits for Apple, staples, uploads a draft, checks what GitHub serves, publishes it and installs the full app."""
     archives = {}
     for _, path, key, asset in RELEASE_APPS:
-        notarize(work / path, work / f"{key}notary.zip", state_path, state, timeout, key + "submission")
+        with timed(f"Apple's answer for {path}"):
+            notarize(work / path, work / f"{key}notary.zip", state_path, state, timeout, key + "submission")
         archives[asset] = work / asset
         run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", work / path, archives[asset])
     app = work / RELEASE_APPS[0][1]
@@ -594,12 +705,14 @@ def release(tag, timeout):
     # Recheck immediately before uploading; published assets are immutable.
     if not json.loads(output("gh", "release", "view", tag, "--repo", REPO, "--json", "isDraft"))["isDraft"]:
         fail("Release was published while preparing assets; refusing overwrite")
-    run("gh", "release", "upload", tag, *archives.values(), checksum, ymuxd, "--repo", REPO, "--clobber")
+    with timed("upload"):
+        run("gh", "release", "upload", tag, *archives.values(), checksum, ymuxd, "--repo", REPO, "--clobber")
     run("gh", "release", "edit", tag, "--repo", REPO, "--notes-file", notes_file)
     with tempfile.TemporaryDirectory(prefix="ymux-release-audit-") as temp:
         audit = Path(temp)
         patterns = [arg for a in archives.values() for arg in ("--pattern", a.name)]
-        run("gh", "release", "download", tag, "--repo", REPO, "--dir", audit, *patterns, "--pattern", checksum.name, "--pattern", ymuxd.name)
+        with timed("download for checking"):
+            run("gh", "release", "download", tag, "--repo", REPO, "--dir", audit, *patterns, "--pattern", checksum.name, "--pattern", ymuxd.name)
         if (any(digest(audit / a.name) != digest(a) for a in archives.values()) or (audit / checksum.name).read_bytes() != checksum.read_bytes()
                 or digest(audit / ymuxd.name) != state["ymuxd_sha256"]):
             fail("Downloaded GitHub assets differ from the verified build")
@@ -612,8 +725,9 @@ def release(tag, timeout):
         fail("Published release metadata failed verification")
     state["published"] = published["url"]
     save_state(state_path, state)
-    install(app)
-    verify(Path("/Applications/ymux.app"), RELEASE_ID, notarized=True)
+    with timed("install"):
+        install(app)
+        verify(Path("/Applications/ymux.app"), RELEASE_ID, notarized=True)
     print(published["url"], flush=True)
 
 
@@ -646,7 +760,12 @@ def main():
     p = sub.add_parser("install"); p.add_argument("--app", type=Path)
     p = sub.add_parser("release"); p.add_argument("tag"); p.add_argument("--notarization-timeout", type=int, default=900)
     p = sub.add_parser("bump"); p.add_argument("version", nargs="?", default="minor")
-    p = sub.add_parser("verify"); p.add_argument("--parallel", action="store_true")
+    p = sub.add_parser("compile", help="compile both release apps without packaging them; `verify` runs it in the background")
+    p = sub.add_parser("verify")
+    p.add_argument("--serial", action="store_true", help="run `swift test`, one test after another, instead of scripts/run-tests.py")
+    p.add_argument("--parallel", action="store_true", help="the default; kept for old commands")
+    p.add_argument("--linux", action="store_true", help="also run scripts/linux-test.sh --parallel (for core and protocol changes)")
+    p.add_argument("--tests-only", action="store_true", help="don't compile the release meanwhile")
     args = parser.parse_args()
     if args.command == "build":
         build_app(args.dev, phone=phone_requested(args.no_phone))
@@ -675,10 +794,14 @@ def main():
     elif args.command == "release":
         if args.notarization_timeout <= 0:
             fail("Notarization timeout must be positive")
-        with release_lock():
+        with release_lock(), timed("release"):
             release(args.tag, args.notarization_timeout)
+    elif args.command == "compile":
+        compile_release()
     elif args.command == "verify":
-        verify_tests(args.parallel)
+        if args.serial and args.parallel:
+            parser.error("--serial and --parallel exclude each other")
+        verify_tests(args.serial, args.linux, compiles=not args.tests_only)
     else:
         bump(args.version)
 

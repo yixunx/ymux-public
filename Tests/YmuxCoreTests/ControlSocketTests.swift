@@ -39,6 +39,22 @@ final class ControlSocketTests: XCTestCase {
         catch { XCTAssertTrue(error.localizedDescription.contains("isn't running"), error.localizedDescription) }
     }
 
+    /// Its descriptor is closed once. By the time a stopped socket is released, the number may
+    /// belong to something else.
+    func testReleasingAStoppedSocketLeavesOthersDescriptorsOpen() async throws {
+        let dir = try shortDirectory(); defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent(ControlSocket.fileName).path
+        var socket: ControlSocket? = try ControlSocket(directory: dir) { _ in ["ok": true] }
+        socket?.start(); socket?.stop()
+        for _ in 0..<1000 where FileManager.default.fileExists(atPath: path) { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path), "closed")
+        // New descriptors take the lowest free numbers, so one of these gets the socket's.
+        let others = (0..<32).map { _ in open("/dev/null", O_RDONLY) }
+        defer { others.forEach { close($0) } }
+        socket = nil
+        XCTAssertEqual(others.filter { fcntl($0, F_GETFD) < 0 }, [])
+    }
+
     func testMalformedRequestsAndLongPaths() async throws {
         let dir = try shortDirectory(); defer { try? FileManager.default.removeItem(at: dir) }
         let socket = try ControlSocket(directory: dir) { _ in ["ok": true] }

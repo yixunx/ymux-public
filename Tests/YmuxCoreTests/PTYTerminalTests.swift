@@ -32,35 +32,28 @@ final class PTYTerminalTests: XCTestCase {
         return stat.split(separator: ")").last?.split(separator: " ").first != "Z"
     }
 
-    /// How many terminals' primary ends this process has open.
-    static func openTerminals() -> Int {
-        var count = 0
-        for fd in Int32(0)..<Int32(4096) where fcntl(fd, F_GETFD) != -1 {
-            #if os(Linux)
-            guard let path = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/fd/\(fd)") else { continue }
-            #else
-            var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-            guard fcntl(fd, F_GETPATH, &buffer) != -1 else { continue }
-            let path = String(cString: buffer)
-            #endif
-            if path.hasSuffix("ptmx") { count += 1 }
-        }
-        return count
+    /// Whether `fd` is a terminal's primary end that this process has open.
+    static func isOpenTerminal(_ fd: Int32) -> Bool {
+        #if os(Linux)
+        return (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/fd/\(fd)"))?.hasSuffix("ptmx") == true
+        #else
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        return fcntl(fd, F_GETPATH, &buffer) != -1 && String(cString: buffer).hasSuffix("ptmx")
+        #endif
     }
 
     /// The terminal is closed once the program has ended, whether its output ended first (it
     /// exits) or its exit was seen first (a background child still holds the terminal), and only
     /// then: libdispatch must be done with the fd before it's closed (#429).
     func testTheTerminalIsClosedOnceTheProgramHasEndedWhicheverEndsFirst() throws {
-        let before = Self.openTerminals()
         for script in ["printf done; exit 0", "sleep 1 & exit 0"] {
-            // The program waits for a line, so the terminal is still open when counted: in a
-            // serial run the count reads a thousand descriptors, longer than the program takes.
+            // The program waits for a line, so the terminal is still open when checked. Only this
+            // program's own terminal is: one from an earlier test can close meanwhile.
             let process = try PTYProcess(plan("read go; " + script))
-            XCTAssertEqual(Self.openTerminals(), before + 1, script)
+            XCTAssertTrue(Self.isOpenTerminal(process.primary), script)
             process.write(Data("go\n".utf8))
             XCTAssertEqual(exit(of: process), .some(0), script)
-            waitFor("the terminal of `\(script)` closed") { Self.openTerminals() == before }
+            waitFor("the terminal of `\(script)` closed") { !Self.isOpenTerminal(process.primary) }
         }
     }
 

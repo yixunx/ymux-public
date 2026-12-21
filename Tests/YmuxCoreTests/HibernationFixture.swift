@@ -74,7 +74,12 @@ import XCTest
         c.hibernatesOnThisHost = hibernates; c.viewedTerminals = { [] }
         c.discoverProjects()
         c.terminalEnvironment = ["PATH": "/usr/bin:/bin"]
-        c.fakeTerminals.onLaunch = { [weak self] s in try await self?.launch(s) }
+        // A start the old coordinator asked for just before `restart` may run only after it. It's no
+        // start of the next coordinator's, or of the stand-in's: it would take the agent's place there.
+        c.fakeTerminals.onLaunch = { [weak self, weak owner = c] s in
+            guard let self, let owner, owner === self.c else { throw CancellationError() }
+            try await self.launch(s)
+        }
         c.fakeTerminals.buildsPlans = true
         c.fakeTerminals.onHangUp = { [weak self] id in self?.hangUps.append(id); self?.end(id) }
         c.fakeTerminals.onStop = { [weak self] id in self?.stops.append(id); self?.end(id) }
@@ -145,7 +150,9 @@ import XCTest
     func crash(_ id: String) { holding.remove(id); connections.removeValue(forKey: id)?.task.cancel(); c.terminalEnded(id, exit: TerminalExit(status: 9, output: "")) }
     var connected: Set<String> { Set(connections.keys) }
     @discardableResult private func request(_ id: String, _ binding: String, _ operation: String, _ body: Object = [:]) async throws -> Object {
-        try await c.claudeRequest(id, operation: operation, body: ["binding": binding, "threadId": session(id).threadID].merging(body) { _, new in new })
+        // After `restart`, a stopped agent's last request may find the stand-in, which has no sessions.
+        guard let session = c.state.sessions.first(where: { $0.id == id }) else { throw CancellationError() }
+        return try await c.claudeRequest(id, operation: operation, body: ["binding": binding, "threadId": session.threadID].merging(body) { _, new in new })
     }
     private func run(_ id: String, _ binding: String) async {
         do {

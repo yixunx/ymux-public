@@ -321,6 +321,12 @@ import Glibc
                 return (w.root, w.worker, id)
             }
             let (root, worker, id) = try await earlier()
+            // Its tasks can keep the first host, and so its data folder's lock, a moment longer.
+            await eventually("the first host ended") {
+                let lock = open(root.appendingPathComponent("ymux.sqlite.lock").path, O_RDWR)
+                defer { close(lock) }
+                return flock(lock, LOCK_EX | LOCK_NB) == 0
+            }
             Coordinator.offersDeniedCalls = false
             let c = try Coordinator(directory: root)
             c.claudeProjectsDirectory = root.appendingPathComponent("projects")

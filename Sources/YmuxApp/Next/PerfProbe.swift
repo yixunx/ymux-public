@@ -64,7 +64,7 @@ import YmuxMac
         // loopback and a WebSocket client, as the iPhone app connects (not in a build without it, #310).
         if env["YMUX_PERF_PHONE"] != nil {
             do {
-                let phone = try await AppExtensions.probeConnection(model: model)
+                let phone = try await AppExtensions.current.probeConnection(model)
                 stopPhone = phone.stop
                 let client = HostClient(); try await client.connect(phone.connection); try await client.watch(goal.id)
                 host = (phone.service, client, nil); log("phone client connected over WebSocket")

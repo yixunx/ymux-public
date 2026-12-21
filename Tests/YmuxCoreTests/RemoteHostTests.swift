@@ -333,7 +333,7 @@ import Combine
         host.start(); defer { host.stop() }
         await eventually("connected") { host.link == .connected }
         await eventually("the remote goal shows") { host.view.state.goals?.first?.title == "Launch" }
-        XCTAssertEqual(host.view.connection, s.c.view.connection, "the host's own connection status, while connected")
+        await eventually("the host's own connection status, while connected") { host.view.connection == s.c.view.connection }
         XCTAssertEqual(host.projection.goals[s.goal.id]?.title, "Launch", "the sidebar's projection works on a remote view")
 
         try host.postGoalLedgerReply(s.goal.id, text: "From the Mac", action: nil)
@@ -356,7 +356,7 @@ import Combine
                                                                    "add_artifacts": [["title": "Issue", "url": "https://github.com/o/r/issues/1"], ["title": "Release", "url": "https://github.com/o/r/releases/tag/v1"]]])
         let host = remote(s, link)
         host.start(); defer { host.stop() }
-        await eventually("the artifacts show") { host.view.state.goals?.first?.artifacts?.count == 2 }
+        await eventually("the artifacts show") { host.link == .connected && host.view.state.goals?.first?.artifacts?.count == 2 }
         XCTAssertEqual(host.view.state.goals?.first?.artifacts?.map(\.isFinished), [false, false])
         goal = try s.c.updateGoal(managerID: s.lead.id, args: ["goal_id": goal.id, "expected_revision": goal.revision, "finish_artifacts": ["https://github.com/o/r/issues/1"]])
         await eventually("the finished flag reaches the Mac") { host.view.state.goals?.first?.artifacts?.map(\.isFinished) == [true, false] }
@@ -373,7 +373,7 @@ import Combine
             "add_artifacts": [["title": "Report", "url": url]], "finish_artifacts": [url]])
         let host = remote(s, link)
         host.start(); defer { host.stop() }
-        await eventually("artifact initially visible") { host.view.state.goals?.first?.artifacts?.first?.url == url }
+        await eventually("artifact initially visible") { host.link == .connected && host.view.state.goals?.first?.artifacts?.first?.url == url }
         XCTAssertNil(host.artifactEditsUnavailable)
         try await host.setGoalArtifactPinned(goal.id, artifactID: url, pinned: true, expectedRevision: goal.revision)
         let pinned = try XCTUnwrap(host.view.state.goals?.first?.artifacts?.first)
@@ -407,7 +407,7 @@ import Combine
             "add_artifacts": [["title": "Report", "url": url]]])
         let host = remote(s, link)
         host.start(); defer { host.stop() }
-        await eventually("old ymuxd workspace loaded") { host.view.state.goals?.first?.artifacts?.first?.url == url }
+        await eventually("old ymuxd workspace loaded") { host.link == .connected && host.view.state.goals?.first?.artifacts?.first?.url == url }
         XCTAssertTrue(host.artifactEditsUnavailable?.contains("Update ymuxd") == true)
         do {
             try await host.setGoalArtifactPinned(goal.id, artifactID: url, pinned: true, expectedRevision: goal.revision)
@@ -655,7 +655,8 @@ import Combine
         var mac = Settings(); mac.theme = WorkspaceTheme.classic.id
         let host = remote(s, link, cache: cache, settings: { mac })
         host.start()
-        await eventually("connected") { host.link == .connected && host.view.state.goals?.isEmpty == false }
+        // The view follows the link a rebuild later; until then it still says "Connecting".
+        await eventually("connected") { host.link == .connected && host.view.state.goals?.isEmpty == false && host.view.connection == s.c.view.connection }
         let connection = host.view.connection
         var fired = 0
         let watch = host.changes.sink { fired += 1 }

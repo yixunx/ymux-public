@@ -65,7 +65,8 @@ final class GoalRoutingLeadTests: XCTestCase {
         // Routing: the project plus the model the instructions name.
         r = await update(["project_ids": [alpha.id], "provider": "codex", "model": "c1", "effort": "high", "ledger_message": "Routed to alpha (UI work)."])
         XCTAssertEqual(r["success"] as? Bool, true, failure(r))
-        XCTAssertEqual(c.state.goals![0].ownerReplacementModelChoice, high)
+        // Its replacement starts by itself and uses the choice up, maybe before this line.
+        if c.goalOwner(c.state.goals![0])?.id == lead.id { XCTAssertEqual(c.state.goals![0].ownerReplacementModelChoice, high) }
 
         // The replacement starts in alpha with that model and gets no routing instructions.
         for _ in 0..<200 where c.goalOwner(c.state.goals![0]) == nil || c.goalOwner(c.state.goals![0])?.id == lead.id {

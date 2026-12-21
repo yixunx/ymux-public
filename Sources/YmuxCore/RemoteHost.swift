@@ -402,8 +402,10 @@ public struct RemoteLink: Sendable {
                     let view = Self.build(state.snapshot, settings: settings, connected: linkNow == .connected, offline: offline, pendingGoals: pending, localTaskChoices: choices, allowing: allowed, hostName: name)
                     return ViewBox(view, took: ProcessInfo.processInfo.systemUptime - start)
                 }.value
-                // This Mac's appearance changed meanwhile (#305), or the user allowed a call (#477): build again with it.
-                if generation != settingsGeneration || allowed != allowing { dirty = true; continue }
+                // This Mac's appearance changed meanwhile (#305), or the user allowed a call (#477) or chose
+                // what to do with a request (#333): build again with it. Applied, this view would show the
+                // old choice until the host's next change.
+                if generation != settingsGeneration || allowed != allowing || choices != localTaskChoices { dirty = true; continue }
                 let start = ProcessInfo.processInfo.systemUptime
                 apply(box.view, state)
                 record(&buildDurations, box.took); record(&applyDurations, ProcessInfo.processInfo.systemUptime - start)

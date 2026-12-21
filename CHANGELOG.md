@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.350.0
+
+- **A `claude` or `pi` that quits at once can't take ymux down with it.** ymux asks both which models they offer. If the program ended before it read the question, for example because its installation is broken, ymux could be closed by the system. The model refresh now reports an error instead.
+- **`pi` is recognized reliably.** On a busy computer, ymux could miss the version `pi` had just printed and say it couldn't read it.
+- **Stopping the control socket no longer risks closing another file.** ymux closed the socket's descriptor twice, and by the second time its number could belong to something else.
+
+## 0.349.0
+
+- **Your choice on a remote host's local task request shows at once.** If you chose what to do with a local task request, such as declining it, just as ymux was updating that host's page, the page could show the request as still waiting until the host next changed. ymux now updates the page again with your choice.
+- **Faster builds and releases.** Both versions of the app now share almost everything they compile, the tests run in several processes at once, and the release is compiled while the tests run. No test or release check was removed.
+
 ## 0.348.0
 
 - **Theme changes repaint the whole window at once** ([#496](https://github.com/yixunx/ymux/issues/496)). Switching themes used to change the discussion a moment after the rest of the window, so the message cards and text visibly jumped after the sidebar and the terminal. ymux now draws the discussion in the new colors first, then changes the whole window, the terminals and the discussion together, also between light and dark themes. The window's own light or dark appearance changes in the same update, which also removes a brief flicker when switching between light and dark. The fades from 0.345.0 are gone. This works on goal pages, Goal manager and Quick chat; if you switch very quickly, ymux changes the theme directly.

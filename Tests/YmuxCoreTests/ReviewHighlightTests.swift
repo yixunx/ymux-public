@@ -125,6 +125,8 @@ final class ReviewHighlightTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: ReviewHighlight.Helper.executable), "no jsc")
         let engine = ReviewHighlight.Engine(); defer { engine.shutdown() }
         let helper = try XCTUnwrap(ReviewHighlight.Helper.start(owner: engine))
+        // The shell has become jsc once it answers; a stop sent meanwhile can get lost.
+        guard case .html = helper.highlight("let x = 1", language: "swift", deadline: ReviewHighlight.now + 30) else { return XCTFail("no answer") }
         kill(helper.pid, SIGSTOP)
         let start = ReviewHighlight.now
         guard case .failed = helper.highlight(String(repeating: "x", count: 900_000), language: "swift", deadline: start + 0.2) else { return XCTFail("a stopped helper can't answer") }
