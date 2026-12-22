@@ -195,8 +195,14 @@ public enum GoalWorkState: String, CaseIterable {
         let replacing = oldOwner?.coordinatorGoalID == id
         guard shouldWork || replacing else { return }
         // The lead's own provider decides whether it can start: a Claude lead needs no Codex.
-        let choice = replacing ? goal.ownerReplacementModelChoice ?? oldOwner?.modelChoice ?? goal.ownerModelChoice : goal.ownerModelChoice
-        let provider = (try? resolveModel(choice))?.provider ?? .codex
+        let (choice, unavailable) = try newLeadModel(goal)
+        let resolved: ModelChoice?
+        do { resolved = try resolveModel(choice) } catch {
+            // A default the catalog can't run says so (#503), rather than that Codex is missing.
+            if choice == nil, state.settings.defaultModel != nil, !(state.settings.modelCatalog ?? []).isEmpty { throw error }
+            resolved = nil
+        }
+        let provider = resolved?.provider ?? .codex
         if let problem = providerProblem(provider) { throw YmuxError.message(problem) }
         guard canStartWork(provider: provider) else { return }
         guard goal.reviewState != "sending",
@@ -258,6 +264,9 @@ public enum GoalWorkState: String, CaseIterable {
         state.goals?[i].managerID = sid; state.goals?[i].coordinatorGeneration = generation
         state.goals?[i].ownerSetupError = nil; state.goals?[i].revision += 1
         state.goals?[i].ownerReplacementGeneration = nil; state.goals?[i].ownerReplacementModelChoice = nil; state.goals?[i].ownerReplacementReason = nil
+        if let unavailable, let choice {
+            appendGoalLedgerEvent(id, body: "The new lead runs on \(choice.label), the default model, because the lead's model, \(unavailable.label), \(unavailableReason(unavailable)).", bySystem: true)
+        }
         let ids = Set(goalWorkers(id).filter { !$0.isHistoryOnly && $0.parentID == goal.managerID }.map(\.id))
         for j in state.sessions.indices where ids.contains(state.sessions[j].id) { state.sessions[j].parentID = sid; state.sessions[j].revision += 1 }
         for j in (state.supervisorUpdates ?? []).indices where state.supervisorUpdates?[j].goalID == id || (ids.contains(state.supervisorUpdates![j].sourceID) && state.supervisorUpdates?[j].managerID == goal.managerID) {
@@ -281,6 +290,23 @@ public enum GoalWorkState: String, CaseIterable {
         }
         tellClients(.goalLeadReplaced(goalID: id, previousLead: goal.managerID))
         wakeInbox(sid)
+    }
+
+    /// The model a new lead of `goal` starts on: the replaced lead's (or the one asked for), else the
+    /// goal's own. When that one can't start work any more, because its alias moved to a newer model,
+    /// it lost the effort or it was turned off, the default instead, and `unavailable` names it (#503):
+    /// a goal must not be left without a lead. Nil means the default. With no default to use, says why.
+    func newLeadModel(_ goal: Goal) throws -> (choice: ModelChoice?, unavailable: ModelChoice?) {
+        let oldOwner = state.sessions.first { $0.id == goal.managerID }
+        let replacing = oldOwner?.coordinatorGoalID == goal.id
+        let wanted = replacing ? goal.ownerReplacementModelChoice ?? oldOwner?.modelChoice ?? goal.ownerModelChoice : goal.ownerModelChoice
+        // Before the provider's models are known (a first launch), there's nothing to judge it by.
+        guard let wanted, !availableModelChoices.contains(wanted),
+              (state.settings.modelCatalog ?? []).contains(where: { $0.provider == wanted.provider }) else { return (wanted, nil) }
+        guard let fallback = defaultModelChoice else {
+            throw YmuxError.message("The lead's model, \(wanted.label), \(unavailableReason(wanted)), and no default model can start a new lead. Choose an enabled default model in Settings → Models.")
+        }
+        return (fallback, wanted)
     }
 
     /// Nothing can still be running in a lead that is about to be replaced. A Claude

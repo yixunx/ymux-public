@@ -38,7 +38,11 @@ extension Coordinator {
     /// Settings → Models: finish this Mac first, then discover on every host in parallel.
     /// A host's failure is a result, so it cannot cancel another host's discovery.
     public func refreshModelCapabilities() async -> [HostModelRefreshResult] {
-        await refreshModelCatalog()
+        // This Mac's problems, model settings that name a model it lost among them (#503), are listed too.
+        // Settings problems Settings → Models already lists stay out of the results.
+        let shown = Set(view.modelSettingProblems)
+        let problems = await refreshModelCatalogReportingFailures().filter { !shown.contains($0) }
+        let local = problems.isEmpty ? [] : [HostModelRefreshResult(id: "local", outcome: .failed, message: "This Mac: " + problems.joined(separator: " "))]
         let hosts = remoteHosts?() ?? []
         return await withTaskGroup(of: (Int, HostModelRefreshResult).self) { group in
             for (index, host) in hosts.enumerated() {
@@ -46,7 +50,7 @@ extension Coordinator {
             }
             var results: [(Int, HostModelRefreshResult)] = []
             for await result in group { results.append(result) }
-            return results.sorted { $0.0 < $1.0 }.map(\.1)
+            return local + results.sorted { $0.0 < $1.0 }.map(\.1)
         }
     }
 }

@@ -671,6 +671,8 @@ public enum GoalAttentionKind: String {
     }
     public func requestGoalReview(_ id: String) throws {
         guard let i = state.goals?.firstIndex(where: { $0.id == id }), let goal = state.goals?[i], goal.status == "active" else { return }
+        // A goal with no lead gets one from this request (#503); one that can't start says why now.
+        if goal.automaticOwner == true, goalOwner(goal) == nil { _ = try newLeadModel(goal) }
         let before = state
         updateRetry[goal.managerID] = nil
         state.goals?[i].reviewState = "pending"

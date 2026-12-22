@@ -109,6 +109,41 @@ enum ClaudeTurnHistory {
         skippedHookNoticeExpression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
+    /// The text of the API error a turn just ended with (#503), when the history's last row of the
+    /// main conversation is Claude Code's `<synthetic>` error row: "API Error: 400 {…}". Reads the
+    /// last 256 KB; nil when the row isn't there (yet) or another row follows it.
+    static func lastAPIError(in history: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: history) else { return nil }
+        defer { try? handle.close() }
+        guard let size = try? handle.seekToEnd() else { return nil }
+        let window: UInt64 = 256 << 10
+        guard (try? handle.seek(toOffset: size > window ? size - window : 0)) != nil, let data = try? handle.readToEnd() else { return nil }
+        for line in data.split(separator: UInt8(ascii: "\n")).reversed() {
+            guard let entry = (try? JSONSerialization.jsonObject(with: Data(line))) as? Object else { continue }
+            guard ["user", "assistant"].contains(string(entry["type"])), entry["isSidechain"] as? Bool != true else { continue }
+            let message = object(entry["message"])
+            guard string(entry["type"]) == "assistant", entry["isApiErrorMessage"] as? Bool == true else { return nil }
+            let text = (message["content"] as? [Object] ?? []).filter { string($0["type"]) == "text" }.map { string($0["text"]) }.joined(separator: " ")
+            return text.isEmpty ? nil : apiErrorSummary(text)
+        }
+        return nil
+    }
+    /// An API error short enough for an alert: 300 characters, and the error's name and the model
+    /// it names when the cut would lose them (a gateway's `"errorName":"…:ModelNotSupported"`).
+    static func apiErrorSummary(_ text: String, limit: Int = 300) -> String {
+        let text = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        guard text.count > limit else { return text }
+        let head = String(text.prefix(limit))
+        var kept: [String] = []
+        for key in ["errorName", "model"] {
+            let expression = try! NSRegularExpression(pattern: "\"\(key)\"\\s*:\\s*\"([^\"]{1,160})\"")
+            guard let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let range = Range(match.range(at: 1), in: text) else { continue }
+            let value = String(text[range])
+            if !head.contains(value) { kept.append("\(key): \(value)") }
+        }
+        return head + "…" + (kept.isEmpty ? "" : " (" + kept.joined(separator: "; ") + ")")
+    }
     /// The answer of a turn that finished with one (#384).
     static func end(of row: String, in history: URL) -> (answer: String, model: String)? {
         guard case .answer(let answer, let model) = ending(of: row, in: history) else { return nil }

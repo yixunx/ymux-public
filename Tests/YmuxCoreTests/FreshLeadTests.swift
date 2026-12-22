@@ -87,6 +87,59 @@ final class FreshLeadTests: XCTestCase {
         XCTAssertEqual(turns.map(\.sessionID), [owner.id])
     }
 
+    /// #503: the lead's model left the catalog (its alias moved, say). The fresh lead starts on the
+    /// default instead of leaving the goal without one, and the discussion says so.
+    @MainActor func testAFreshLeadWhoseModelLeftTheCatalogStartsOnTheDefault() async throws {
+        let (c, root, peer, id, lead) = try await idleLead(); defer { withExtendedLifetime(peer) {}; c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
+        let next = ModelChoice(provider: .codex, model: "c2", effort: "low")
+        c.state.settings.modelCatalog = ModelCapability.codex([["model": "c2", "supportedReasoningEfforts": [["reasoningEffort": "low"]]]])
+        c.state.settings.allowedModels = [next]; c.state.settings.defaultModel = next
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: later), [id])
+        await c.goalWorkTasks[id]?.value
+        let owner = try XCTUnwrap(c.goalOwner(c.state.goals![0]))
+        XCTAssertNotEqual(owner.id, lead.id); XCTAssertEqual(owner.modelChoice, next)
+        XCTAssertNil(c.state.goals![0].ownerSetupError); XCTAssertNil(c.state.goals![0].ownerReplacementGeneration)
+        let note = try XCTUnwrap(c.goalLedger(id).last)
+        XCTAssertEqual(note.author, "ymux")
+        XCTAssertEqual(note.body, "The new lead runs on Codex · c2 · low, the default model, because the lead's model, Codex · c1 · low, is no longer offered by Codex.")
+    }
+
+    /// #503: a goal stuck mid-replacement because neither the lead's model nor a default can start
+    /// work says why; Ask for an update says it too instead of doing nothing, and once a default
+    /// can start, the same request (or the next reconciliation) gives the goal its lead.
+    @MainActor func testAGoalStuckWithoutALeadRecoversOnceADefaultCanStart() async throws {
+        let (c, root, peer, id, lead) = try await idleLead(); defer { withExtendedLifetime(peer) {}; c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
+        let next = ModelChoice(provider: .codex, model: "c2", effort: "low")
+        c.state.settings.modelCatalog = ModelCapability.codex([["model": "c2", "supportedReasoningEfforts": [["reasoningEffort": "low"]]]])
+        c.state.settings.allowedModels = []
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: later), [id])
+        await c.goalWorkTasks[id]?.value
+        let stuck = "The lead's model, Codex · c1 · low, is no longer offered by Codex, and no default model can start a new lead. Choose an enabled default model in Settings → Models."
+        XCTAssertNil(c.goalOwner(c.state.goals![0])); XCTAssertNotNil(c.state.goals![0].ownerReplacementGeneration)
+        XCTAssertEqual(c.state.goals![0].ownerSetupError, stuck)
+        XCTAssertThrowsError(try c.requestGoalReview(id)) { XCTAssertEqual($0.localizedDescription, stuck) }
+
+        c.state.settings.allowedModels = [next]
+        try c.requestGoalReview(id)
+        await c.goalWorkTasks[id]?.value
+        let owner = try XCTUnwrap(c.goalOwner(c.state.goals![0]))
+        XCTAssertNotEqual(owner.id, lead.id); XCTAssertEqual(owner.modelChoice, next)
+        XCTAssertNil(c.state.goals![0].ownerSetupError)
+        XCTAssertTrue(c.goalLedger(id).contains { $0.author == "ymux" && $0.body.hasPrefix("The new lead runs on Codex · c2 · low") }, "\(c.goalLedger(id).map { $0.author + ": " + $0.body })")
+    }
+
+    /// The periodic reconciliation recovers it by itself, with nothing for the user to do.
+    @MainActor func testReconciliationRecoversAStuckReplacement() async throws {
+        let (c, root, peer, id, _) = try await idleLead(); defer { withExtendedLifetime(peer) {}; c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
+        c.state.settings.modelCatalog = ModelCapability.codex([["model": "c2", "supportedReasoningEfforts": [["reasoningEffort": "low"]]]])
+        c.state.settings.allowedModels = []
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: later), [id]); await c.goalWorkTasks[id]?.value
+        XCTAssertNil(c.goalOwner(c.state.goals![0]))
+        c.state.settings.allowedModels = [ModelChoice(provider: .codex, model: "c2", effort: "low")]
+        await c.reconcileGoalOwners()
+        XCTAssertEqual(c.goalOwner(c.state.goals![0])?.modelChoice?.model, "c2")
+    }
+
     /// A background goal whose lead ended its turn with nothing left to do (work state agent):
     /// the new lead gets its first turn at once to pick the goal up.
     @MainActor func testBackgroundGoalWithNothingToDoStartsTheNewLead() async throws {

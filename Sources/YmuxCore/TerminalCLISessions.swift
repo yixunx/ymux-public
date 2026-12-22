@@ -577,10 +577,14 @@ extension Coordinator {
         } else {
             output = failed && answer.isEmpty ? "\(session.provider.title) ended with \(reason); inspect its terminal before retrying." : answer
         }
-        var completed: Object = ["id": turn, "status": status, "items": [["type": "agentMessage", "text": output]]]
+        // Claude Code's turn event carries no error text: its history's last row has it (#503).
+        let apiError = session.provider == .claude && status == "failed" && reason == "error" && answer.isEmpty
+            ? Self.claudeTranscriptURL(threadID: session.threadID, workspace: session.workspace, projects: claudeProjectsDirectory).flatMap(ClaudeTurnHistory.lastAPIError) : nil
+        var completed: Object = ["id": turn, "status": status, "items": [["type": "agentMessage", "text": apiError.map { "Claude Code ended with an API error: \($0)" } ?? output]]]
         if session.provider == .pi && status == "failed" {
             completed["error"] = ["message": reachedOutputLimit ? limitMessage : output]
         }
+        if let apiError { completed["error"] = ["message": apiError] }
         observe("turn/completed", ["threadId": session.threadID, "turn": completed])
         // A message still queued starts the next turn.
         if body["starting"] as? Bool == true { noteClaudeTurnStarting(id) }

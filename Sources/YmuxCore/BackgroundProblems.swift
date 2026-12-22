@@ -197,7 +197,8 @@ extension WorkspaceView {
         let detail = outcome.dropFirst("failed".count).drop { $0 == ":" || $0 == " " }
         let body = (try? JSONSerialization.jsonObject(with: Data(detail.utf8))) as? [String: Any]
         let message = (body?["message"] as? String ?? String(detail)).trimmingCharacters(in: CharacterSet(charactersIn: ". \n"))
-        return message.isEmpty ? "" : ": " + String(message.prefix(300))
+        // Room for a Claude API error's summary, which keeps its error name and model (#503).
+        return message.isEmpty ? "" : ": " + String(message.prefix(420))
     }
 }
 

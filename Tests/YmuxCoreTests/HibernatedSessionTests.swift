@@ -229,6 +229,15 @@ import YmuxProtocol
         do { try await f.c.hibernateNow(f.lead); XCTFail("hibernated") } catch { XCTAssertTrue(error.localizedDescription.contains("history"), error.localizedDescription) }
     }
 
+    /// #503: the turn event has no error text; the alert and the result take it from the history.
+    func testAnAPIErrorTurnShowsTheErrorText() async throws {
+        let f = try fixture(); f.turnEnd = .apiError; try await f.settle([f.lead])
+        let lead = f.session(f.lead)
+        XCTAssertEqual(lead.reportedTurnStatus, "failed")
+        XCTAssertEqual(lead.latestOutput, "Claude Code ended with an API error: Please run /login · API Error: 401")
+        XCTAssertEqual(WorkspaceView.failureMessage(lead.lastOutcome), ": Please run /login · API Error: 401")
+    }
+
     /// Not a refusal, which the history doesn't show as an ended turn, nor an interrupted one,
     /// which may have left a tool waiting.
     func testRefusedAndInterruptedTurnsStillKeepItAwake() async throws {

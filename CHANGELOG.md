@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.352.0
+
+- **Claude models in use survive a Claude Code release** ([#503](https://github.com/yixunx/ymux/issues/503)). Claude Code lists its models by alias, so when it moved `opus` and `sonnet` to newer models, the older IDs left ymux's model list, and the default model, Quick chat and leads that used them stopped working. ymux now keeps a model that your settings, goals or agents still use, marked "older model" in Settings. If a model or effort in your settings can't be used any more, ymux says so when it refreshes the models. It no longer waits for a lead to fail.
+- **A new lead starts even if the old lead's model is gone.** When ymux replaces a lead and the old lead's model can't run any more, the new lead uses the default model. The goal's discussion says which model it replaced. Goals already left without a lead this way recover on their own, and "Ask for an update" starts one too.
+- **Claude API errors are shown.** When a Claude turn fails with an API error, for example a gateway that doesn't serve a model yet, the goal shows the error instead of only "Claude Code ended with error".
+
 ## 0.351.0
 
 - **Leads aren't told about the same missing discussion over and over** ([#502](https://github.com/yixunx/ymux/issues/502)). When a lead's conversation lacked older discussion entries, every reply prompt said so again. ymux now says it once per conversation, and again only when the missing entries change, for example after another compaction. The recent entries ymux sends after a compaction now say why they are there, and leave out empty fields.

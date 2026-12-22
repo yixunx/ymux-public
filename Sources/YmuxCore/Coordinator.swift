@@ -134,6 +134,8 @@ import Combine
     @Published public internal(set) var claudeStartProblems: [String: String] = [:] { didSet { viewCache = nil } }
     /// `connect` restores sessions but stops without Codex, which Claude doesn't need.
     var claudeStartedWithoutCodex = false
+    /// Model setting problems the last catalog refresh reported (#503), so a refresh alerts only new ones.
+    var shownModelProblems: Set<String> = []
     @Published public var embeddedAttachments: Set<String> = [] { didSet { viewCache = nil } }
     /// Where sessions' terminal processes run: the Mac app's `TerminalPool`, or a
     /// headless host's `PTYTerminalBackend` (see `TerminalBackend`). Without one,

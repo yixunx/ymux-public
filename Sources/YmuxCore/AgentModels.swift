@@ -30,6 +30,11 @@ public struct ModelCapability: Codable, Identifiable, Equatable {
     public var efforts: [String]
     public var defaultEffort: String
     public var isDefault: Bool
+    /// Kept after Claude Code stopped listing it (#503): `initialize` lists its aliases, so when an
+    /// alias moves to a newer model the older ID leaves the list, though Claude Code still runs it.
+    /// Kept while settings or unarchived work name it, with the efforts last known; nil once listed.
+    public var retained: Bool?
+    public var isRetained: Bool { retained == true }
     public var id: String { "\(provider.rawValue)/\(model)" }
     public init(provider: AgentProvider, model: String, name: String, efforts: [String], defaultEffort: String, isDefault: Bool) {
         self.provider = provider; self.model = model; self.name = name; self.efforts = efforts; self.defaultEffort = defaultEffort; self.isDefault = isDefault
@@ -50,6 +55,31 @@ public struct ModelCapability: Codable, Identifiable, Equatable {
             let efforts = row["supportedEffortLevels"] as? [String] ?? []
             return Self(provider: .claude, model: model, name: string(row["displayName"]), efforts: efforts.isEmpty ? [""] : efforts, defaultEffort: efforts.contains("high") ? "high" : efforts.first ?? "", isDefault: string(row["value"]) == "default")
         }
+    }
+}
+extension ModelCapability {
+    /// The Claude catalog after a refresh (#503): what the CLI lists, then each model of `previous`
+    /// that it no longer lists and `referenced` still names, marked `retained`. A model the CLI lists
+    /// again loses the mark; one nothing names any more is left out.
+    static func claudeCatalog(listed: [Self], previous: [Self], referenced: Set<String>) -> [Self] {
+        let ids = Set(listed.map(\.model))
+        return listed + previous.filter { $0.provider == .claude && !ids.contains($0.model) && referenced.contains($0.model) }.map {
+            var kept = $0; kept.retained = true; kept.isDefault = false; return kept
+        }
+    }
+}
+extension Snapshot {
+    /// The models of `provider` that settings or unfinished work name (#503): the default, Quick chat
+    /// and Ask aside models, the allowlist, a remote host's Mac default, scheduled goals, open goals'
+    /// lead choices, unarchived sessions (leads and workers) and local tasks still being run.
+    func referencedModels(_ provider: AgentProvider) -> Set<String> {
+        var choices: [ModelChoice?] = [settings.defaultModel, settings.quickChatModel, settings.sideChatModel, settings.clientModels?.defaultModel]
+        choices += (settings.allowedModels ?? []).map { $0 }
+        choices += (scheduledGoals ?? []).map(\.modelChoice)
+        for goal in goals ?? [] where goal.status != "done" { choices += [goal.ownerModelChoice, goal.ownerReplacementModelChoice] }
+        choices += sessions.filter { !$0.archived && !$0.isHistoryOnly }.map(\.modelChoice)
+        choices += (localTaskRuns ?? []).filter { !$0.stage.isFinal }.map(\.model)
+        return Set(choices.compactMap { $0 }.filter { $0.provider == provider }.map(\.model))
     }
 }
 /// A client's model settings on a remote host (#273, `HostAPI.ModelSettings`): the choices
@@ -156,7 +186,13 @@ extension Coordinator {
         }
         let executable = claudeExecutable
         if FileManager.default.isExecutableFile(atPath: executable) {
-            do { let models = try await Task.detached { try ClaudeCatalog.load(executable: executable) }.value; catalog.removeAll { $0.provider == .claude }; catalog += models }
+            do {
+                let models = try await Task.detached { try ClaudeCatalog.load(executable: executable) }.value
+                // Read after the await: what's named now, in the catalog it would replace (#503).
+                let previous = state.settings.modelCatalog ?? []
+                catalog.removeAll { $0.provider == .claude }
+                catalog += ModelCapability.claudeCatalog(listed: models, previous: previous, referenced: state.referencedModels(.claude))
+            }
             catch { failures.append("Claude: \(error.localizedDescription)") }
         }
         do {
@@ -175,10 +211,29 @@ extension Coordinator {
             // A successful empty registry means no Pi provider is configured yet.
             catalog.removeAll { $0.provider == .pi }
         } catch { failures.append("Pi: \(error.localizedDescription)") }
+        let before = state.settings.modelCatalog ?? []
         state.settings.modelCatalog = catalog
         do { try persist("models.refreshed") } catch { failures.append(error.localizedDescription) }
-        if !failures.isEmpty { errorMessage = failures.joined(separator: "\n") }
-        return failures
+        // Settings that name a model the catalog lost, said now rather than when a lead fails (#503).
+        let problems = view.modelSettingProblems + Self.droppedAllowedModels(state.settings.allowedModels ?? [], before: before, after: catalog)
+        // Each refresh (every launch and reconnect) finds them again: the alert repeats only what's new.
+        let unseen = problems.filter { !shownModelProblems.contains($0) }
+        shownModelProblems = Set(problems)
+        if !failures.isEmpty || !unseen.isEmpty { errorMessage = (failures + unseen).joined(separator: "\n") }
+        // A goal whose lead couldn't start may start now (#503).
+        for goal in state.goals ?? [] where goal.status != "done" && goal.ownerSetupError != nil && goal.automaticOwner == true { scheduleGoalWork(goal.id) }
+        return failures + problems
+    }
+    /// Allowed choices the refresh took out of the catalog, by model.
+    nonisolated static func droppedAllowedModels(_ allowed: [ModelChoice], before: [ModelCapability], after: [ModelCapability]) -> [String] {
+        let had = Set(before.flatMap(\.choices)), has = Set(after.flatMap(\.choices))
+        let dropped = allowed.filter { had.contains($0) && !has.contains($0) }
+        var models: [String] = []
+        for choice in dropped where !models.contains(choice.provider.title + " · " + choice.model) { models.append(choice.provider.title + " · " + choice.model) }
+        return models.map { model in
+            let efforts = dropped.filter { $0.provider.title + " · " + $0.model == model }.map { $0.effort.isEmpty ? "default effort" : $0.effort }
+            return "Allowed model \(model) (\(efforts.joined(separator: ", "))) is no longer offered. Enable another in Settings → Models."
+        }
     }
     func loadCodexModelCatalog() async throws -> [ModelCapability] {
         var rows: [Object] = []; var cursor: String?; var seen: Set<String> = []
@@ -194,6 +249,7 @@ extension Coordinator {
         return models
     }
         public var defaultModelChoice: ModelChoice? { view.defaultModelChoice }
+    public func unavailableReason(_ choice: ModelChoice) -> String { view.unavailableReason(choice) }
         func resolveModel(_ requested: ModelChoice?) throws -> ModelChoice? { try view.resolveModel(requested) }
     func requestedModel(_ args: Object) throws -> ModelChoice? {
         guard args["provider"] != nil || args["model"] != nil || args["effort"] != nil else { return try resolveModel(nil) }
@@ -225,12 +281,38 @@ extension WorkspaceView {
         // A remote host follows its Mac's default when it can run it (#273), else its own.
         if requested == nil, let preferred = state.settings.clientModels?.defaultModel, availableModelChoices.contains(preferred) { return preferred }
         if let choice = requested ?? state.settings.defaultModel {
-            guard availableModelChoices.contains(choice) else { throw YmuxError.message("Choose an enabled model and supported effort in Settings") }; return choice
+            guard availableModelChoices.contains(choice) else {
+                throw YmuxError.message((requested == nil ? "The default model, \(choice.label), " : choice.label + " ") + unavailableReason(choice) + ". Choose an enabled model and supported effort in Settings → Models.")
+            }
+            return choice
         }
         let catalog = state.settings.modelCatalog ?? []
         let preferred = catalog.first { $0.provider == .codex && ($0.model == state.settings.model || (state.settings.model.isEmpty && $0.isDefault)) }
         guard let choice = availableModelChoices.first(where: { $0.model == preferred?.model && $0.effort == preferred?.defaultEffort }) ?? availableModelChoices.first else { throw YmuxError.message("Enable at least one supported model and effort in Settings; refresh capabilities if the catalog is empty") }
         return choice
+    }
+    /// Why `choice` can't start work (#503), to follow its label: "is no longer offered by Claude Code".
+    public func unavailableReason(_ choice: ModelChoice) -> String {
+        let listed = (state.settings.modelCatalog ?? []).first { $0.provider == choice.provider && $0.model == choice.model }
+        let reason = listed == nil ? "is no longer offered by \(choice.provider.title)"
+            : !listed!.efforts.contains(choice.effort) ? "no longer supports effort \(choice.effort.isEmpty ? "default" : choice.effort)"
+            : "isn't enabled in Settings → Models"
+        return reason
+    }
+    /// Model settings that name a choice that can't start work (#503): the default, Quick chat and
+    /// Ask aside models, and scheduled goals. Each says what to change.
+    public var modelSettingProblems: [String] {
+        let available = Set(availableModelChoices)
+        guard !(state.settings.modelCatalog ?? []).isEmpty else { return [] }
+        var problems: [String] = []
+        let settings = state.settings
+        if let choice = settings.defaultModel, !available.contains(choice) { problems.append("The default model, \(choice.label), \(unavailableReason(choice)). Choose another in Settings → Models.") }
+        if let choice = settings.quickChatModel, !available.contains(choice) { problems.append("The Quick chat model, \(choice.label), \(unavailableReason(choice)), so Quick chat uses the default. Choose another in Quick chat.") }
+        if let choice = settings.sideChatModel, !available.contains(choice) { problems.append("The Ask aside model, \(choice.label), \(unavailableReason(choice)), so Ask aside uses the default. Choose another in Ask aside.") }
+        for goal in state.scheduledGoals ?? [] where goal.enabled {
+            if let choice = goal.modelChoice, !available.contains(choice) { problems.append("Scheduled goal “\(goal.title)” uses \(choice.label), which \(unavailableReason(choice)). Choose another model in Scheduled.") }
+        }
+        return problems
     }
     /// What an agent started without a model choice runs on: the Settings
     /// default, else Codex's default model. Nil when that can't start.
