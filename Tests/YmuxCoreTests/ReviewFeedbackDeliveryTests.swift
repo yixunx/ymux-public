@@ -32,15 +32,15 @@ final class ReviewFeedbackDeliveryTests: XCTestCase {
         c.state.goals?[0].reviewGuides = [guide]
         return Setup(c: c, root: root, repo: repo, owner: owner, goal: c.state.goals![0], guide: guide, head: head)
     }
-    @MainActor private func prompt(_ s: Setup) throws -> (text: String, messages: [SupervisorUpdate], reviewIDs: [String]) {
+    @MainActor private func prompt(_ s: Setup) throws -> (text: String, messages: [SupervisorUpdate], carried: CarriedReplies) {
         let goal = try XCTUnwrap(s.c.state.goals?.first { $0.id == s.goal.id })
         let owner = try XCTUnwrap(s.c.state.sessions.first { $0.id == s.owner.id })
         let messages = try XCTUnwrap(s.c.directReplyMessages(goal, owner: owner))
         let p = try XCTUnwrap(s.c.directReplyPrompt(goal, owner: owner, messages: messages, running: false))
-        return (p.text, messages, p.reviewIDs)
+        return (p.text, messages, p.carried)
     }
-    @MainActor private func deliver(_ s: Setup, _ p: (text: String, messages: [SupervisorUpdate], reviewIDs: [String])) {
-        s.c.completeDirectReply(owner: s.owner, goalID: s.goal.id, messageIDs: Set(p.messages.map(\.id)), entryIDs: [], reviewIDs: p.reviewIDs)
+    @MainActor private func deliver(_ s: Setup, _ p: (text: String, messages: [SupervisorUpdate], carried: CarriedReplies)) {
+        s.c.completeDirectReply(owner: s.owner.id, p.carried)
     }
     private func anchor(_ head: String) -> ReviewAnchor {
         ReviewAnchor(file: "Sources/Store.swift", side: "new", start: 5, end: 6, head: head, lines: ["store 5 changed", "store inserted"])

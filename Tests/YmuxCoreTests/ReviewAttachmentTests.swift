@@ -35,12 +35,12 @@ final class ReviewAttachmentTests: XCTestCase {
         c.state.goals?[0].reviewGuides = [guide]
         return Setup(c: c, root: root, repo: repo, owner: owner, goal: c.state.goals![0], guide: guide, head: head, assets: c.goalLedgerURL(goal.id)!.deletingLastPathComponent())
     }
-    @MainActor private func prompt(_ s: Setup) throws -> (text: String, messages: [SupervisorUpdate], reviewIDs: [String]) {
+    @MainActor private func prompt(_ s: Setup) throws -> (text: String, messages: [SupervisorUpdate], carried: CarriedReplies) {
         let goal = try XCTUnwrap(s.c.state.goals?.first { $0.id == s.goal.id })
         let owner = try XCTUnwrap(s.c.state.sessions.first { $0.id == s.owner.id })
         let messages = try XCTUnwrap(s.c.directReplyMessages(goal, owner: owner))
         let p = try XCTUnwrap(s.c.directReplyPrompt(goal, owner: owner, messages: messages, running: false))
-        return (p.text, messages, p.reviewIDs)
+        return (p.text, messages, p.carried)
     }
     private func png() throws -> Data {
         #if os(macOS)
@@ -84,7 +84,7 @@ final class ReviewAttachmentTests: XCTestCase {
         let comment = try await s.c.postReviewComment(guideID: s.guide.id, version: 1, stepID: step, anchor: nil, text: "This looks wrong:\n\n" + picture + "\n\n" + file)
         var p = try prompt(s)
         XCTAssertTrue(p.text.contains("</user_text>\nFiles the user attached, which you can read at these paths:\n- \(target(picture)) is \(picturePath)\n- \(target(file)) is \(filePath)\n</review_comment>"), p.text)
-        s.c.completeDirectReply(owner: s.owner, goalID: s.goal.id, messageIDs: Set(p.messages.map(\.id)), entryIDs: [], reviewIDs: p.reviewIDs)
+        s.c.completeDirectReply(owner: s.owner.id, p.carried)
 
         // A reply with its own picture lists only that one: the lead has the comment.
         let second = try s.c.importGoalLedgerImage(s.goal.id, data: png())

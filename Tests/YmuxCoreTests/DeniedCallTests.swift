@@ -270,7 +270,7 @@ import YmuxProtocol
         XCTAssertFalse((goal(c).reviewEvents ?? []).contains { $0.delivery == "pending" })
         let entry = try XCTUnwrap(c.goalLedger("G1").last)
         XCTAssertTrue(entry.body.hasPrefix("Allowed. ymux sent this to the lead agent as my message:"), entry.body)
-        XCTAssertTrue(c.seenLedgerEntries(sessionID: w.lead.id, threadID: w.lead.threadID, goalID: "G1")?.contains(entry.id) == true)
+        XCTAssertTrue(c.seenLedgerEntries(sessionID: w.lead.id, threadID: w.lead.threadID, goalID: "G1")?.ids.contains(entry.id) == true)
     }
 
     func testDecliningIsAnOrdinaryReplyToTheLead() async throws {

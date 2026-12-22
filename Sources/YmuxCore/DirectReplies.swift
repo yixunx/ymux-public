@@ -34,23 +34,24 @@ import Foundation
     }
 
     /// The entries of its own goal's discussion that `threadID` holds, or nil when unknown.
-    func seenLedgerEntries(sessionID: String, threadID: String, goalID: String) -> Set<String>? {
+    func seenLedgerEntries(sessionID: String, threadID: String, goalID: String) -> (ids: Set<String>, notifiedGap: String?)? {
         guard let seen = state.sessions.first(where: { $0.id == sessionID })?.seenDiscussion,
               seen.threadID == threadID, seen.goalID == goalID else { return nil }
         var ids = Set(seen.also ?? [])
         let entries = goalLedger(goalID)
         if let through = seen.through, let end = entries.firstIndex(where: { $0.id == through }) { ids.formUnion(entries[...end].map(\.id)) }
-        return ids
+        return (ids, seen.notifiedGap)
     }
     /// Only a lead's own goal is recorded: that is the only discussion delivered in its prompt.
-    func noteLedgerSeen(sessionID: String, goalID: String, ids: [String]) {
+    func noteLedgerSeen(sessionID: String, goalID: String, ids: [String], notifiedGap: String? = nil) {
         guard !ids.isEmpty, let i = state.sessions.firstIndex(where: { $0.id == sessionID }),
               state.sessions[i].coordinatorGoalID == goalID, case let thread = state.sessions[i].threadID, !thread.isEmpty else { return }
-        let seen = (seenLedgerEntries(sessionID: sessionID, threadID: thread, goalID: goalID) ?? []).union(ids)
+        let previous = seenLedgerEntries(sessionID: sessionID, threadID: thread, goalID: goalID)
+        let seen = (previous?.ids ?? []).union(ids)
         let entries = goalLedger(goalID)
         let held = entries.prefix { seen.contains($0.id) }.count
         let also = entries[held...].map(\.id).filter(seen.contains)
-        let record = SeenDiscussion(threadID: thread, goalID: goalID, through: held > 0 ? entries[held - 1].id : nil, also: also.isEmpty ? nil : also)
+        let record = SeenDiscussion(threadID: thread, goalID: goalID, through: held > 0 ? entries[held - 1].id : nil, also: also.isEmpty ? nil : also, notifiedGap: notifiedGap ?? previous?.notifiedGap)
         if state.sessions[i].seenDiscussion != record { state.sessions[i].seenDiscussion = record }
     }
     /// The review thread messages `session`'s current conversation holds.
@@ -163,7 +164,7 @@ import Foundation
 
     /// The prompt for a direct delivery, the discussion entries and the review
     /// thread messages it puts in front of the lead.
-    func directReplyPrompt(_ goal: Goal, owner: Session, messages: [SupervisorUpdate], running: Bool) -> (text: String, entryIDs: [String], reviewIDs: [String])? {
+    func directReplyPrompt(_ goal: Goal, owner: Session, messages: [SupervisorUpdate], running: Bool) -> (text: String, carried: CarriedReplies)? {
         let entries = goalLedger(goal.id)
         let discussion = messages.filter(\.isHumanFeedback), reviews = messages.filter(Self.isInlineReview)
         let replies = discussion.compactMap { message in entries.first { $0.id == message.ledgerEntryID } }
@@ -180,7 +181,8 @@ import Foundation
         // Review feedback, each block written for what this conversation has seen of its thread.
         let blocks = reviewBlocks(reviews, reader: owner)
         lines += reviews.map { blocks[$0.id]?.text ?? $0.detail }
-        let reviewIDs = reviews.flatMap { blocks[$0.id]?.shown ?? [] }
+        var carried = CarriedReplies(goalID: goal.id, messageIDs: messages.map(\.id), entryIDs: [],
+                                     reviewIDs: reviews.flatMap { blocks[$0.id]?.shown ?? [] })
         let overflow = overflowNote(goal, owner: owner, messages: messages)
         let guide = guideReminder([goal], reader: owner.id, reviews: reviews.contains(where: Self.needsReviewGuide))
         guard let first = replies.first, let firstIndex = entries.firstIndex(where: { $0.id == first.id }) else {
@@ -188,7 +190,7 @@ import Foundation
             if let other { lines.append(other) }
             if let overflow { lines.append(overflow) }
             if let guide { lines.append(guide) }
-            return (lines.joined(separator: "\n\n"), [], reviewIDs)
+            return (lines.joined(separator: "\n\n"), carried)
         }
         for reply in replies {
             var attributes = "entry_id=\"\(reply.id)\""
@@ -203,14 +205,13 @@ import Foundation
         // each file's absolute path, as for review comments (#325).
         let assets = reviewAttachmentDirectory(goal.id)
         if let note = Self.attachmentNote(replies.map(\.body), directory: assets) { lines.append(note) }
-        // Earlier entries this conversation hasn't been given, oldest first. Silence
-        // means the lead has seen the rest.
-        var shown = replies.map(\.id)
-        let replyIDs = Set(shown)
+        // Earlier entries this conversation hasn't been given, oldest first.
+        carried.entryIDs = replies.map(\.id)
+        let replyIDs = Set(carried.entryIDs)
         // Nil when this conversation has no record: new, or compacted.
         let seen = seenLedgerEntries(sessionID: owner.id, threadID: owner.threadID, goalID: goal.id)
         // A comment the user deleted has nothing left to read.
-        let unseen = { (entry: GoalLedgerEntry) in seen?.contains(entry.id) != true && entry.deletedAt == nil && !replyIDs.contains(entry.id) }
+        let unseen = { (entry: GoalLedgerEntry) in seen?.ids.contains(entry.id) != true && entry.deletedAt == nil && !replyIDs.contains(entry.id) }
         let gap = entries.filter(unseen)
         func fits(_ list: [GoalLedgerEntry]) -> Bool { list.count <= Self.directReplyGapEntries && list.reduce(0, { $0 + $1.body.count }) <= Self.directReplyGapCharacters }
         // A small gap comes whole. In a long one, only what is new since the conversation
@@ -218,24 +219,40 @@ import Foundation
         // made it page through without reading, and left it nothing to answer from (#237).
         var inline = gap
         if !fits(gap) {
-            let newestSeen = seen.flatMap { held in entries.lastIndex { held.contains($0.id) } } ?? -1
+            let newestSeen = seen.flatMap { held in entries.lastIndex { held.ids.contains($0.id) } } ?? -1
             let recent = entries[(newestSeen + 1)...].filter(unseen)
             inline = []
             for entry in recent.reversed() where fits([entry] + inline) { inline.insert(entry, at: 0) }
         }
         if !inline.isEmpty {
-            lines.append("<unseen_entries>\n" + PromptText.neutralized(jsonText(inline.map { Self.ledgerEntryInfo($0, attachments: assets) })) + "\n</unseen_entries>")
-            shown += inline.map(\.id)
+            let reason = seen == nil
+                ? "These earlier entries restore discussion context for a new conversation or after a compaction."
+                : "This conversation hasn't seen these discussion entries yet."
+            let items = inline.map { entry in
+                var item = Self.ledgerEntryInfo(entry, attachments: assets).filter { !($0.value is NSNull) }
+                if entry.actions.isEmpty { item["actions"] = nil }
+                if (entry.revision ?? 0) == 0 { item["revision"] = nil }
+                return item
+            }
+            lines.append(reason + "\n<unseen_entries>\n" + PromptText.neutralized(jsonText(items)) + "\n</unseen_entries>")
+            carried.entryIDs += inline.map(\.id)
         }
+        // Only fingerprint the IDs still missing after this prompt, in ledger order.
+        // A retry must repeat the note until the provider accepts it.
         let earlier = gap.count - inline.count
         if earlier > 0 {
+            let inlineIDs = Set(inline.map(\.id))
+            let missing = gap.lazy.map(\.id).filter { !inlineIDs.contains($0) }
+            carried.notifiedGap = Self.fingerprint(missing.joined(separator: "\n"))
+        }
+        if earlier > 0, carried.notifiedGap != seen?.notifiedGap {
             let path = goalLedgerURL(goal.id).map { ", and rg or tail on `" + PromptText.neutralized($0.path) + "` searches the whole discussion" } ?? ""
             lines.append("\(earlier) earlier discussion entr\(earlier == 1 ? "y isn't" : "ies aren't") in this conversation. Read only what you need for this reply: ymux_read_goal_ledger returns the newest entries and before_id pages back\(path).")
         }
         if let other { lines.append(other) }
         if let overflow { lines.append(overflow) }
         if let guide { lines.append(guide) }
-        return (lines.joined(separator: "\n\n"), shown, reviewIDs)
+        return (lines.joined(separator: "\n\n"), carried)
     }
 
     nonisolated static func tagAttribute(_ value: String) -> String {
@@ -244,17 +261,15 @@ import Foundation
 
     /// After the provider accepted the turn: the messages were delivered in it, and what it carried is seen.
     func completeDirectReply(owner: String, _ carried: CarriedReplies) {
-        guard let session = state.sessions.first(where: { $0.id == owner }) else { return }
-        completeDirectReply(owner: session, goalID: carried.goalID, messageIDs: Set(carried.messageIDs), entryIDs: carried.entryIDs, reviewIDs: carried.reviewIDs)
-    }
-    func completeDirectReply(owner: Session, goalID: String, messageIDs: Set<String>, entryIDs: [String], reviewIDs: [String] = []) {
+        guard state.sessions.contains(where: { $0.id == owner }) else { return }
+        let messageIDs = Set(carried.messageIDs)
         state.supervisorUpdates?.removeAll { messageIDs.contains($0.id) }
-        noteLedgerSeen(sessionID: owner.id, goalID: goalID, ids: entryIDs)
-        if !reviewIDs.isEmpty {
+        noteLedgerSeen(sessionID: owner, goalID: carried.goalID, ids: carried.entryIDs, notifiedGap: carried.notifiedGap)
+        if !carried.reviewIDs.isEmpty {
             // A delivery can finish after the owner deletes the review it carried.
-            let guides = state.goals?.first(where: { $0.id == goalID })?.reviewGuides ?? []
+            let guides = state.goals?.first(where: { $0.id == carried.goalID })?.reviewGuides ?? []
             let currentIDs = Set(guides.flatMap { $0.comments.flatMap { [$0.id] + $0.replies.map(\.id) } })
-            noteReviewSeen(sessionID: owner.id, ids: reviewIDs.filter(currentIDs.contains))
+            noteReviewSeen(sessionID: owner, ids: carried.reviewIDs.filter(currentIDs.contains))
         }
     }
 }

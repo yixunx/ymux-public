@@ -985,13 +985,13 @@ public enum GoalAttentionKind: String {
         let before = state
         // A lead whose only pending work is user feedback gets it in the prompt (#149).
         let direct = batch.count == 1 ? directReplyMessages(batch[0], owner: manager).flatMap { messages in
-            directReplyPrompt(batch[0], owner: manager, messages: messages, running: false).map { (messages: messages, prompt: $0) }
+            directReplyPrompt(batch[0], owner: manager, messages: messages, running: false)
         } : nil
         let goalIDs = Set(batch.map(\.id))
         // Only what this turn actually carries (R23-4): a direct prompt's own messages.
         // A generic prompt has the lead read the inbox, which covers discussion replies
         // (#149); review feedback counts as delivered once a read returns it.
-        let feedbackIDs: Set<String> = direct.map { Set($0.messages.map(\.id)) } ?? Set((state.supervisorUpdates ?? []).filter {
+        let feedbackIDs: Set<String> = direct.map { Set($0.carried.messageIDs) } ?? Set((state.supervisorUpdates ?? []).filter {
             $0.managerID == manager.id && $0.goalID.map(goalIDs.contains) == true &&
                 $0.isHumanFeedback && $0.delivery == "pending"
         }.map(\.id))
@@ -1015,8 +1015,8 @@ public enum GoalAttentionKind: String {
             let generic = "ymux goal reconciliation for IDs: \(ids). Read these goals and their pending inbox/discussion feedback, then reconcile under your goal-review instructions." + watched.suffix(5).map { "\n\n" + $0 }.joined()
                 + (guideReminder(batch, reader: manager.id, reviews: visibleInboxUpdates(manager.id, sources: []).contains(where: Self.needsReviewGuide)).map { "\n\n" + $0 } ?? "")
             noteManagerTrigger(manager.id, Self.goalsChangedTrigger(batch.map(\.title)))
-            let carried = direct.map { CarriedReplies(goalID: batch[0].id, messageIDs: $0.messages.map(\.id), entryIDs: $0.prompt.entryIDs, reviewIDs: $0.prompt.reviewIDs) }
-            try await send(manager.id, text: direct?.prompt.text ?? generic, caller: "goal-review", expectedRevision: manager.revision) { turnID in
+            let carried = direct?.carried
+            try await send(manager.id, text: direct?.text ?? generic, caller: "goal-review", expectedRevision: manager.revision) { turnID in
                 updateRetry[manager.id] = nil
                 if let carried { completeDirectReply(owner: manager.id, carried) }
                 for i in (state.supervisorUpdates ?? []).indices where feedbackIDs.contains(state.supervisorUpdates![i].id) {

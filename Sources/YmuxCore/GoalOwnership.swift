@@ -364,7 +364,7 @@ public enum GoalWorkState: String, CaseIterable {
         do {
             let acceptedTurn = try await steerTurn(owner.id, text: withResendNote(owner.id, direct?.text ?? "New user feedback for goal \(id); inbox message IDs: \(messages.map(\.id).joined(separator: ", ")). Read and incorporate it now under your goal-review instructions."))
             updateRetry[owner.id] = nil; uncertainSessions.remove(owner.id)
-            if let direct { completeDirectReply(owner: owner, goalID: id, messageIDs: ids, entryIDs: direct.entryIDs, reviewIDs: direct.reviewIDs) }
+            if let direct { completeDirectReply(owner: owner.id, direct.carried) }
             for i in (state.supervisorUpdates ?? []).indices where ids.contains(state.supervisorUpdates![i].id) { state.supervisorUpdates?[i].delivery = "delivered" }
             // A terminal plugin may have submitted into a new turn in the same conversation.
             let current = state.sessions.first { $0.id == owner.id }

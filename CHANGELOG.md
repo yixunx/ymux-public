@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.351.0
+
+- **Leads aren't told about the same missing discussion over and over** ([#502](https://github.com/yixunx/ymux/issues/502)). When a lead's conversation lacked older discussion entries, every reply prompt said so again. ymux now says it once per conversation, and again only when the missing entries change, for example after another compaction. The recent entries ymux sends after a compaction now say why they are there, and leave out empty fields.
+
 ## 0.350.0
 
 - **A `claude` or `pi` that quits at once can't take ymux down with it.** ymux asks both which models they offer. If the program ended before it read the question, for example because its installation is broken, ymux could be closed by the system. The model refresh now reports an error instead.

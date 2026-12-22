@@ -25,6 +25,8 @@ public struct SeenDiscussion: Codable, Equatable {
     public var goalID: String
     public var through: String?
     public var also: [String]?
+    /// Fingerprint of the missing entry IDs named by the last delivered count (#502).
+    public var notifiedGap: String?
 }
 /// The guided-review thread messages (comment and reply IDs) a lead's
 /// conversation holds: delivered in its prompt or a tool result, or written by
@@ -153,6 +155,7 @@ public struct CarriedReplies: Codable, Equatable {
     public var messageIDs: [String]
     public var entryIDs: [String]
     public var reviewIDs: [String]
+    public var notifiedGap: String?
 }
 public struct Settings: Codable, Equatable {
     /// Empty until the user chooses a folder.

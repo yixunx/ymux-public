@@ -19,11 +19,10 @@ final class DirectReplyTests: XCTestCase {
         try c.ensureGoalLedger(goal.id)
         return (c, root, owner, goal)
     }
-    @MainActor private func prompt(_ c: Coordinator, _ owner: Session, _ goalID: String) throws -> (text: String, entryIDs: [String]) {
+    @MainActor private func prompt(_ c: Coordinator, _ owner: Session, _ goalID: String) throws -> (text: String, carried: CarriedReplies) {
         let goal = try XCTUnwrap(c.state.goals?.first { $0.id == goalID })
         let messages = try XCTUnwrap(c.directReplyMessages(goal, owner: owner))
-        let p = try XCTUnwrap(c.directReplyPrompt(goal, owner: owner, messages: messages, running: false))
-        return (p.text, p.entryIDs)
+        return try XCTUnwrap(c.directReplyPrompt(goal, owner: owner, messages: messages, running: false))
     }
     @MainActor private func readWholeLedger(_ c: Coordinator, _ owner: Session, _ goalID: String) throws {
         let page = try c.goalLedgerPage(goalID, managerID: owner.id, afterID: "", limit: 20)
@@ -56,7 +55,7 @@ final class DirectReplyTests: XCTestCase {
         XCTAssertFalse(p.text.contains("ymux has acknowledged"), "Standing rules live in the goal-review instructions (#151)")
         XCTAssertTrue(p.text.contains("<unseen_entries>"), p.text)
         XCTAssertFalse(p.text.contains("aren't in this conversation"), p.text)
-        XCTAssertEqual(Set(p.entryIDs), Set(c.goalLedger(goal.id).map(\.id)))
+        XCTAssertEqual(Set(p.carried.entryIDs), Set(c.goalLedger(goal.id).map(\.id)))
 
         // Everything else read: up to date.
         try readWholeLedger(c, owner, goal.id)
@@ -68,8 +67,8 @@ final class DirectReplyTests: XCTestCase {
         let rename = try XCTUnwrap(c.goalLedger(goal.id).last)
         p = try prompt(c, owner, goal.id)
         XCTAssertTrue(p.text.contains("<unseen_entries>") && p.text.contains("Feedback v2"), p.text)
-        XCTAssertEqual(Set(p.entryIDs), [entry.id, rename.id])
-        c.completeDirectReply(owner: owner, goalID: goal.id, messageIDs: Set(c.state.supervisorUpdates!.map(\.id)), entryIDs: p.entryIDs)
+        XCTAssertEqual(Set(p.carried.entryIDs), [entry.id, rename.id])
+        c.completeDirectReply(owner: owner.id, p.carried)
         XCTAssertTrue(c.state.supervisorUpdates!.isEmpty, "Delivered in the prompt counts as acknowledged")
         XCTAssertTrue(c.state.goals![0].humanActions.isEmpty)
 
@@ -92,14 +91,15 @@ final class DirectReplyTests: XCTestCase {
         XCTAssertTrue(p.text.contains("296 earlier discussion entries aren't in this conversation"), p.text)
         XCTAssertTrue(p.text.contains(try XCTUnwrap(c.goalLedgerURL(goal.id)).path), "Says where to search: " + p.text)
         XCTAssertFalse(p.text.contains("before answering"), p.text)
-        c.completeDirectReply(owner: owner, goalID: goal.id, messageIDs: Set(c.state.supervisorUpdates!.map(\.id)), entryIDs: p.entryIDs)
+        XCTAssertTrue(try prompt(c, owner, goal.id).text.contains("296 earlier discussion entries"), "Building a prompt is not delivery")
+        c.completeDirectReply(owner: owner.id, p.carried)
 
         // The next reply doesn't walk back through old history a few entries at a time.
         try c.sendGoalMessage(goal.id, text: "Thanks")
         p = try prompt(c, owner, goal.id)
         XCTAssertFalse(p.text.contains("<unseen_entries>"), p.text)
-        XCTAssertTrue(p.text.contains("296 earlier discussion entries aren't in this conversation"), p.text)
-        c.completeDirectReply(owner: owner, goalID: goal.id, messageIDs: Set(c.state.supervisorUpdates!.map(\.id)), entryIDs: p.entryIDs)
+        XCTAssertFalse(p.text.contains("earlier discussion entr"), p.text)
+        c.completeDirectReply(owner: owner.id, p.carried)
 
         // What arrived since then still comes along.
         c.appendGoalLedgerEvent(goal.id, body: "Something new")
@@ -107,12 +107,80 @@ final class DirectReplyTests: XCTestCase {
         p = try prompt(c, owner, goal.id)
         XCTAssertTrue(p.text.contains("<unseen_entries>") && p.text.contains("Something new") && !p.text.contains("Entry 294"), p.text)
 
+        XCTAssertFalse(p.text.contains("earlier discussion entr") || p.text.contains("compaction"), p.text)
+        XCTAssertTrue(p.text.contains("hasn't seen these discussion entries yet"), p.text)
+        c.completeDirectReply(owner: owner.id, p.carried)
+
+        // Compaction restores exact recent wording and gives the count once again.
+        c.forgetDeliveredContext(threadID: owner.threadID)
+        try c.sendGoalMessage(goal.id, text: "What did you mean?")
+        p = try prompt(c, owner, goal.id)
+        XCTAssertTrue(p.text.contains("after a compaction") && p.text.contains("<unseen_entries>"), p.text)
+        XCTAssertTrue(p.text.contains("Something new") && p.text.contains("And now?"), p.text)
+        XCTAssertTrue(p.text.contains("300 earlier discussion entries"), p.text)
+        c.completeDirectReply(owner: owner.id, p.carried)
+        try c.sendGoalMessage(goal.id, text: "Thanks again")
+        p = try prompt(c, owner, goal.id)
+        XCTAssertFalse(p.text.contains("earlier discussion entr") || p.text.contains("<unseen_entries>"), p.text)
+
         // A single entry too long to include is counted rather than cut.
         c.forgetDeliveredContext(threadID: owner.threadID)
         c.appendGoalLedgerEvent(goal.id, body: String(repeating: "long ", count: 2000))
         p = try prompt(c, owner, goal.id)
         XCTAssertFalse(p.text.contains("long long"), p.text)
         XCTAssertTrue(p.text.contains("aren't in this conversation"), p.text)
+    }
+
+    @MainActor func testEarlierNoteTracksMissingIDsAcrossRestartAndToolReads() throws {
+        var c: Coordinator?, root: URL, owner: Session, goal: Goal
+        (c, root, owner, goal) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        for n in 0..<12 { c!.appendGoalLedgerEvent(goal.id, body: "Entry \(n)") }
+        try c!.sendGoalMessage(goal.id, text: "First")
+        let first = try prompt(c!, owner, goal.id)
+        XCTAssertTrue(first.text.contains("8 earlier discussion entries"), first.text)
+        c!.completeDirectReply(owner: owner.id, first.carried)
+        try c!.persist()
+        c = nil
+
+        let d = try Coordinator(directory: root.appendingPathComponent("data"))
+        let page = try d.goalLedgerPage(goal.id, managerID: owner.id, afterID: "", limit: 1)
+        d.noteLedgerRead("ymux_read_goal_ledger", value: page, session: owner)
+        try d.sendGoalMessage(goal.id, text: "Second")
+        let second = try prompt(d, owner, goal.id)
+        XCTAssertFalse(second.text.contains("earlier discussion entr"), second.text)
+
+        // Read one missing entry and add six, only five of which fit. Same count, different IDs.
+        let older = try d.goalLedgerPage(goal.id, managerID: owner.id, afterID: d.goalLedger(goal.id)[0].id, limit: 1)
+        d.noteLedgerRead("ymux_read_goal_ledger", value: older, session: owner)
+        for n in 0..<6 { d.appendGoalLedgerEvent(goal.id, body: "More \(n)") }
+        let changed = try prompt(d, owner, goal.id)
+        XCTAssertTrue(changed.text.contains("8 earlier discussion entries"), changed.text)
+    }
+
+    @MainActor func testUnseenJSONOmitsDefaultsButKeepsEditedRepliesAndRequests() throws {
+        let (c, root, owner, goal) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        _ = try c.updateGoal(managerID: owner.id, args: ["goal_id": goal.id, "expected_revision": c.state.goals![0].revision, "work_state": "human", "human_actions": ["Choose a theme"]])
+        try c.replyToHumanAction(goal.id, action: "Choose a theme", text: "Blue")
+        let reply = try XCTUnwrap(c.goalLedger(goal.id).last)
+        let p = try prompt(c, owner, goal.id)
+        c.completeDirectReply(owner: owner.id, p.carried)
+        try c.editGoalLedgerComment(goal.id, entryID: reply.id, text: "Green", expectedRevision: 0)
+        c.forgetDeliveredContext(threadID: owner.threadID)
+        try c.sendGoalMessage(goal.id, text: "Which theme?")
+        let text = try prompt(c, owner, goal.id).text
+        let start = try XCTUnwrap(text.range(of: "<unseen_entries>")?.upperBound)
+        let end = try XCTUnwrap(text.range(of: "</unseen_entries>")?.lowerBound)
+        let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text[start..<end].utf8)) as? [Object])
+        let description = try XCTUnwrap(entries.first { string($0["kind"]) == "description" })
+        XCTAssertEqual(Set(description.keys), ["id", "author", "author_id", "kind", "markdown", "created_at"])
+        XCTAssertTrue(entries.contains { $0["actions"] as? [String] == ["Choose a theme"] })
+        let edited = try XCTUnwrap(entries.first { string($0["id"]) == reply.id })
+        XCTAssertEqual(edited["markdown"] as? String, "Green")
+        XCTAssertEqual(edited["quoted_action"] as? String, "Choose a theme")
+        XCTAssertEqual(edited["revision"] as? Int, 1)
+        XCTAssertEqual(edited["modified_by"] as? String, "human")
+        XCTAssertNotNil(edited["edited_at"] as? String)
+        XCTAssertNil(edited["deleted_at"])
     }
 
     /// #155: what the lead has seen survives a restart of the app, but not a new conversation.
@@ -164,7 +232,7 @@ final class DirectReplyTests: XCTestCase {
         let fresh = try XCTUnwrap(c.directReplyPrompt(goalNow, owner: replacement, messages: c.directReplyMessages(goalNow, owner: owner)!, running: false))
         XCTAssertTrue(fresh.text.contains("<unseen_entries>"), "A new conversation is given the short discussion: " + fresh.text)
         // Completing a request is delivered too.
-        c.completeDirectReply(owner: owner, goalID: goal.id, messageIDs: Set(c.state.supervisorUpdates!.map(\.id)), entryIDs: p.entryIDs)
+        c.completeDirectReply(owner: owner.id, p.carried)
         _ = try c.updateGoal(managerID: owner.id, args: ["goal_id": goal.id, "expected_revision": c.state.goals![0].revision, "work_state": "human", "human_actions": ["Deploy it"]])
         try c.completeHumanAction(goal.id, action: "Deploy it")
         XCTAssertTrue(try prompt(c, owner, goal.id).text.contains("marks_done=\"Deploy it\" />"))
@@ -241,7 +309,7 @@ final class DirectReplyTests: XCTestCase {
         XCTAssertTrue(p.text.contains("Also waiting for you: 1 unacknowledged inbox message (from Build fixer) and goal events: \"Subgoal updated: Docs\". Read them with ymux_read_inbox before you update the goal"), p.text)
         XCTAssertFalse(p.text.contains("revision \(c.state.goals![0].revision)"), "An update at the prompt's revision would consume events the lead wasn't shown: " + p.text)
         // Only the reply is delivered; the worker's report stays for the inbox read.
-        c.completeDirectReply(owner: owner, goalID: goal.id, messageIDs: Set(try XCTUnwrap(c.directReplyMessages(c.state.goals![0], owner: owner)).map(\.id)), entryIDs: p.entryIDs)
+        c.completeDirectReply(owner: owner.id, p.carried)
         XCTAssertEqual(c.state.supervisorUpdates?.map(\.id), [evidence.id])
         let inbox = c.inboxResult(owner.id)
         let listed = try XCTUnwrap((inbox["goals"] as? [Object])?.first)
