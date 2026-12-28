@@ -8,7 +8,7 @@ The unit of work in ymux is called a "goal". A goal can be in 3 possible states:
 2. It's waiting for some actions from the user.
 3. It's waiting for something that ymux can help check (e.g. a timer, or updates to a GitHub PR).
 
-Each goal has a "lead agent": a Codex, Claude Code, or pi session, using any model and effort level that CLI offers.
+Each goal has a "lead agent": a Codex, Claude Code, pi, or Antigravity CLI session, using any model and effort level that CLI offers.
 
 ## Goal Discussion
 Each goal has a discussion thread, and this is where I talk to the agents. The agents are given tools to read and reply to the discussion thread. With this, the goal basically works like a GitHub issue: I create a goal and specify what I want, agents work on it and post important updates to the thread, and I post my reply, which ymux sends to the lead agent.
