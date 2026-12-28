@@ -16,6 +16,12 @@ final class GoalMentionTests: XCTestCase {
         }
     }
 
+    func testMarkdownLinkKeepsTheTitleOnOneLineAndEscapesItsSyntax() {
+        let link = GoalReference.markdownLink(title: "修复 [beta]\n*a_b* (x) \\ & $5", id: id)
+        XCTAssertEqual(link, #"[修复 &#91;beta&#93; \*a\_b\* (x) \\ \& \$5](ymux://goal?id=\#(id))"#)
+        XCTAssertEqual(GoalReference.plainLinks(link), #"修复 [beta] *a_b* (x) \ & $5"#)
+    }
+
     func testBareIDsStandAlone() {
         func found(_ text: String) -> [String] { GoalReference.bareIDs(in: text).map { String(text[$0]) } }
         XCTAssertEqual(found("goal manager 在 devbox 上建好了 goal 5EEDF00D"), ["5EEDF00D"])

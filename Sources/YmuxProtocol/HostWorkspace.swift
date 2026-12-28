@@ -90,9 +90,10 @@ extension HostAPI {
         public var models: [Model]
         /// All Pi choices, including disabled ones, for the Mac’s existing Models settings.
         public var piCatalog: [Model]?
-        public init(revision: Int, host: HostStatus, settings: WorkspaceSettings, goals: [WorkspaceGoal], sessions: [WorkspaceSession], goalOrder: [String], pinnedSessions: [String: String], projects: [WorkspaceProject], projectIcons: [String: String], attention: [WorkspaceAttention], models: [Model], piCatalog: [Model]? = nil) {
+        public var agyCatalog: [Model]?
+        public init(revision: Int, host: HostStatus, settings: WorkspaceSettings, goals: [WorkspaceGoal], sessions: [WorkspaceSession], goalOrder: [String], pinnedSessions: [String: String], projects: [WorkspaceProject], projectIcons: [String: String], attention: [WorkspaceAttention], models: [Model], piCatalog: [Model]? = nil, agyCatalog: [Model]? = nil) {
             self.revision = revision; self.host = host; self.settings = settings; self.goals = goals; self.sessions = sessions; self.goalOrder = goalOrder
-            self.pinnedSessions = pinnedSessions; self.projects = projects; self.projectIcons = projectIcons; self.attention = attention; self.models = models; self.piCatalog = piCatalog
+            self.pinnedSessions = pinnedSessions; self.projects = projects; self.projectIcons = projectIcons; self.attention = attention; self.models = models; self.piCatalog = piCatalog; self.agyCatalog = agyCatalog
         }
     }
 
@@ -104,6 +105,7 @@ extension HostAPI {
         public var codexConnected: Bool
         public var claudeInstalled: Bool
         public var piInstalled: Bool?
+        public var agyInstalled: Bool?
         public var draining: Bool
         public var busy: Bool
         public var restoringSessionIDs: [String]
@@ -116,10 +118,10 @@ extension HostAPI {
         public var claudeStartingTurns: [String]?
         /// Session restoration's status line while it runs.
         public var restorationStatus: String?
-        public init(connection: String, connectionDetail: String, codexConnected: Bool, claudeInstalled: Bool, draining: Bool, busy: Bool, restoringSessionIDs: [String], waitingSessionIDs: [String], claudeStartProblems: [String: String], claudeBackgroundTasks: [String: [String]], restorationStatus: String?, piInstalled: Bool? = nil, claudeStartingTurns: [String]? = nil) {
+        public init(connection: String, connectionDetail: String, codexConnected: Bool, claudeInstalled: Bool, draining: Bool, busy: Bool, restoringSessionIDs: [String], waitingSessionIDs: [String], claudeStartProblems: [String: String], claudeBackgroundTasks: [String: [String]], restorationStatus: String?, piInstalled: Bool? = nil, agyInstalled: Bool? = nil, claudeStartingTurns: [String]? = nil) {
             self.connection = connection; self.connectionDetail = connectionDetail; self.codexConnected = codexConnected; self.claudeInstalled = claudeInstalled
             self.draining = draining; self.busy = busy; self.restoringSessionIDs = restoringSessionIDs; self.waitingSessionIDs = waitingSessionIDs
-            self.claudeStartProblems = claudeStartProblems; self.claudeBackgroundTasks = claudeBackgroundTasks; self.restorationStatus = restorationStatus; self.piInstalled = piInstalled; self.claudeStartingTurns = claudeStartingTurns
+            self.claudeStartProblems = claudeStartProblems; self.claudeBackgroundTasks = claudeBackgroundTasks; self.restorationStatus = restorationStatus; self.piInstalled = piInstalled; self.agyInstalled = agyInstalled; self.claudeStartingTurns = claudeStartingTurns
         }
     }
 
@@ -132,8 +134,10 @@ extension HostAPI {
         public var disabled: [ModelRef]
         /// Present only with harness.pi; an explicit Pi allowlist, never discovery defaults.
         public var enabledPi: [ModelRef]?
+        /// Present with harness.agy. An empty list turns off every Antigravity choice.
+        public var enabledAgy: [ModelRef]?
         public var defaultModel: ModelRef?
-        public init(disabled: [ModelRef], defaultModel: ModelRef?, enabledPi: [ModelRef]? = nil) { self.disabled = disabled; self.defaultModel = defaultModel; self.enabledPi = enabledPi }
+        public init(disabled: [ModelRef], defaultModel: ModelRef?, enabledPi: [ModelRef]? = nil, enabledAgy: [ModelRef]? = nil) { self.disabled = disabled; self.defaultModel = defaultModel; self.enabledPi = enabledPi; self.enabledAgy = enabledAgy }
     }
 
     /// The settings that are the host's behavior, not a client's appearance.
@@ -353,14 +357,15 @@ extension HostAPI {
         public var attention: [WorkspaceAttention]?
         public var models: [Model]?
         public var piCatalog: [Model]?
-        public init(revision: Int, goals: [WorkspaceGoal] = [], removedGoals: [String] = [], sessions: [WorkspaceSession] = [], removedSessions: [String] = [], host: HostStatus? = nil, settings: WorkspaceSettings? = nil, goalOrder: [String]? = nil, pinnedSessions: [String: String]? = nil, projects: [WorkspaceProject]? = nil, projectIcons: [String: String]? = nil, attention: [WorkspaceAttention]? = nil, models: [Model]? = nil, piCatalog: [Model]? = nil) {
+        public var agyCatalog: [Model]?
+        public init(revision: Int, goals: [WorkspaceGoal] = [], removedGoals: [String] = [], sessions: [WorkspaceSession] = [], removedSessions: [String] = [], host: HostStatus? = nil, settings: WorkspaceSettings? = nil, goalOrder: [String]? = nil, pinnedSessions: [String: String]? = nil, projects: [WorkspaceProject]? = nil, projectIcons: [String: String]? = nil, attention: [WorkspaceAttention]? = nil, models: [Model]? = nil, piCatalog: [Model]? = nil, agyCatalog: [Model]? = nil) {
             self.revision = revision; self.goals = goals; self.removedGoals = removedGoals; self.sessions = sessions; self.removedSessions = removedSessions
             self.host = host; self.settings = settings; self.goalOrder = goalOrder; self.pinnedSessions = pinnedSessions; self.projects = projects
-            self.projectIcons = projectIcons; self.attention = attention; self.models = models; self.piCatalog = piCatalog
+            self.projectIcons = projectIcons; self.attention = attention; self.models = models; self.piCatalog = piCatalog; self.agyCatalog = agyCatalog
         }
         public var isEmpty: Bool {
             goals.isEmpty && removedGoals.isEmpty && sessions.isEmpty && removedSessions.isEmpty && host == nil && settings == nil && goalOrder == nil
-                && pinnedSessions == nil && projects == nil && projectIcons == nil && attention == nil && models == nil && piCatalog == nil
+                && pinnedSessions == nil && projects == nil && projectIcons == nil && attention == nil && models == nil && piCatalog == nil && agyCatalog == nil
         }
     }
 
@@ -452,6 +457,7 @@ extension HostAPI.Workspace {
         if let v = change.attention { attention = v }
         if let v = change.models { models = v }
         if let v = change.piCatalog { piCatalog = v }
+        if let v = change.agyCatalog { agyCatalog = v }
     }
     /// New entries (oldest first) for a goal's recent entries.
     public mutating func append(_ entries: [HostAPI.Entry], to goalID: String) {

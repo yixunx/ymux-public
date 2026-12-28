@@ -162,21 +162,25 @@ struct AttachPhotoButton: View {
 /// Group (#373), with the Mac's groups, and Move to Background and Move out of Background
 /// (#279), each when the Mac supports it. Its subgoals follow it. Any goal with agents also gets
 /// Agents first (#397), so the list opens without scrolling up to the row above the discussion.
+/// Copy Link is available wherever the menu already appears, even while a move is queued.
 struct GoalBackgroundMenu: View {
     let model: AppModel
     let goalID: String
     /// Opens the goal's Agents list (#397).
     var openAgents: () -> Void = {}
+    private static func summary(_ model: AppModel, _ goalID: String) -> HostAPI.GoalSummary? {
+        model.goals.first(where: { $0.id == goalID }) ?? model.details[goalID]?.summary
+    }
     /// Whether the goal page shows the menu at all.
     static func shown(_ model: AppModel, _ goalID: String) -> Bool { goal(model, goalID) != nil || hasAgents(model, goalID) }
     /// Whether the goal has agents to list (#396), as the Agents row above its discussion.
     static func hasAgents(_ model: AppModel, _ goalID: String) -> Bool {
-        guard model.supports(.sessionPrompt), let agents = ((model.goals.first(where: { $0.id == goalID }) ?? model.details[goalID]?.summary)?.agents) else { return false }
+        guard model.supports(.sessionPrompt), let agents = summary(model, goalID)?.agents else { return false }
         return !agents.isEmpty
     }
     /// The open top-level goal the menu is for, when the Mac supports one of its items; nil hides the menu.
     static func goal(_ model: AppModel, _ goalID: String) -> HostAPI.GoalSummary? {
-        guard model.supports(.goalBackground) || groups(model) != nil, let goal = model.goals.first(where: { $0.id == goalID }) ?? model.details[goalID]?.summary,
+        guard model.supports(.goalBackground) || groups(model) != nil, let goal = summary(model, goalID),
               goal.parentID == nil, goal.status != "done" else { return nil }
         return goal
     }
@@ -195,8 +199,13 @@ struct GoalBackgroundMenu: View {
             Menu {
                 if Self.hasAgents(model, goalID) {
                     Button("Agents", systemImage: "person.2") { openAgents() }.accessibilityIdentifier("menuAgents")
-                    if goal != nil { Divider() }
                 }
+                Button("Copy Link", systemImage: "link") {
+                    if let current = Self.summary(model, goalID) {
+                        UIPasteboard.general.string = GoalReference.markdownLink(title: current.title, id: current.id)
+                    }
+                }.accessibilityIdentifier("copyGoalLink")
+                if goal != nil { Divider() }
                 if let goal, let groups = Self.groups(model) {
                     Menu {
                         ForEach(groups) { group in
@@ -218,8 +227,6 @@ struct GoalBackgroundMenu: View {
                     }.accessibilityIdentifier(background ? "moveOutOfBackground" : "moveToBackground").disabled(waiting)
                 }
             } label: { Label("More", systemImage: BarSymbol.more) }
-            // A Move waiting to be sent holds the Moves, not Agents.
-            .disabled(waiting && !Self.hasAgents(model, goalID))
             .accessibilityIdentifier("goalMore")
         }
     }

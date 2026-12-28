@@ -62,8 +62,10 @@ import Combine
     public func preflight(localGoal goalID: String, to host: RemoteHost) async throws -> (HostAPI.MovePreflight, HostAPI.MoveProbeResult) {
         try requireMoves(host)
         var preflight = await local.movePreflight(goalID)
+        if preflight.providers.contains("agy"), host.hello?.supports(.agyHarness) != true { throw YmuxError.message("Update ymuxd on \(host.config.name) to move Antigravity goals.") }
         if preflight.providers.contains("pi"), host.hello?.supports(.piHarness) != true { throw YmuxError.message("Update ymuxd on \(host.config.name) to move goals with Pi history.") }
         let probe = try await host.client.moveProbe(repositoryProbe(preflight))
+        if preflight.providers.contains("agy"), !probe.providers.contains("agy") { preflight.blockers.append(AgyCatalog.moveUnavailable) }
         preflight.blockers += GoalMoveGit.checkoutBlockers(preflight.checkouts, fullRepositories: probe.fullRepositories(for: preflight.checkouts))
         return (preflight, probe)
     }
@@ -75,6 +77,7 @@ import Combine
         if preflight.checkouts.contains(where: { $0.problem == nil && $0.partialClone == nil }) {
             preflight.blockers.append("Update ymuxd on \(host.config.name) to move goals with Git checkouts.")
         }
+        if preflight.providers.contains("agy"), !probe.providers.contains("agy") { preflight.blockers.append(AgyCatalog.moveUnavailable) }
         preflight.blockers += GoalMoveGit.checkoutBlockers(preflight.checkouts, fullRepositories: probe.fullRepositories(for: preflight.checkouts))
         if local.state.goals?.contains(where: { $0.id == goalID && $0.move?.stage != .moved }) == true { preflight.blockers.append("This Mac already has this goal.") }
         return (preflight, probe)
@@ -92,6 +95,12 @@ import Combine
     /// Moves a local goal to `host`.
     @discardableResult public func moveToRemote(_ goalID: String, host: RemoteHost, interrupt: Bool, fullRepositories: [String]) throws -> String {
         try requireMoves(host)
+        if host.hello?.supports(.agyHarness) != true {
+            let tree = try local.moveTree(goalID)
+            if tree.goals.contains(where: \.usesAgy) || tree.sessions.contains(where: \.hasAgyHistory) {
+                throw YmuxError.message("Update ymuxd on \(host.config.name) to move Antigravity goals.")
+            }
+        }
         if host.hello?.supports(.piHarness) != true, try local.moveTree(goalID).sessions.contains(where: \.hasPiHistory) { throw YmuxError.message("Update ymuxd on \(host.config.name) to move goals with Pi history.") }
         let moveID = UUID().uuidString
         try local.beginGoalMove(goalID, moveID: moveID, peerHostID: host.config.id, peerName: host.config.name, interrupt: interrupt, fullRepositories: fullRepositories)

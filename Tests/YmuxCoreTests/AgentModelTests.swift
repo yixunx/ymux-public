@@ -47,7 +47,7 @@ final class AgentModelTests: XCTestCase {
         var settings = Settings()
         settings.modelCatalog = ModelCapability.codex([["model": "c1", "supportedReasoningEfforts": [["reasoningEffort": "low"], ["reasoningEffort": "high"]]]])
             + ModelCapability.claude([["value": "a1", "supportedEffortLevels": ["low", "max"]]])
-        XCTAssertEqual(settings.modelsForRemoteHosts, ClientModelSettings(disabled: [], defaultModel: nil, enabledPi: []), "everything on: nothing to turn off")
+        XCTAssertEqual(settings.modelsForRemoteHosts, ClientModelSettings(disabled: [], defaultModel: nil, enabledPi: [], enabledAgy: []), "everything on: nothing to turn off")
         let a1max = ModelChoice(provider: .claude, model: "a1", effort: "max")
         settings.allowedModels = [ModelChoice(provider: .codex, model: "c1", effort: "high"), a1max]
         settings.defaultModel = a1max

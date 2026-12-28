@@ -180,6 +180,13 @@ final class SidebarCellTests: XCTestCase {
         // The menu from the margin must still act on this goal, even when
         // another goal, which has the same menu, is the selected one.
         let edge = try XCTUnwrap(menu(rect.maxX - 11, rect.midY))
+        XCTAssertTrue(try XCTUnwrap(edge.item(withTitle: "Copy Link")).isEnabled)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        model.state.goals?[1].title = "Trip [new]"
+        GoalActions.copyLink(model, goal.id, to: board)
+        XCTAssertEqual(board.string(forType: .string), "[Trip &#91;new&#93;](ymux://goal?id=\(goal.id))")
+        XCTAssertEqual(board.string(forType: .URL), "ymux://goal?id=\(goal.id)")
         let move = try XCTUnwrap(edge.items.firstIndex { $0.title == "Move to Background" })
         edge.performActionForItem(at: move)
         XCTAssertEqual(model.state.goals?.filter { $0.background == true }.map(\.id), [goal.id])

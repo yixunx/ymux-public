@@ -1,6 +1,20 @@
 import Foundation
 
 extension Coordinator {
+    /// Provider switches and cross-host moves share the same visible checkpoint format.
+    nonisolated static func writeHandoff(_ current: Session, transcript: Object, directory: URL) throws -> URL {
+        let id = current.id
+        let folder = directory.appendingPathComponent("handoffs/\(id)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let path = folder.appendingPathComponent(UUID().uuidString + ".json")
+        let payload: Object = ["provider": current.provider.rawValue, "sessionID": id, "intent": current.intent,
+                               "latestOutput": current.latestOutput, "conversation": transcript,
+                               "previousHandoff": current.handoffContext ?? "", "goalID": current.coordinatorGoalID ?? current.goalID ?? ""]
+        try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]).write(to: path, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+        return path
+    }
+
     static var handoffTools: [Object] {
         [["name": "ymux_read_handoff", "description": "Read the visible conversation preserved when this session changed providers. Start with the latest history_index (omit it), follow next_offset until null, and read earlier history entries when referenced. This reads only this session's immutable checkpoints, with no filesystem approval or execution.", "inputSchema": ["type": "object", "properties": ["history_index": ["type": "integer", "minimum": 0], "offset": ["type": "integer", "minimum": 0], "limit": ["type": "integer", "minimum": 1, "maximum": 16000]], "additionalProperties": false]]]
     }

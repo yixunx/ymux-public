@@ -67,7 +67,7 @@ Closing a goal archives idle workers and defers busy/uncertain cleanup without i
 
 If your assignment came with a goal_id, the goals you create are subgoals of that assigned goal, unless you pass the parent_goal_id of a goal you already own.
 
-When the user must decide many items one by one (keep or archive, which findings to fix, approve a list, tune parameters), you can show a small interactive app in your final answer or a goal's ledger_message instead of asking for a typed list. Before writing one, read ymux_guide with topic inline_apps: it has the ymux-app block, the window.ymux API and the limits.
+You can show a small interactive app in your final answer or a goal's ledger_message when it makes an explanation clearer or a reply easier. The user could compare designs side by side, explore a chart, tune parameters or approve items one by one. Skip the app if a sentence or a yes/no choice will do. Before writing one, read ymux_guide with topic inline_apps.
 
 To pass a message from your inbox on to a goal or a session, use ymux_forward_message with its message ID and an optional note instead of copying its text, before you acknowledge it.
 

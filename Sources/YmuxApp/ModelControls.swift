@@ -105,7 +105,7 @@ struct ModelSettings: View {
                 }.font(.caption).textSelection(.enabled).accessibilityIdentifier("model-setting-problems")
             }
             ModelChoicePicker(model: model, selection: Binding(get: { model.view.state.settings.defaultModel?.id ?? "" }, set: { value in model.state.settings.defaultModel = model.availableModelChoices.first { $0.id == value } }))
-            Text(provider == .agy ? "Antigravity supports writable sessions on this Mac. Enable each model or effort explicitly. The first session adds ymux hooks and an MCP server to ~/.gemini/config." : "Enabled combinations are offered to you and to goal owners and managers when they create sessions. Existing sessions keep their choice.").font(.caption).foregroundStyle(.secondary)
+            Text(provider == .agy ? "Antigravity can read and edit outside the workspace. Enable models or efforts explicitly. Host-only choices apply to the named host. The first session adds ymux hooks and an MCP server to ~/.gemini/config on that host." : "Enabled combinations are offered to you and to goal owners and managers when they create sessions. Existing sessions keep their choice.").font(.caption).foregroundStyle(.secondary)
             Picker("Provider", selection: $provider) {
                 ForEach(AgentProvider.allCases) { provider in
                     Text("\(provider.title) (\(model.modelSettingsRows(provider: provider).count))").tag(provider)
@@ -115,7 +115,7 @@ struct ModelSettings: View {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         let capability = row.capability
-                        let rowAllowed = row.hostID.map { Set(model.view.state.settings.remotePiModels?[$0] ?? []) } ?? availableSet
+                        let rowAllowed = row.hostID.map { Set(model.view.state.settings.remoteChoices(provider, host: $0)) } ?? availableSet
                         if provider == .pi && (index == 0 || rows[index - 1].capability.vendor != capability.vendor) {
                             Text(capability.vendor).font(.subheadline.bold()).foregroundStyle(.secondary).padding(.top, index == 0 ? 0 : 8)
                         }

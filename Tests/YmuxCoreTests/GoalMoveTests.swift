@@ -752,6 +752,71 @@ extension GoalMoveTests {
         let checkpoint = jsonText(try w.server.c.readHandoff(there, args: [:]))
         XCTAssertTrue(checkpoint.contains("pi-move-344")); XCTAssertFalse(checkpoint.contains("private reasoning"))
     }
+    func testAgyMoveUsesVisibleACPHistoryAndFreshBindingsEvenForArchivedWorkers() async throws {
+        let w = try world()
+        let (goal, lead, worker, _) = try goal(on: w.mac, provider: .agy)
+        let source = w.mac.c, target = w.server.c
+        let cli = w.root.appendingPathComponent("agy")
+        let thread = UUID().uuidString, archived = UUID().uuidString
+        let script = """
+        #!/bin/sh
+        if [ "$1" = --version ]; then echo 1.6.4; exit; fi
+        if [ "$1" = models ]; then printf 'gpt-low\\tFixture\\n'; exit; fi
+        test "$1" = acp || exit 1
+        read -r init
+        echo '{"id":1,"result":{}}'
+        read -r load
+        case "$load" in *\(thread)*) id=\(thread) ;; *\(archived)*) id=\(archived) ;; *) exit 2 ;; esac
+        echo '{"method":"session/update","params":{"sessionId":"'$id'","update":{"sessionUpdate":"user_message_chunk","content":{"text":"request"}}}}'
+        echo '{"method":"session/update","params":{"sessionId":"'$id'","update":{"sessionUpdate":"agent_thought_chunk","content":{"text":"hidden"}}}}'
+        echo '{"method":"session/update","params":{"sessionId":"'$id'","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"visible"}}}}'
+        echo '{"id":2,"result":{}}'
+        """
+        try script.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        source.agyHelper = cli; source.state.settings.agyExecutable = cli.path
+        for i in source.state.sessions.indices where source.state.sessions[i].provider == .agy {
+            source.state.sessions[i].threadID = source.state.sessions[i].id == worker.id ? archived : thread
+            source.state.sessions[i].archived = source.state.sessions[i].id == worker.id
+        }
+        try source.persist()
+        let host = await connect(w); defer { host.stop() }
+        let mover = mover(w, host)
+        let (blocked, _) = try await mover.preflight(localGoal: goal.id, to: host)
+        XCTAssertTrue(blocked.blockers.contains(AgyCatalog.moveUnavailable))
+        target.agyHelper = cli; target.state.settings.agyExecutable = cli.path
+        let (ready, _) = try await mover.preflight(localGoal: goal.id, to: host)
+        XCTAssertEqual(ready.blockers, [])
+        let move = try mover.moveToRemote(goal.id, host: host, interrupt: false, fullRepositories: [])
+        await eventually("Antigravity checkpoint imported") { source.goalMove(move)?.peerActivated == true || mover.progress[move]?.error != nil }
+        XCTAssertNil(mover.progress[move]?.error)
+        for original in [lead, worker] {
+            let thread = original.id == worker.id ? archived : thread
+            let moved = try XCTUnwrap(target.state.sessions.first { $0.id == original.id })
+            XCTAssertEqual(moved.archived, original.id == worker.id)
+            XCTAssertEqual(moved.threadID, "agy-new-" + moved.id)
+            XCTAssertEqual(moved.previousThreadIDs?.last, thread)
+            XCTAssertTrue(moved.handoffContext?.contains("ymux_read_handoff") == true)
+            let checkpoint = try target.readHandoff(moved, args: [:])
+            let text = try XCTUnwrap(checkpoint["text"] as? String)
+            XCTAssertTrue(text.contains("visible")); XCTAssertFalse(text.contains("hidden"))
+            XCTAssertEqual(source.state.sessions.first { $0.id == original.id }?.threadID, thread)
+        }
+    }
+
+    func testAgyOwnerChoiceRefusesOlderHostBeforeFreezing() async throws {
+        let w = try world(), (goal, _, _, _) = try goal(on: w.mac)
+        let i = try XCTUnwrap(w.mac.c.state.goals?.firstIndex(where: { $0.id == goal.id }))
+        w.mac.c.state.goals![i].ownerReplacementModelChoice = ModelChoice(provider: .agy, model: "helium", effort: "low")
+        w.service.withheldFeatures.insert(HostAPI.Feature.agyHarness.rawValue)
+        let host = await connect(w); defer { host.stop() }
+        let mover = mover(w, host)
+        do { _ = try await mover.preflight(localGoal: goal.id, to: host); XCTFail() }
+        catch { XCTAssertTrue(error.localizedDescription.contains("Antigravity")) }
+        XCTAssertThrowsError(try mover.moveToRemote(goal.id, host: host, interrupt: false, fullRepositories: []))
+        XCTAssertNil(w.mac.c.state.goals?[i].move)
+    }
+
     func testPiHistoryRefusesAnOlderHostBeforeFreezing() async throws {
         let w = try world(), (goal, _, _) = try preparePi(w, system: false)
         w.service.withheldFeatures.insert(HostAPI.Feature.piHarness.rawValue)

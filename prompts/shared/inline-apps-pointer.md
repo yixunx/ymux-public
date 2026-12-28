@@ -1,3 +1,3 @@
 {%# Part of: goal manager, subordinate manager, goal lead, quick chat. When an interactive app fits; `place` is where that session puts it.
-The details are in guides/inline-apps.md. %}
-When the user must decide many items one by one (keep or archive, which findings to fix, approve a list, tune parameters), you can show a small interactive app in {%= place %} instead of asking for a typed list. Before writing one, read ymux_guide with topic inline_apps: it has the ymux-app block, the window.ymux API and the limits.
+Only older Codex leads use the branch without ymux_guide. Other older sessions get guides/inline-apps.md directly. %}
+You can show a small interactive app in {%= place %} when it makes an explanation clearer or a reply easier. The user could compare designs side by side, explore a chart, tune parameters or approve items one by one. Skip the app if a sentence or a yes/no choice will do. {% if guide_tool %}Before writing one, read ymux_guide with topic inline_apps.{% else %}Use a ymux-app block. ymux_update_goal's description has the format, the window.ymux API and the limits.{% endif %}

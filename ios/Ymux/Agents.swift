@@ -30,7 +30,7 @@ enum AgentList {
         switch a.phase { case "running": return "working"; case "needsYou": return "needs you"; case "waiting": return "waiting"; case "idle": return "idle"; default: return "status unknown" }
     }
     static func provider(_ a: HostAPI.AgentStatus) -> String {
-        switch a.provider { case "claude": "Claude"; case "codex": "Codex"; case "pi": "pi"; default: "Agent" }
+        switch a.provider { case "claude": "Claude"; case "codex": "Codex"; case "pi": "pi"; case "agy": "Antigravity"; default: "Agent" }
     }
     /// What sending does now, said before sending: nil when it simply starts a turn.
     static func note(_ a: HostAPI.AgentStatus) -> String? {
@@ -38,6 +38,7 @@ enum AgentList {
         guard a.phase == "running" || a.phase == "needsYou" || a.phase == "waiting" else { return nil }
         switch a.provider {
         case "claude": return "It's working. Claude Code holds what you send for its next turn, as it does with text typed in its terminal."
+        case "agy": return "It's working. Antigravity takes your text at its next model call in this turn."
         case "codex", "pi": return "It's working. What you send joins its current turn, as pressing Return does in its terminal."
         default: return "It's working. Its terminal decides what happens to what you send."
         }

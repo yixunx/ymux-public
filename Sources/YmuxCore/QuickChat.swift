@@ -73,7 +73,7 @@ import YmuxPrompts
     /// carries the conversation over), and later quick chats start with it. Without a quick
     /// chat it's only remembered.
     public func setQuickChatModel(_ choice: ModelChoice) async throws {
-        if choice.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.localOnly) }
+        if choice.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.helperUnavailable) }
         guard availableModelChoices.contains(choice) else { throw YmuxError.message("Choose an enabled model") }
         if let chat = quickChat {
             try await changeModel(chat.id, to: choice)

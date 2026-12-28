@@ -124,7 +124,7 @@ import Combine
         case .claude:
             return FileManager.default.isExecutableFile(atPath: claudeExecutable) ? nil : "Claude Code isn't installed at \(claudeExecutable). Install it, set its path in Settings → Advanced, or choose a Codex model."
         case .agy:
-            guard let agyHelper else { return AgyCatalog.localOnly }
+            guard let agyHelper else { return AgyCatalog.helperUnavailable }
             guard FileManager.default.isExecutableFile(atPath: agyHelper.path) else { return "The Antigravity helper is missing. Reinstall ymux." }
             return FileManager.default.isExecutableFile(atPath: agyExecutable) ? nil : "Antigravity isn't installed at \(agyExecutable). Install agy 1.6.4 or newer or set its path in Settings → Advanced."
         case .pi:
@@ -187,7 +187,7 @@ import Combine
     var backgroundReconcileWaits = false
     var backgroundReconcileFollowsProjection = false
     // Shared terminal CLI state. Historical names retain the existing observer/test contracts.
-    /// Only the desktop app supplies its signed helper. Headless hosts never discover or install agy.
+    /// The desktop app supplies its signed helper. ymuxd includes the same entry points.
     public var agyHelper: URL? { didSet { agyProblemCache = nil; viewCache = nil } }
     var agyConfigDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/config")
     var agySessions: [String: AgyConnection] = [:]
@@ -1443,14 +1443,21 @@ import Combine
         let denied = (s.deniedCalls ?? []).filter { $0.threadID == s.threadID }.map { Self.deniedCallInfo($0, session: s) }
         return sessionFields(s).merging(denied.isEmpty ? [:] : ["deniedCalls": denied]) { _, new in new }
     }
-    private func sessionFields(_ s: Session) -> Object { ["id": s.id, "provider": s.provider.rawValue, "model": s.modelChoice?.model ?? "provider default", "effort": s.modelChoice?.effort ?? "provider default", "goal_id": (s.goalID ?? s.coordinatorGoalID) as Any? ?? NSNull(), "goal_role": Self.goalRole(s) as Any? ?? NSNull(), "manager": s.manager, "standalone": s.isStandalone, "parentID": s.parentID as Any? ?? NSNull(), "threadId": s.threadID, "title": s.title, "projectID": s.projectID, "workspace": s.workspace, "interactionMode": "shared", "intentRevision": s.revision, "intent": s.intent, "activity": s.activity, "lastOutcome": s.lastOutcome, "latestOutput": currentOutput(s), "archived": s.archived, "unread": s.unread, "waitingForUpdates": waitingSessionIDs.contains(s.id), "backgroundTasks": claudeBackgroundTasks[s.id] ?? [], "skippedClaudeHooks": claudeSkippedHooks[s.id] ?? [], "ownWork": claudeSessionWork(s.id).summary, "hibernated": hibernationInfo(s), "inboxCount": (state.supervisorUpdates ?? []).filter { $0.managerID == s.id }.count, "pendingAttention": attention.filter { $0.sessionID == s.id }.map { ["type": $0.title, "method": $0.method] }, "turnRunning": s.activeTurn != nil, "restore": restoreInfo(s.id) ] }
+    private func pendingAttention(_ session: Session) -> [[String: String]] {
+        attention.filter { $0.sessionID == session.id }.map { request in
+            var details = ["type": request.title, "method": request.method]
+            if session.provider == .agy { details["tool"] = request.params["tool"] as? String }
+            return details
+        }
+    }
+    private func sessionFields(_ s: Session) -> Object { ["id": s.id, "provider": s.provider.rawValue, "model": s.modelChoice?.model ?? "provider default", "effort": s.modelChoice?.effort ?? "provider default", "goal_id": (s.goalID ?? s.coordinatorGoalID) as Any? ?? NSNull(), "goal_role": Self.goalRole(s) as Any? ?? NSNull(), "manager": s.manager, "standalone": s.isStandalone, "parentID": s.parentID as Any? ?? NSNull(), "threadId": s.threadID, "title": s.title, "projectID": s.projectID, "workspace": s.workspace, "interactionMode": "shared", "intentRevision": s.revision, "intent": s.intent, "activity": s.activity, "lastOutcome": s.lastOutcome, "latestOutput": currentOutput(s), "archived": s.archived, "unread": s.unread, "waitingForUpdates": waitingSessionIDs.contains(s.id), "backgroundTasks": claudeBackgroundTasks[s.id] ?? [], "skippedClaudeHooks": claudeSkippedHooks[s.id] ?? [], "ownWork": s.provider == .agy ? agyWorkSummary(s.id) : claudeSessionWork(s.id).summary, "hibernated": hibernationInfo(s), "inboxCount": (state.supervisorUpdates ?? []).filter { $0.managerID == s.id }.count, "pendingAttention": pendingAttention(s), "turnRunning": s.activeTurn != nil, "restore": restoreInfo(s.id) ] }
     /// A goal's lead has `coordinatorGoalID` and no `goalID`; the session tools show either as
     /// the session's goal, with its role in it (#442).
     static func goalRole(_ s: Session) -> String? { s.coordinatorGoalID != nil ? "lead" : s.goalID != nil ? "worker" : nil }
     /// The most recently updated archived sessions `ymux_list_sessions` lists with include_archived.
     static let listedArchivedLimit = 30
     func sessionSummary(_ s: Session) -> Object {
-        return ["id": s.id, "provider": s.provider.rawValue, "model": s.modelChoice?.model ?? "provider default", "effort": s.modelChoice?.effort ?? "provider default", "goal_id": (s.goalID ?? s.coordinatorGoalID) as Any? ?? NSNull(), "goal_role": Self.goalRole(s) as Any? ?? NSNull(), "manager": s.manager, "parentID": s.parentID as Any? ?? NSNull(), "title": s.title, "projectID": s.projectID, "workspace": s.workspace, "intentRevision": s.revision, "intent": SessionPreview.text(s.intent), "activity": s.activity, "lastOutcome": SessionPreview.text(s.lastOutcome), "archived": s.archived, "unread": s.unread, "waitingForUpdates": waitingSessionIDs.contains(s.id), "backgroundTasks": claudeBackgroundTasks[s.id] ?? [], "inboxCount": (state.supervisorUpdates ?? []).filter { $0.managerID == s.id }.count, "pendingAttention": attention.filter { $0.sessionID == s.id }.map { ["type": $0.title, "method": $0.method] }]
+        return ["id": s.id, "provider": s.provider.rawValue, "model": s.modelChoice?.model ?? "provider default", "effort": s.modelChoice?.effort ?? "provider default", "goal_id": (s.goalID ?? s.coordinatorGoalID) as Any? ?? NSNull(), "goal_role": Self.goalRole(s) as Any? ?? NSNull(), "manager": s.manager, "parentID": s.parentID as Any? ?? NSNull(), "title": s.title, "projectID": s.projectID, "workspace": s.workspace, "intentRevision": s.revision, "intent": SessionPreview.text(s.intent), "activity": s.activity, "lastOutcome": SessionPreview.text(s.lastOutcome), "archived": s.archived, "unread": s.unread, "waitingForUpdates": waitingSessionIDs.contains(s.id), "backgroundTasks": claudeBackgroundTasks[s.id] ?? [], "inboxCount": (state.supervisorUpdates ?? []).filter { $0.managerID == s.id }.count, "pendingAttention": pendingAttention(s)]
     }
     private func handleTool(id: Any, params: Object) async {
         let requestGeneration = generation

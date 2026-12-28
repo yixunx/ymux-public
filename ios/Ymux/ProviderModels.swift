@@ -4,7 +4,7 @@ import YmuxProtocol
 /// Wire providers are strings so a future harness cannot break the phone's workspace.
 enum ProviderName {
     static func title(_ value: String?) -> String {
-        switch value { case "codex", nil, "": "Codex"; case "claude": "Claude Code"; case "pi": "Pi"; default: "Agent" }
+        switch value { case "codex", nil, "": "Codex"; case "claude": "Claude Code"; case "pi": "Pi"; case "agy": "Antigravity"; default: "Agent" }
     }
 }
 struct PhoneModelGroup: Identifiable {

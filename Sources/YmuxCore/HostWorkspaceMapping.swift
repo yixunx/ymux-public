@@ -16,7 +16,8 @@ enum HostWorkspaceMapping {
 
     /// A Mac's model settings as it sends them to a remote host (#273).
     static func modelSettings(_ m: ClientModelSettings) -> HostAPI.ModelSettings {
-        HostAPI.ModelSettings(disabled: m.disabled.compactMap { ref($0) }, defaultModel: ref(m.defaultModel), enabledPi: m.enabledPi.map { $0.compactMap { ref($0) } })
+        HostAPI.ModelSettings(disabled: m.disabled.compactMap { ref($0) }, defaultModel: ref(m.defaultModel), enabledPi: m.enabledPi.map { $0.compactMap { ref($0) } },
+                              enabledAgy: m.enabledAgy.map { $0.compactMap { ref($0) } })
     }
 
     static func goal(_ g: Goal) -> HostAPI.WorkspaceGoal {
@@ -80,7 +81,7 @@ enum HostWorkspaceMapping {
     @MainActor static func hostStatus(_ c: Coordinator) -> HostAPI.HostStatus {
         HostAPI.HostStatus(connection: c.connection, connectionDetail: c.connectionDetail, codexConnected: c.client.connected, claudeInstalled: c.claudeInstalled(),
                            draining: c.hostDraining, busy: c.busy, restoringSessionIDs: c.restoringSessionIDs.sorted(), waitingSessionIDs: c.waitingSessionIDs.sorted(),
-                           claudeStartProblems: c.claudeStartProblems, claudeBackgroundTasks: c.claudeBackgroundTasks, restorationStatus: c.sessionRestoration?.status, piInstalled: c.piInstalled(), claudeStartingTurns: c.claudeStartingTurns.isEmpty ? nil : c.claudeStartingTurns.sorted())
+                           claudeStartProblems: c.claudeStartProblems, claudeBackgroundTasks: c.claudeBackgroundTasks, restorationStatus: c.sessionRestoration?.status, piInstalled: c.piInstalled(), agyInstalled: c.agyInstallationProblem() == nil, claudeStartingTurns: c.claudeStartingTurns.isEmpty ? nil : c.claudeStartingTurns.sorted())
     }
     @MainActor static func settings(_ c: Coordinator) -> HostAPI.WorkspaceSettings {
         HostAPI.WorkspaceSettings(metaProject: c.state.settings.metaProject, quickChatProjectID: c.state.settings.quickChatProjectID, defaultModel: ref(c.view.defaultModelChoice))
@@ -96,7 +97,8 @@ enum HostWorkspaceMapping {
     }
     /// What a host keeps of a client's model settings: choices of a provider it doesn't know are dropped.
     static func modelSettings(_ m: HostAPI.ModelSettings) -> ClientModelSettings {
-        ClientModelSettings(disabled: m.disabled.compactMap { choice($0) }, defaultModel: choice(m.defaultModel), enabledPi: m.enabledPi.map { $0.compactMap { choice($0) }.filter { $0.provider == .pi } })
+        ClientModelSettings(disabled: m.disabled.compactMap { choice($0) }, defaultModel: choice(m.defaultModel), enabledPi: m.enabledPi.map { $0.compactMap { choice($0) }.filter { $0.provider == .pi } },
+                            enabledAgy: m.enabledAgy.map { $0.compactMap { choice($0) }.filter { $0.provider == .agy } })
     }
     static func ledgerEntry(_ e: HostAPI.Entry) -> GoalLedgerEntry {
         var entry = GoalLedgerEntry(id: e.id, author: e.author, authorID: e.authorID, kind: e.kind, body: e.markdown, actions: e.actions, quotedAction: e.quotedAction,
@@ -213,7 +215,8 @@ enum HostWorkspaceMapping {
             restoringSessionIDs: live ? Set(host.restoringSessionIDs) : [], connection: offline ?? host.connection, connectionDetail: offline == nil ? host.connectionDetail : "",
             sessionRestoration: nil, hostDraining: host.draining, busy: host.busy,
             host: WorkspaceView.Host(codexConnected: live && host.codexConnected, claudeInstalled: live && host.claudeInstalled, piInstalled: live && host.piInstalled == true))
-        view.storage.modelChoices = w.models.filter { $0.provider != "agy" }.compactMap { m in AgentProvider(rawValue: m.provider).map { ModelChoice(provider: $0, model: m.model, effort: m.effort) } }
+        view.storage.host.agyProblem = live && host.agyInstalled == true ? nil : "Antigravity is unavailable on this host."
+        view.storage.modelChoices = w.models.compactMap { m in AgentProvider(rawValue: m.provider).map { ModelChoice(provider: $0, model: m.model, effort: m.effort) } }
         view.storage.claudeStartingTurns = Set(host.claudeStartingTurns ?? [])
         view.storage.remote = true
         return view

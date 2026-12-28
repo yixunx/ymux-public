@@ -381,7 +381,7 @@ Omit goal_id to create with title, description (the full request; the lead reads
 - `fresh_lead_threshold` (integer; maximum 2000000; minimum 100000): Context tokens. New background goals use Settings, others 200000. Changing this leaves fresh_lead unchanged.
 - `goal_id` (string): The goal to update. A lead omits it only to open a side goal, as its instructions say.
 - `human_actions` (array of string): The goal's whole list of open requests to the user, one Markdown line each; it replaces the list and [] clears it. Send it in the call that sets work_state=human.
-- `ledger_message` (string): Markdown for the goal discussion. When the user must decide many items one by one, it can show an interactive app: read ymux_guide with topic inline_apps first.
+- `ledger_message` (string): Markdown for the goal discussion. You can include an interactive app when it makes an explanation clearer or a reply easier. Read ymux_guide with topic inline_apps first.
 - `model` (string)
 - `new_project` (boolean): Side goal only: the work goes in a new project, which its own lead creates. Omit project_ids.
 - `parent_goal_id` (string)

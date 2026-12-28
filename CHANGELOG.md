@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.364.0
+
+- **Antigravity from iPhone, on remote hosts and in goal moves** ([#515](https://github.com/yixunx/ymux/issues/515), the last step of [#506](https://github.com/yixunx/ymux/issues/506)).
+  - **iPhone.** You can now send prompts to agy sessions, reply to goals that agy leads and complete their actions. The phone's model menus and default model offer agy too. The sessions still run on the Mac.
+  - **Remote hosts.** ymuxd on Linux now ships the `ymux-agy` helper and can run agy sessions in its terminals. A host discovers its own agy (1.6.4 or newer, installed and signed in by you) and lists its models. As with Pi, you turn on a host's agy models on the Mac. This was tested with a stand-in agy, not a real one on Linux.
+  - **Goal moves.** Goals with agy sessions or agy leads can now move between hosts. Before the move, ymux reads each agy conversation with `agy acp`'s `session/load` and packs the visible messages. On the destination, each session starts a new agy conversation and reads the previous one with `ymux_read_handoff`. Nothing in `~/.gemini` is copied. If the destination lacks agy or a needed model, ymux refuses the move before anything changes.
+  - **Read-only sessions are still refused.** agy can't enforce read-only access.
+
+## 0.363.0
+
+- **Close an extra goal manager conversation in one click** ([#517](https://github.com/yixunx/ymux/issues/517)). In a conversation you started with **New Conversation**, the toolbar's Clear button is now **Close conversation**. It closes the conversation in one click instead of through the ⋯ menu. A conversation with messages moves to Past Sessions, and an empty one is removed. The main goal manager conversation keeps Clear. The iPhone Manager tab works the same way. **Clear** in the ⋯ menu and `/clear` work as before.
+
+## 0.362.0
+
+- **Antigravity sessions work outside their folder, and say what they're waiting for** ([#514](https://github.com/yixunx/ymux/issues/514)). These fixes come from a first real trial of agy leads and workers.
+  - **Files outside the session folder.** Writable agy sessions now edit files outside their session folder without asking, because ymux passes `allowNonWorkspaceAccess` for each session. Your `settings.json` isn't changed.
+  - **Shell commands outside the session folder.** The project's registered workspaces and ymux's attachment folders are added with `--add-dir`. agy's Auto mode keeps its shell sandbox, so agents are told to run commands in their other assigned folders outside the sandbox from the first attempt, instead of failing first.
+  - **Approval notices say what is waiting,** for example "Create file …/.git/info/exclude (outside workspace)" or "Run python3 -m unittest (outside sandbox)". They never include command lines, file contents or names that look like secrets.
+  - **Final reports arrive whole.** A worker's final reply no longer loses its middle (`<truncated N bytes>`): ymux now reads agy's full transcript.
+  - **Session details.** `ymux_inspect_session` reports an agy session's approval, pending steer, pending paste and running tools.
+
+## 0.361.0
+
+- **Copy a goal's link** ([#512](https://github.com/yixunx/ymux/issues/512)). A goal's right-click menu in the sidebar, and its ⋯ menu on the goal page, now have **Copy Link** under Rename…. It copies `[title](ymux://goal?id=…)`, which a discussion shows as a link with the goal's current title and status, so you no longer copy the name through Rename to refer to a goal elsewhere. On iPhone the goal page's **More** menu has the same item. Agents' `goal_link` uses the same format.
+- **Agents may use inline apps more widely** ([#513](https://github.com/yixunx/ymux/issues/513)). The instructions used to suggest an inline app only when you had to decide many items one by one. Now they suggest one whenever it makes an explanation clearer or a reply easier, for example to compare designs side by side, explore a chart or tune parameters, but not for something a sentence or a yes/no choice answers. The `inline_apps` guide, the `ledger_message` description and docs/inline-apps.md say the same.
+
 ## 0.360.0
 
 - **Antigravity can run every kind of session on the Mac** ([#511](https://github.com/yixunx/ymux/issues/511)). Step 1 (0.359.0) allowed only workers. Now agy can also be a goal's lead (including a replacement or fresh lead), the goal manager (including additional conversations), Quick chat, a side chat or a standalone session. Messages you send to a busy agy manager or lead arrive before its next model call, without stopping its turn.

@@ -281,6 +281,8 @@ Fresh-lead menus (#335): add `--fresh-lead --no-reviews` to `ymux-probe --review
 
 ## Local pi harness probe (#339)
 
+Run `scripts/linux-test.sh --filter AgyRemoteTests` to exercise the PTY and the helper compiled into ymuxd against a stand-in TUI with an isolated home. The Linux static build compiles both entry points and ships the combined server. Distribution checks that the staged asset accepts the helper operation without a session and returns silently.
+
 The macOS `ymux-agy` Swift executable ships beside `ymux` in both signed app variants (#506). Build it independently with `swift build --product ymux-agy`. Run `scripts/run-tests.py --filter AgyHarnessTests` for temporary CLI, config and terminal fixtures. For a live check use signed background Dev with disposable data and an authorized signed-in account. Back up the two global JSON files and the CLI settings first. Verify disabled choices, the tools/list gate, a fresh conversation, a long tool call, steering, permission attention, Esc, context and restart with the same ID. Check the config diff afterwards.
 
 `ymux-probe --headless-pi --root <isolated-run-dir> --pi <absolute-pi-executable>` runs a real PTY worker on macOS or Linux, discovers pi models, calls a ymux tool and checks completion. Set `PI_CODING_AGENT_DIR` to an isolated folder and provide credentials through the login shell or pi auth. It uses `moonshotai/kimi-k2.6` with thinking off and an inert parent fixture; it does not prove an LLM manager started the worker. Run again with `--restart` and the same root/executable/state directory to check the same session and remembered answer. This probe is Mac-only; `ymuxd` pi execution is deliberately disabled. Neither the probe nor the app installs pi globally.

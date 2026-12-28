@@ -57,6 +57,9 @@ docker run --rm --volume "$PWD:/ymux:ro" --volume ymuxd-static-build:/work --vol
     done
     rm -rf "$next"
     cd /work/src
+    # Build both entry points. The shipped executable links the same helper
+    # directly, so its existing SHA256SUMS entry covers the server and helper.
+    YMUX_VENDORED_SQLITE=1 swift build -c release --swift-sdk x86_64-swift-linux-musl --product ymux-agy
     YMUX_VENDORED_SQLITE=1 swift build -c release --swift-sdk x86_64-swift-linux-musl --product ymuxd
     if [ -n "$COMPILE_ONLY" ]; then exit 0; fi
     product=$(find .build -path "*elease*" -type f -name ymuxd -perm -u+x | head -1)

@@ -21,6 +21,11 @@ public final class PTYProcess: @unchecked Sendable {
     private let queue: DispatchQueue
     private var source: DispatchSourceRead?
     private var stream: TerminalStream
+    private let tracksEditor: Bool
+    // Reading the editor must never wait behind a long paste on the PTY queue.
+    private let gridLock = NSLock()
+    private var visible: AgyTerminalGrid?
+    func activeScreen() -> String? { gridLock.withLock { visible }?.text }
     private var appearance: HostAPI.TerminalAppearance?
     private var appearanceOutput = TerminalAppearanceFilter()
     private var viewers: [UUID: @Sendable (Data) -> Void] = [:]
@@ -34,7 +39,7 @@ public final class PTYProcess: @unchecked Sendable {
     private var size: (columns: Int, rows: Int)
 
     /// Starts `plan` on a new terminal of the plan's size.
-    public init(_ plan: LaunchPlan, tailLimit: Int = 64 * 1024, appearance: HostAPI.TerminalAppearance? = nil) throws {
+    public init(_ plan: LaunchPlan, tailLimit: Int = 64 * 1024, tracksEditor: Bool = false, appearance: HostAPI.TerminalAppearance? = nil) throws {
         // Close-on-exec from the start on Linux: a program another thread spawns in between
         // would otherwise inherit it, and with it keep the terminal and its epoll entry alive (#429).
         #if os(Linux)
@@ -59,6 +64,8 @@ public final class PTYProcess: @unchecked Sendable {
         self.pid = pid; self.primary = primary
         queue = DispatchQueue(label: "ymux.pty.\(pid)")
         stream = TerminalStream(tailLimit: tailLimit)
+        self.tracksEditor = tracksEditor
+        if tracksEditor { stream.grid = AgyTerminalGrid(columns: plan.columns, rows: plan.rows) }
         self.appearance = appearance
         self.size = (plan.columns, plan.rows)
         _ = fcntl(primary, F_SETFL, fcntl(primary, F_GETFL) | O_NONBLOCK)
@@ -135,6 +142,7 @@ public final class PTYProcess: @unchecked Sendable {
             if n > 0 {
                 let bytes = buffer[0..<n]
                 stream.feed(bytes)
+                if tracksEditor { gridLock.withLock { visible = stream.grid } }
                 var data = Data(bytes)
                 if let appearance {
                     let filtered = appearanceOutput.output(data, appearance: appearance)
@@ -160,6 +168,7 @@ public final class PTYProcess: @unchecked Sendable {
     private func finish() {
         guard !closed else { return }
         closed = true
+        pendingInput = Data()
         primaryClosing.wanted = true
         if let source { source.cancel(); self.source = nil }
         else if primaryClosing.cancelled { close(primary) }
@@ -203,14 +212,29 @@ public final class PTYProcess: @unchecked Sendable {
             writeNow(data)
         }
     }
+    // A full PTY (e.g. a long lead prompt while the TUI initializes) mustn't
+    // block output, viewer attach, resize or exit on this same serial queue.
+    // Keep the remaining bytes ahead of later input, including the submit CR.
+    private var pendingInput = Data()
     private func writeNow(_ data: Data) {
+        guard !closed, !data.isEmpty else { return }
+        let idle = pendingInput.isEmpty
+        pendingInput.append(data)
+        if idle { flushInput() }
+    }
+    private func flushInput(retryMS: Int = 2) {
         guard !closed else { return }
-        data.withUnsafeBytes { raw in
-            var offset = 0
-            while offset < raw.count {
-                let n = Glibc_or_Darwin_write(primary, raw.baseAddress! + offset, raw.count - offset)
-                if n > 0 { offset += n } else if n < 0 && (errno == EAGAIN || errno == EINTR) { usleep(1000) } else { return }
+        while !pendingInput.isEmpty {
+            let n = pendingInput.withUnsafeBytes { Glibc_or_Darwin_write(primary, $0.baseAddress!, $0.count) }
+            if n > 0 { pendingInput.removeFirst(n); continue }
+            if n < 0 && errno == EINTR { continue }
+            if n < 0 && errno == EAGAIN {
+                queue.asyncAfter(deadline: .now() + .milliseconds(retryMS)) { [weak self] in
+                    self?.flushInput(retryMS: min(100, retryMS * 2))
+                }
+                return
             }
+            pendingInput = Data()
         }
     }
     /// Changes the terminal's size; the program gets SIGWINCH and redraws.
@@ -219,6 +243,10 @@ public final class PTYProcess: @unchecked Sendable {
             guard !closed else { return }
             var ws = winsize(ws_row: UInt16(clamping: rows), ws_col: UInt16(clamping: columns), ws_xpixel: 0, ws_ypixel: 0)
             _ = ioctl(primary, UInt(TIOCSWINSZ), &ws)
+            if tracksEditor, size != (columns, rows) {
+                stream.grid = AgyTerminalGrid(columns: columns, rows: rows)
+                gridLock.withLock { visible = nil }
+            }
             size = (columns, rows)
             // The kernel signals the terminal's foreground group when it's the controlling
             // terminal; signal the group anyway, in case it isn't.
@@ -285,7 +313,7 @@ private func Glibc_or_Darwin_write(_ fd: Int32, _ buffer: UnsafeRawPointer, _ co
         guard starting[id] == ticket else { throw YmuxError.message("\(session.title)'s terminal was stopped while it was starting") }
         launch.columns = columns; launch.rows = rows
         if session.provider.terminalHosted, let appearance { launch.setting.append(("COLORFGBG", appearance.colorFGBG)) }
-        try start(id, launch, appearance: session.provider.terminalHosted ? appearance : nil)
+        try start(id, launch, tracksEditor: session.provider == .agy, appearance: session.provider.terminalHosted ? appearance : nil)
     }
     /// Starts Codex's TUI for a Codex session, as a client of this host's Codex, so a
     /// remote viewer can attach to it (the Mac does this in a Ghostty surface).
@@ -300,9 +328,9 @@ private func Glibc_or_Darwin_write(_ fd: Int32, _ buffer: UnsafeRawPointer, _ co
         try start(id, LaunchPlan(arguments: ["/bin/sh", "-c", "exec " + command], workingDirectory: session.workspace, environment: environment,
                                  setting: [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")], columns: columns, rows: rows))
     }
-    private func start(_ id: String, _ launch: LaunchPlan, appearance: HostAPI.TerminalAppearance? = nil) throws {
+    private func start(_ id: String, _ launch: LaunchPlan, tracksEditor: Bool = false, appearance: HostAPI.TerminalAppearance? = nil) throws {
         guard processes[id] == nil else { return }
-        let process = try PTYProcess(launch, appearance: appearance)
+        let process = try PTYProcess(launch, tracksEditor: tracksEditor, appearance: appearance)
         processes[id] = process
         if let record = launch.processRecord { AgentProcess.record(process.pid, prefix: record) }
         process.onExit { [weak self, weak process] status in
@@ -316,6 +344,11 @@ private func Glibc_or_Darwin_write(_ fd: Int32, _ buffer: UnsafeRawPointer, _ co
     }
     public func isRunning(_ id: String) -> Bool { processes[id] != nil || starting[id] != nil }
     public func screenText(_ id: String) -> String? { processes[id]?.text() }
+    public func activeScreenText(_ id: String) -> String? { processes[id]?.activeScreen() }
+    public func writeAgyInput(_ id: String, text: String) throws {
+        guard let process = processes[id] else { throw ClaudeRefused(message: "Antigravity's terminal is closed.") }
+        process.write(Data(text.utf8))
+    }
     public func stop(_ id: String) {
         starting[id] = nil
         let process = processes.removeValue(forKey: id)

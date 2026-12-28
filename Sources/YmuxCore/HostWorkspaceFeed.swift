@@ -27,6 +27,13 @@ import Combine
     private var attention: [HostAPI.WorkspaceAttention] = []
     private var models: [HostAPI.Model] = []
     private var piCatalog: [HostAPI.Model] = []
+    private var agyCatalog: [HostAPI.Model] = []
+    var includeAgy: () -> Bool = { true }
+    private func allAgy() -> [HostAPI.Model] { includeAgy() ? (model.state.settings.modelCatalog ?? []).filter { $0.provider == .agy }.flatMap(\.choices).map(HostWorkspaceMapping.model) : [] }
+    func enabledModels() -> [ModelChoice] {
+        let pi = includePi(), agy = includeAgy()
+        return model.availableModelChoices.filter { (agy || $0.provider != .agy) && (pi || $0.provider != .pi) }
+    }
     var includePi: () -> Bool = { true }
     private func allPi() -> [HostAPI.Model] { includePi() ? (model.state.settings.modelCatalog ?? []).filter { $0.provider == .pi }.flatMap(\.choices).map(HostWorkspaceMapping.model) : [] }
     private var ledgerMarks: [String: (count: Int, lastID: String?)] = [:]
@@ -45,7 +52,7 @@ import Combine
                           goals: (model.state.goals ?? []).map(HostWorkspaceMapping.goal), sessions: model.state.sessions.map(HostWorkspaceMapping.session),
                           goalOrder: SidebarOrder.localIDs(model.state.goalOrder ?? []), pinnedSessions: model.state.goalPinnedSessionIDs ?? [:], projects: HostWorkspaceMapping.projects(model),
                           projectIcons: model.state.projectIcons ?? [:], attention: model.attention.map(HostWorkspaceMapping.attention),
-                          models: model.availableModelChoices.filter { $0.provider != .agy && (includePi() || $0.provider != .pi) }.map(HostWorkspaceMapping.model), piCatalog: allPi())
+                          models: enabledModels().map(HostWorkspaceMapping.model), piCatalog: allPi(), agyCatalog: allAgy())
     }
 
     // MARK: Commands
@@ -95,18 +102,18 @@ import Combine
     private struct Current {
         var goals: [Goal]; var sessions: [HostAPI.WorkspaceSession]; var host: HostAPI.HostStatus; var settings: HostAPI.WorkspaceSettings
         var goalOrder: [String]; var pinned: [String: String]; var projects: [HostAPI.WorkspaceProject]; var icons: [String: String]
-        var attention: [HostAPI.WorkspaceAttention]; var models: [HostAPI.Model]; var piCatalog: [HostAPI.Model]
+        var attention: [HostAPI.WorkspaceAttention]; var models: [HostAPI.Model]; var piCatalog: [HostAPI.Model]; var agyCatalog: [HostAPI.Model]
     }
     private func current() -> Current {
         Current(goals: model.state.goals ?? [], sessions: model.state.sessions.map(HostWorkspaceMapping.session), host: HostWorkspaceMapping.hostStatus(model),
                 settings: HostWorkspaceMapping.settings(model), goalOrder: SidebarOrder.localIDs(model.state.goalOrder ?? []), pinned: model.state.goalPinnedSessionIDs ?? [:],
                 projects: HostWorkspaceMapping.projects(model), icons: model.state.projectIcons ?? [:], attention: model.attention.map(HostWorkspaceMapping.attention),
-                models: model.availableModelChoices.filter { $0.provider != .agy && (includePi() || $0.provider != .pi) }.map(HostWorkspaceMapping.model), piCatalog: allPi())
+                models: enabledModels().map(HostWorkspaceMapping.model), piCatalog: allPi(), agyCatalog: allAgy())
     }
     private func record(_ c: Current) {
         goals = Dictionary(c.goals.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         sessions = Dictionary(c.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        host = c.host; settings = c.settings; goalOrder = c.goalOrder; pinned = c.pinned; projects = c.projects; icons = c.icons; attention = c.attention; models = c.models; piCatalog = c.piCatalog
+        host = c.host; settings = c.settings; goalOrder = c.goalOrder; pinned = c.pinned; projects = c.projects; icons = c.icons; attention = c.attention; models = c.models; piCatalog = c.piCatalog; agyCatalog = c.agyCatalog
         ledgerMarks = Dictionary(c.goals.map { ($0.id, ($0.ledgerEntries?.count ?? 0, $0.ledgerEntries?.last?.id)) }, uniquingKeysWith: { a, _ in a })
     }
 
@@ -146,6 +153,7 @@ import Combine
         if now.attention != attention { change.attention = now.attention }
         if now.models != models { change.models = now.models }
         if now.piCatalog != piCatalog { change.piCatalog = now.piCatalog }
+        if now.agyCatalog != agyCatalog { change.agyCatalog = now.agyCatalog }
 
         var appended: [(String, [HostAPI.Entry])] = []
         for goal in now.goals {

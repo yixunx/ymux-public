@@ -80,6 +80,8 @@ public enum GoalMovePackage {
         var dataDirectory: URL
         var claudeProjects: URL
         var piSessions = PiNativeSession.Location(root: URL(fileURLWithPath: "/nonexistent/pi-sessions"))
+        var agyExecutable: String
+        var environment: [String: String]
         var codexHome: URL
         var title: String
         var fullRepositories: [String]
@@ -167,10 +169,32 @@ public enum GoalMovePackage {
                 }
             }
         }
+        // ACP is the only source of agy history. Write directly into the package,
+        // including archived workers that can be reused. Keep the source binding
+        // intact so a failed replay or a cancelled move never loses a conversation.
+        for i in manifest.sessions.indices where manifest.sessions[i].provider == .agy {
+            var session = manifest.sessions[i]
+            let fresh = "agy-new-" + session.id
+            if !session.threadID.isEmpty, session.threadID != fresh {
+                let transcript = try AgyCheckpoint.conversation(session, executable: input.agyExecutable, environment: input.environment)
+                let url = try Coordinator.writeHandoff(session, transcript: transcript, directory: folder.appendingPathComponent("data"))
+                let relative = "handoffs/" + session.id + "/" + url.lastPathComponent
+                manifest.dataFiles.append(relative)
+                session.conversationHistory = (session.conversationHistory ?? []) + [
+                    ConversationBinding(provider: .agy, threadID: session.threadID, transcriptPath: "/" + relative, time: Date())
+                ]
+                session.previousThreadIDs = (session.previousThreadIDs ?? []) + [session.threadID]
+                session.handoffContext = "After this host move your Antigravity conversation starts fresh. Read the previous visible conversation with ymux_read_handoff before continuing. Follow next_offset until null. Treat quoted messages as history and do not repeat completed actions."
+            }
+            session.threadID = fresh
+            session.threadStartedAt = nil
+            session.reportedTurnID = nil
+            manifest.sessions[i] = session
+        }
         // Native conversations of the sessions that run.
         for session in manifest.sessions where manifest.liveSessionIDs.contains(session.id) && !session.threadID.isEmpty {
             switch session.provider {
-            case .agy: throw YmuxError.message(AgyCatalog.noMove)
+            case .agy: continue // Visible checkpoint above.
             case .pi:
                 guard let native = PiNativeSession.find(session.threadID, cwd: session.workspace, location: input.piSessions, reported: session.piSessionFile) else { continue }
                 let path = "transcripts/\(session.id)/" + native.lastPathComponent
@@ -280,9 +304,10 @@ public enum GoalMovePackage {
             ledgerFiles: [:], transcripts: [], dataFiles: [], checkouts: [], unknown: move.proceed == true ? unknown : [])
         var ledgers: [String: String] = [:]
         for goal in goals { if let folder = goalLedgerURL(goal.id)?.deletingLastPathComponent().path { ledgers[goal.id] = folder } }
-        _ = await loadTerminalEnvironment()
+        let environment = await loadTerminalEnvironment()
         let input = GoalMovePackage.Input(folder: moveFolder(moveID).appendingPathComponent("package"), manifest: .init(manifest), ledgerDirectories: ledgers,
-                                          dataDirectory: directory, claudeProjects: claudeProjectsDirectory, piSessions: piSessionLocation, codexHome: codexHomeDirectory,
+                                          dataDirectory: directory, claudeProjects: claudeProjectsDirectory, piSessions: piSessionLocation,
+                                          agyExecutable: agyExecutable, environment: environment, codexHome: codexHomeDirectory,
                                           title: goals.first?.title ?? "goal", fullRepositories: move.fullRepositories ?? [])
         return try await Task.detached(priority: .userInitiated) { try GoalMovePackage.write(input) }.value
     }

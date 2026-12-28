@@ -40,7 +40,7 @@ public extension TerminalBackend {
     func hangUp(_ id: String) { stop(id) }
     func screenText(_ id: String) -> String? { nil }
     func activeScreenText(_ id: String) -> String? { nil }
-    func writeAgyInput(_ id: String, text: String) throws { throw YmuxError.message(AgyCatalog.localOnly) }
+    func writeAgyInput(_ id: String, text: String) throws { throw YmuxError.message(AgyCatalog.helperUnavailable) }
 }
 
 /// How an agent's process starts: the command, its folder and its environment.
@@ -137,7 +137,7 @@ extension Coordinator {
         let arguments = try terminalCLIArguments(session, history: history?.thread == session.threadID ? history?.reading : nil)
         var environment = await loadTerminalEnvironment()
         if session.provider == .agy {
-            guard let agyHelper, let root = claudePlugins[id] else { throw YmuxError.message(AgyCatalog.localOnly) }
+            guard let agyHelper, let root = claudePlugins[id] else { throw YmuxError.message(AgyCatalog.helperUnavailable) }
             environment["YMUX_AGY_SETTINGS"] = arguments.last
             environment["YMUX_AGY_HELPER"] = agyHelper.path
             environment["YMUX_AGY_CONNECTION"] = root.appendingPathComponent("connection.json").path

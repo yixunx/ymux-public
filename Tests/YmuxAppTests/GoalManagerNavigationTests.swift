@@ -30,9 +30,22 @@ final class GoalManagerNavigationTests: XCTestCase {
         let host = NSHostingView(rootView: NextWorkspaceView(commands: commands, workspace: workspace, model: model,
             terminals: TerminalPool(model: model), inbox: commands.inbox).environment(\.workspaceWindow, workspace))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 850), styleMask: .titled, backing: .buffered, defer: false)
+        host.sceneBridgingOptions = [.toolbars]
         window.contentView = host
         defer { window.contentView = nil }
 
+        func checkConversationButton(_ label: String) async throws {
+            for _ in 0..<100 {
+                window.layoutIfNeeded()
+                let actions = window.toolbar?.items.filter { ["Clear conversation", "Close conversation"].contains($0.label) } ?? []
+                if actions.count == 1, actions[0].label == label {
+                    if label == "Close conversation" { XCTAssertTrue(actions[0].isEnabled) }
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTFail("Missing toolbar action: \(label)")
+        }
         func selection() -> Destination? {
             guard let outline = WorkspaceKeyboard.descendants(host).compactMap({ $0 as? SidebarOutlineView }).first else { return nil }
             if outline.selectedRow >= 0 {
@@ -113,15 +126,28 @@ final class GoalManagerNavigationTests: XCTestCase {
         model.projection.applyIfStale()
         let second = Destination.managerConversation(id)
         await settle(second, second)
+        XCTAssertNotNil(model.goalManagerClearBlocker(conversationID: id))
+        try await checkConversationButton("Close conversation")
         menu.performActionForItem(at: menu.index(of: new))
         XCTAssertEqual(model.view.goalManagers.count, 2)
         commands.send(.openTarget(.init(kind: .page, targetID: NavigationTarget.quickChatPage, title: "Quick chat", subtitle: "")))
         await settle(.quickChat, .quickChat)
+        try await checkConversationButton("Clear conversation")
+        // The same extra conversation should still show Close once it has messages.
+        let index = try XCTUnwrap(model.state.sessions.firstIndex { $0.id == id })
+        model.state.sessions[index].threadID = "second"
+        model.state.additionalManagerDiscussions?[id]?.entries = [GoalLedgerEntry(author: "You", authorID: "human", kind: "reply", body: "Second")]
+        model.projection.applyIfStale()
         try openManager()
         await settle(second, second)
+        try await checkConversationButton("Close conversation")
         try await model.closeManagerConversation(id)
         model.projection.applyIfStale()
         await settle(.manager, .manager)
+        try await checkConversationButton("Clear conversation")
+        let past = try await model.pastSessions(.goalManager)
+        XCTAssertEqual(past.map(\.title), ["Second"])
+        XCTAssertEqual(model.state.managerDiscussion?.entries.map(\.body), ["First"])
         XCTAssertEqual(model.view.managerLabel(manager.id), "Goal manager")
     }
 

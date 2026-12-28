@@ -20,6 +20,20 @@ final class GoalLinkUITests: FixtureUITestCase {
         """]), "posted")
     }
 
+    func testMoreMenuOffersCopyLink() {
+        let goal = app.staticTexts[reading].firstMatch
+        XCTAssertTrue(goal.waitForExistence(timeout: 20))
+        goal.tap()
+        let more = app.buttons["goalMore"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        let copy = app.buttons["copyGoalLink"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        XCTAssertEqual(copy.label, "Copy Link")
+        XCTAssertTrue(copy.isEnabled)
+        shot("copy_goal_link")
+    }
+
     func testAPostsGoalLinksOpenHereAndFollowARename() {
         let goal = app.staticTexts[reading].firstMatch
         XCTAssertTrue(goal.waitForExistence(timeout: 20))

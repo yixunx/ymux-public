@@ -109,11 +109,11 @@ import WebKit
         #endif
         for title in ["Fix (beta) sync", "[WIP] a](b) *c* _d_", "`x` <b> & $5 | $6 ~~y~~", "back\\slash \\(z\\)", "two\nlines https://x.dev/a_b", "修复（同步）。"] {
             #if canImport(Darwin)  // Linux renders no Markdown.
-            let html = LedgerMath.$override.withValue(tex) { LedgerMarkdown.render("See " + Goal.markdownLink(title: title, id: sync) + ".") }
+            let html = LedgerMath.$override.withValue(tex) { LedgerMarkdown.render("See " + GoalReference.markdownLink(title: title, id: sync) + ".") }
             XCTAssertEqual(GoalMentionHTML.references(in: html), [sync], title)
             XCTAssertTrue(html.contains("data-l=\"" + LedgerMarkdown.escape(title.replacingOccurrences(of: "\n", with: " ")) + "\""), html)
             #endif
-            XCTAssertEqual(GoalReference.plainLinks(Goal.markdownLink(title: title, id: sync)), title.replacingOccurrences(of: "\n", with: " "))
+            XCTAssertEqual(GoalReference.plainLinks(GoalReference.markdownLink(title: title, id: sync)), title.replacingOccurrences(of: "\n", with: " "))
         }
     }
     func testLeadsAndTheGoalManagerAreToldToLinkGoals() {

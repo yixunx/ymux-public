@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 /// What a message to the goal manager is about when it's written beside an Inbox item (#398): the
 /// item's goal (with its host, for a remote one) and its request. The message starts with a line
@@ -24,7 +25,7 @@ public struct GoalManagerAbout: Equatable, Sendable {
     public var label: String { [goalTitle, request.map { Self.oneLine($0, limit: 80) }].compactMap { $0 }.joined(separator: " · ") }
     /// The message as the goal manager gets it.
     public func message(_ text: String) -> String {
-        var line = "About " + Goal.markdownLink(title: goalTitle, id: goalID)
+        var line = "About " + GoalReference.markdownLink(title: goalTitle, id: goalID)
         if let hostName { line += " on " + hostName }
         if let request, !request.isEmpty { line += ", its request “" + Self.oneLine(request) + "”" }
         return line + ":\n\n" + text.trimmingCharacters(in: .whitespacesAndNewlines)

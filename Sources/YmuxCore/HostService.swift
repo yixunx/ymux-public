@@ -90,6 +90,7 @@ public struct HostCaller: Sendable, Equatable {
         hostID = Self.hostID(in: model.directory)
         workspaceFeed = HostWorkspaceFeed(model: model)
         terminals.onInput = { [weak model] id, kind in Task { @MainActor in model?.noteTerminalInput(id, kind) } }
+        workspaceFeed.includeAgy = { [weak self] in self?.features.contains(HostAPI.Feature.agyHarness.rawValue) == true }
         workspaceFeed.includePi = { [weak self] in self?.features.contains(HostAPI.Feature.piHarness.rawValue) == true }
     }
 
@@ -329,9 +330,9 @@ public struct HostCaller: Sendable, Equatable {
         case .projects: return HostAPI.Projects(projects: model.projects.map { HostAPI.Project(id: $0.id, name: $0.name, archived: model.isProjectArchived($0.id) ? true : nil) })
         case .refreshModels:
             let warnings = await model.refreshModelCatalogReportingFailures()
-            return HostAPI.Models(models: model.availableModelChoices.filter { $0.provider != .agy }.map { HostAPI.Model(id: $0.id, label: $0.label, provider: $0.provider.rawValue, model: $0.model, effort: $0.effort) }, warnings: warnings.isEmpty ? nil : warnings)
+            return HostAPI.Models(models: workspaceFeed.enabledModels().map(HostWorkspaceMapping.model), warnings: warnings.isEmpty ? nil : warnings)
         case .models:
-            return HostAPI.Models(models: model.availableModelChoices.filter { $0.provider != .agy && (features.contains(HostAPI.Feature.piHarness.rawValue) || $0.provider != .pi) }.map { HostAPI.Model(id: $0.id, label: $0.label, provider: $0.provider.rawValue, model: $0.model, effort: $0.effort) })
+            return HostAPI.Models(models: workspaceFeed.enabledModels().map(HostWorkspaceMapping.model))
         case .reply(let p): return try reply(p)
         case .replyToAction(let p): return try replyToAction(p)
         case .completeAction(let p): return try completeAction(p)
@@ -441,11 +442,11 @@ public struct HostCaller: Sendable, Equatable {
     }
 
     /// Attaches this connection to an agent's terminal, starting its program if it isn't
-    /// running: Claude Code itself, or Codex's TUI as a client of this host's Codex.
+    /// running. Terminal-hosted agents use their own CLI. Codex runs as a client of this host's Codex.
     private func attachTerminal(_ p: HostAPI.TerminalAttach, outbox: HostOutbox) async throws -> HostAPI.TerminalAttached {
         guard let backend = ptyBackend else { throw HostAPI.Failure(.rejected, "This host shows its agents' terminals in its own window") }
         guard let session = model.state.sessions.first(where: { $0.id == p.sessionID && !$0.archived }) else { throw HostAPI.Failure(.notFound, "No such agent") }
-        if session.provider == .agy { throw HostAPI.Failure(.rejected, AgyCatalog.localOnly) }
+        if session.provider == .agy, !features.contains(HostAPI.Feature.agyHarness.rawValue) { throw HostAPI.Failure(.rejected, "Update this host to attach Antigravity terminals.") }
         if session.provider == .pi, !features.contains(HostAPI.Feature.piHarness.rawValue) { throw HostAPI.Failure(.rejected, "Update this host to attach Pi terminals.") }
         guard (2...1000).contains(p.columns), (2...1000).contains(p.rows) else { throw HostAPI.Failure(.badRequest, "A terminal is 2 to 1000 columns and rows") }
         if backend.process(session.id) == nil {
@@ -688,21 +689,10 @@ public struct HostCaller: Sendable, Equatable {
     }
     static let closedActionPrefix = "Reply to an action that had already closed:"
 
-    /// Goal replies and action completions can start or steer the lead just
-    /// like a direct session prompt. Reject before storing attachments or edits.
-    private func receivingGoal(_ id: String) throws -> Goal {
-        let item = try goal(id)
-        let lead = model.view.session(item.managerID)?.provider ?? item.ownerModelChoice?.provider ?? model.defaultModelChoice?.provider
-        guard lead != .agy, item.ownerReplacementModelChoice?.provider != .agy else {
-            throw HostAPI.Failure(.rejected, AgyCatalog.localOnly)
-        }
-        return item
-    }
-
     func reply(_ p: HostAPI.Reply) throws -> HostAPI.CommandResult {
         let id = try requestID(p.requestID)
         if let done = try earlier(id, goalID: p.goalID, .reply) { return done }
-        _ = try receivingGoal(p.goalID)
+        _ = try goal(p.goalID)
         // Not `postGoalLedgerReply`: the Mac's own reply draft is its client state.
         try withAttachments(p.attachments, goalID: p.goalID, text: p.text) { text in
             try model.sendGoalMessage(p.goalID, text: text, caller: "human", requestID: id)
@@ -715,7 +705,7 @@ public struct HostCaller: Sendable, Equatable {
     func replyToAction(_ p: HostAPI.ActionReply) throws -> HostAPI.CommandResult {
         let id = try requestID(p.requestID)
         if let done = try earlier(id, goalID: p.goalID, .actionReply) { return done }
-        let goal = try receivingGoal(p.goalID)
+        let goal = try goal(p.goalID)
         if goal.humanActions.contains(p.action) {
             try withAttachments(p.attachments, goalID: p.goalID, text: p.text) { text in
                 try model.replyToHumanAction(p.goalID, action: p.action, text: text, requestID: id)
@@ -838,7 +828,7 @@ public struct HostCaller: Sendable, Equatable {
     func completeAction(_ p: HostAPI.ActionCompletion) throws -> HostAPI.CommandResult {
         let id = try requestID(p.requestID)
         if let done = try earlier(id, goalID: p.goalID, .completion) { return done }
-        let goal = try receivingGoal(p.goalID)
+        let goal = try goal(p.goalID)
         guard goal.humanActions.contains(p.action) else { return HostAPI.CommandResult(outcome: "action_gone", duplicate: false, goalID: p.goalID) }
         try model.completeHumanAction(p.goalID, action: p.action, requestID: id)
         return HostAPI.CommandResult(outcome: "completed", duplicate: false, entryID: id, goalID: p.goalID)
@@ -856,11 +846,10 @@ public struct HostCaller: Sendable, Equatable {
         }
         guard entry(id) == nil else { throw HostAPI.Failure(.requestConflict, "requestID \(id) was already used for another command") }
         let choice = try p.model.map { wanted in
-            if wanted.hasPrefix("agy/") { throw HostAPI.Failure(.rejected, AgyCatalog.localOnly) }
             guard let choice = model.availableModelChoices.first(where: { $0.id == wanted }) else { throw HostAPI.Failure(.rejected, "Choose an available model") }
             return choice
         }
-        if (choice ?? model.defaultModelChoice)?.provider == .agy { throw HostAPI.Failure(.rejected, AgyCatalog.localOnly) }
+        if (choice ?? model.defaultModelChoice)?.provider == .agy, !features.contains(HostAPI.Feature.agyHarness.rawValue) { throw HostAPI.Failure(.rejected, "Update this host to create Antigravity goals.") }
         if (choice ?? model.defaultModelChoice)?.provider == .pi, !features.contains(HostAPI.Feature.piHarness.rawValue) { throw HostAPI.Failure(.rejected, "Update this host to create Pi goals.") }
         var ids: [String] = []
         for project in p.projectIDs where !ids.contains(project) { ids.append(project) }
@@ -928,8 +917,11 @@ public struct HostCaller: Sendable, Equatable {
     /// Running agents keep their models. The workspace feed sends the new settings and models.
     func setModels(_ p: HostAPI.ModelSettings) throws -> HostAPI.CommandResult {
         var next = HostWorkspaceMapping.modelSettings(p)
-        if next.defaultModel?.provider == .agy { throw HostAPI.Failure(.rejected, AgyCatalog.localOnly) }
         if !features.contains(HostAPI.Feature.piHarness.rawValue) { next.enabledPi = nil }
+        if !features.contains(HostAPI.Feature.agyHarness.rawValue) {
+            next.enabledAgy = nil
+            if next.defaultModel?.provider == .agy { next.defaultModel = nil }
+        }
         guard model.state.settings.clientModels != next else { return HostAPI.CommandResult(outcome: "updated", duplicate: true) }
         model.state.settings.clientModels = next
         try model.persist("settings.clientModels")
@@ -943,8 +935,7 @@ public struct HostCaller: Sendable, Equatable {
         let id = try requestID(p.requestID)
         if model.state.goals?.contains(where: { $0.id == id }) == true { return HostAPI.CommandResult(outcome: "created", duplicate: true, goalID: id) }
         guard entry(id) == nil else { throw HostAPI.Failure(.requestConflict, "requestID \(id) was already used for another command") }
-        guard let item = model.scheduledGoals.first(where: { $0.id == p.scheduleID }) else { throw HostAPI.Failure(.notFound, "No scheduled goal \(p.scheduleID)") }
-        if (item.modelChoice ?? model.defaultModelChoice)?.provider == .agy { throw HostAPI.Failure(.rejected, AgyCatalog.localOnly) }
+        guard model.scheduledGoals.contains(where: { $0.id == p.scheduleID }) else { throw HostAPI.Failure(.notFound, "No scheduled goal \(p.scheduleID)") }
         let goal = try model.runScheduledGoalNow(p.scheduleID, goalID: id)
         return HostAPI.CommandResult(outcome: "created", duplicate: false, goalID: goal.id)
     }

@@ -206,6 +206,7 @@ public struct Settings: Codable, Equatable {
     public var remoteHosts: [RemoteHostConfig]?
     /// Explicit host-only Pi choices in Settings → Models, keyed by this Mac’s host config ID.
     public var remotePiModels: [String: [ModelChoice]]?
+    public var remoteAgyModels: [String: [ModelChoice]]?
     public var modelCatalog: [ModelCapability]?
     public var allowedModels: [ModelChoice]?
     public var defaultModel: ModelChoice?

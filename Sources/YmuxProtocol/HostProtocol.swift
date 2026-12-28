@@ -97,6 +97,8 @@ public enum HostAPI {
     public enum Feature: String, CaseIterable, Sendable {
         /// Pi catalog/selection, terminal PTYs, moves and explicit enabled Pi settings (#344).
         case piHarness = "harness.pi"
+        /// Antigravity discovery, explicit opt-in, terminals and ACP moves (#515).
+        case agyHarness = "harness.agy"
         /// Run the host's capability discovery again after updating its agent CLIs (#346).
         case modelsRefresh = "models.refresh"
         /// The `goal.setStatus` method.

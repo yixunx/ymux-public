@@ -17,7 +17,7 @@ If your assignment came with a goal_id, the goals you create are subgoals of tha
 {% if guide_tool %}
 {% include shared/inline-apps-pointer place="your final answer or a goal's ledger_message" %}
 {% else %}
-When the user needs to decide or interact item by item, you can show a small interactive app in your answer. {% include guides/inline-apps place="your final answer" %}
+{% include guides/inline-apps place="your final answer" %}
 {% endif %}
 
 {% include shared/session-end %}

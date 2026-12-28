@@ -11,7 +11,7 @@ enum ConversationTab: String, CaseIterable {
 
 /// The goal manager's page (#280), laid out as a goal's: the discussion with its reply
 /// box, with its past conversations (#479) and the routing instructions as more tabs in the
-/// toolbar. Its terminal stays in the agent panel; Clear is in the toolbar and its ⋯ menu.
+/// toolbar. Its terminal stays in the agent panel. The ⋯ menu always offers Clear.
 struct NextManagerPage: View {
     @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
@@ -32,7 +32,7 @@ struct NextManagerPage: View {
                     case .discussion:
                         let entries = discussion?.entries ?? []
                         SessionDiscussion(model: model, label: "Goal manager", threadID: NextThreadHTML.managerThreadID + "-" + manager.id, entries: entries,
-                                          identity: "goal-manager-\(manager.id)-\(discussion?.clears ?? 0)", brief: manager.isNewManagerConversation ? Self.newBrief : Self.brief, showsModel: true,
+                                          identity: "goal-manager-\(manager.id)-\(discussion?.clears ?? 0)", brief: brief(for: manager), showsModel: true,
                                           attachments: .goalManager, shown: $shown, focus: $discussionFocus,
                                           apps: InlineAppPage.session(model, surface: .manager, entries: entries, draftKey: managerDraftKey(manager.id), send: { _ = try await model.messageGoalManager($0, conversationID: manager.id) }))
                         Divider()
@@ -71,8 +71,15 @@ struct NextManagerPage: View {
         .onChange(of: discussion?.unseenAt) { _, unseen in if unseen != nil, tab == .discussion { model.markManagerDiscussionSeen(conversationID: manager?.id) } }
     }
     /// The thread's opening card, where a goal's shows its description.
-    static let newBrief = "***NEW CONVERSATION*** · This goal manager has the same tools and goals as your other conversations. Its name comes from your first message. Rename it from the sidebar."
-    static let brief = "Routes your requests across projects: it creates goals and sets up their lead agents. **Clear conversation** in the toolbar starts it over and keeps this one in Past Sessions."
+    private func brief(for manager: Session) -> String {
+        let intro = manager.isNewManagerConversation
+            ? "***NEW CONVERSATION*** · This goal manager has the same tools and goals as your other conversations. Its name comes from your first message. Rename it from the sidebar."
+            : "Routes your requests across projects: it creates goals and sets up their lead agents."
+        if manager.id == workspaceView.topManager?.id {
+            return intro + " **Clear conversation** in the toolbar starts it over and keeps this one in Past Sessions."
+        }
+        return intro + " **Close conversation** in the toolbar removes this row and keeps any messages in Past Sessions."
+    }
 }
 
 /// The goal manager's ⋯ menu: its terminal, and Clear, which says why it can't run now.

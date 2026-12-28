@@ -240,7 +240,7 @@ class FakeRelease:
             (self.root / 'dist').mkdir(exist_ok=True)
             (self.root / 'dist' / d.YMUXD_ASSET).write_bytes(b'\x7fELF ymuxd')
         elif args[:2] == ['docker', 'run']:
-            out = self.version
+            out = '' if args[-1] == 'agy-status' else self.version
         elif args[:2] == ['git', 'status'] or args[:2] == ['git', 'fetch']:
             pass
         elif args[:2] == ['git', 'branch']:
@@ -334,6 +334,7 @@ class ReleaseYmuxdTests(unittest.TestCase):
             self.assertLess(fake.index(['docker', 'info']), fake.index(['build_app']))
             self.assertLess(fake.index(['docker', 'run']), min(i for i, c in enumerate(fake.commands) if c[0] == 'submit'))
             sums = (work / 'SHA256SUMS').read_text().splitlines()
+            self.assertTrue(any(command[-2:] == ['/ymuxd', 'agy-status'] for command in fake.commands))
             self.assertEqual(sums[1], f'{hashlib.sha256(binary).hexdigest()}  {d.YMUXD_ASSET}')
             self.assertTrue(sums[0].endswith(f'  {d.APP_ASSET}'))
             self.assertEqual(set(fake.assets), {d.APP_ASSET, 'SHA256SUMS', d.YMUXD_ASSET, d.FULL_ASSET})

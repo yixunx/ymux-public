@@ -95,6 +95,16 @@ public enum GoalReference {
     }
     public static func url(_ id: String) -> URL? { URL(string: "ymux://goal?id=" + id) }
 
+    /// A markdown link that opens a goal's discussion on whichever host has it.
+    /// Keep the label readable when pasted as plain text. Brackets are
+    /// entities: `\[…\]`, like `\(…\)`, is math in a discussion (#317).
+    public static func markdownLink(title: String, id: String) -> String {
+        let label = title.split(whereSeparator: \.isNewline).joined(separator: " ")
+            .replacingOccurrences(of: #"([\\`*_<>~&$|])"#, with: #"\\$1"#, options: .regularExpression)
+            .replacingOccurrences(of: "[", with: "&#91;").replacingOccurrences(of: "]", with: "&#93;")
+        return "[\(label)](ymux://goal?id=\(id))"
+    }
+
     /// An ID as the app writes it in a sentence: a UUID's first 8 characters.
     public static func short(_ id: String) -> String { isUUID(id.utf8) ? String(id.prefix(8)) : id }
 

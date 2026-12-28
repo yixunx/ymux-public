@@ -2,8 +2,9 @@ import Foundation
 
 /// Use only the official CLI's noninteractive queries. Never inspect its credentials.
 enum AgyCatalog {
-    static let localOnly = "Antigravity sessions require the local Mac app. Remote hosts, ymuxd and the iPhone can't run them yet."
-    static let noMove = "Goals with Antigravity conversations can't move between hosts yet."
+    static let helperUnavailable = "The Antigravity helper is unavailable. Install a current version of ymux or ymuxd on this host."
+    static let noReadOnly = "Antigravity can't enforce read-only access. Its Auto mode can approve writes outside the workspace. Choose a different provider."
+    static let moveUnavailable = "The destination can't run Antigravity. Install ymux with its helper and agy 1.6.4 or newer, then sign in there before moving this goal."
     static let efforts = ["none", "low", "medium", "high", "xhigh", "max"]
     static var executable: String { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/agy").path }
     static func choice(_ id: String, effort: String? = nil) -> ModelChoice? {
@@ -43,8 +44,8 @@ enum AgyCatalog {
 extension Coordinator {
     public var agyExecutable: String { Settings.toolPath(state.settings.agyExecutable ?? AgyCatalog.executable) }
     func validateAgySession(readOnly: Bool) throws {
-        guard agyHelper != nil else { throw YmuxError.message(AgyCatalog.localOnly) }
-        guard !readOnly else { throw YmuxError.message("Antigravity can't enforce read-only access. Its Auto mode can approve writes outside the workspace. Choose a different provider.") }
+        guard agyHelper != nil else { throw YmuxError.message(AgyCatalog.helperUnavailable) }
+        guard !readOnly else { throw YmuxError.message(AgyCatalog.noReadOnly) }
         if let problem = providerProblem(.agy) { throw YmuxError.message(problem) }
     }
 }

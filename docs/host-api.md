@@ -506,9 +506,11 @@ What a goal's check can wait on (docs/architecture.md, Triggers): the built-in `
 - `goal.attachment` returns only authorized attachments, file links or artifacts for the requested goal. Web images load from their own URLs.
 - Reads return summaries and pages, not the whole host state, so a client that wants every discussion has to page through each one.
 
-### Local Antigravity sessions (#506, #511)
+### Antigravity sessions (feature `harness.agy`, #515)
 
-An agent may carry the provider string `agy` in a Mac's workspace. Direct session prompts, manager messages and goal replies targeting Antigravity are rejected with a Mac-only reason before delivery. New and scheduled goals cannot use a Mac-only default through the host API. Hosts do not advertise Antigravity choices in model lists or accept them for goals or terminal attachment. A move containing an Antigravity conversation is rejected. This adds no wire feature or new protocol type.
+The host advertises enabled Antigravity choices with provider string `agy`. Clients can select them for goals and defaults, send manager messages, reply to goals and complete actions. The CLI stays on the host. A direct `session.prompt` sends just the user's words via bracketed paste while idle or a PreInvocation steer while busy. The host refuses slash commands and keeps the normal request-ID deduplication and uncertain-delivery rules.
+
+Protocol 2 workspace snapshots and changes include optional `agyCatalog` (all combinations, even disabled ones) and optional host status `agyInstalled`. An empty catalog clears the previous one. `settings.setModels` accepts `enabledAgy` as an explicit allowlist. An absent field leaves the host's own allowlist in effect. A Mac omits these settings and an agy default for an older host. Moving a goal with Antigravity requires a capable destination and uses a visible checkpoint instead of a native transcript.
 
 ### Pi harness (feature `harness.pi`, #344)
 

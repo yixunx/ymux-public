@@ -8,6 +8,14 @@ coder ssh <workspace> -- '~/.local/bin/ymuxd' connect     # or: ssh <server> '~/
 
 `connect` bridges its stdin and stdout to the socket, starting the server first if it isn't running, so nothing has to be set up on the server beyond the binary. The plan this is part of is `023_remote_host_client.html` (step 6a).
 
+## Antigravity on this host
+
+Install the official CLI (agy 1.6.4 or later) under `~/.local/bin/agy` for the account that runs ymuxd. Sign in there yourself and check `agy models` in that account. The server never transfers login material. **Refresh capabilities** on the Mac and choose the models or efforts in **Settings → Models → Antigravity**. Entries labeled with the host name are enabled for that host alone.
+
+The first writable session merges ymux hooks and MCP tools into this host's `~/.gemini/config` with a one-time backup of existing files. The project's trust and outside-workspace file access apply only to the TUI process. Use another provider for read-only work. To answer an approval or clear a draft, open the remote terminal from the Mac.
+
+The single static `ymuxd-linux-x86_64` asset includes the Swift helper. Its `SHA256SUMS` entry covers both. No separate upload, installer or interpreter is required. The session launches `mcp`, `hook` and `agy-status` as short-lived or persistent subprocesses of the same executable. These modes require a private loopback binding and do nothing when invoked outside a session.
+
 ## Commands
 
 | Command | What it does |
@@ -73,7 +81,7 @@ Use 1–64 ASCII letters, digits, periods, underscores or hyphens. The internal 
 
 ## Agents' environment
 
-ymuxd starts agents with the login shell's environment, as the Mac app does: Claude/Pi terminals and the Codex host get what `$SHELL -ilc env` prints (`ShellEnvironment.load`, read once per connection), without the shell-only and Claude session variables. So variables an agent needs on the server, such as a company gateway's `ANTHROPIC_BASE_URL` or an API-key helper's settings, go in the login profile (`~/.profile`, or `~/.bash_profile` / `~/.zprofile` for that shell), not only in an interactive shell's rc file. A change takes effect for agents started after ymuxd restarts.
+ymuxd starts agents with the login shell's environment, as the Mac app does: Claude, Pi and Antigravity terminals and the Codex host get what `$SHELL -ilc env` prints (`ShellEnvironment.load`, read once per connection), without the shell-only and Claude session variables. So variables an agent needs on the server, such as a company gateway's `ANTHROPIC_BASE_URL` or an API-key helper's settings, go in the login profile (`~/.profile`, or `~/.bash_profile` / `~/.zprofile` for that shell), not only in an interactive shell's rc file. A change takes effect for agents started after ymuxd restarts.
 
 ## From the Mac
 

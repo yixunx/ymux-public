@@ -79,7 +79,24 @@ import YmuxProtocol
             }
         }.value
         let manifest = try readManifest(moveID)
-        guard !manifest.goals.contains(where: \.usesAgy), !manifest.sessions.contains(where: \.hasAgyHistory) else { throw YmuxError.message(AgyCatalog.noMove) }
+        if manifest.goals.contains(where: \.usesAgy) || manifest.sessions.contains(where: { $0.provider == .agy }) {
+            guard canStartWork(provider: .agy) else { throw YmuxError.message(AgyCatalog.moveUnavailable) }
+            // A present CLI may be too old or signed out. Check before the
+            // target imports anything or the source can commit the handover.
+            let executable = agyExecutable
+            let offered = try await Task.detached {
+                try AgyCatalog.load(executable: executable, environment: environment).flatMap(\.choices)
+            }.value
+            let owners = manifest.goals.flatMap { [$0.ownerModelChoice, $0.ownerReplacementModelChoice] }
+            let required = (owners + manifest.sessions.map(\.modelChoice)).compactMap { $0 }
+            if let missing = required.first(where: { $0.provider == .agy && !offered.contains($0) }) {
+                throw YmuxError.message("The destination doesn't offer \(missing.label). Choose a model available on both hosts before moving.")
+            }
+            for session in manifest.sessions where session.provider == .agy {
+                guard !session.readOnly else { throw YmuxError.message(AgyCatalog.noReadOnly) }
+                guard session.threadID == "agy-new-" + session.id else { throw YmuxError.message("Antigravity must start a new conversation after a move.") }
+            }
+        }
         guard manifest.format == GoalMoveManifest.format else { throw YmuxError.message("This package's format (\(manifest.format)) is newer than this host's ymux. Update it first.") }
         guard let root = manifest.goals.first(where: { $0.id == manifest.rootGoalID }) else { throw YmuxError.message("The package has no goal") }
 
@@ -151,7 +168,10 @@ import YmuxProtocol
             if !trusted { session.deniedCalls = nil }
             session.conversationHistory = session.conversationHistory?.map { binding in
                 var binding = binding
-                if let range = binding.transcriptPath.range(of: "/handoffs/" + session.id + "/") { binding.transcriptPath = directory.appendingPathComponent("handoffs/" + session.id + "/").path + binding.transcriptPath[range.upperBound...] }
+                if let range = binding.transcriptPath.range(of: "/handoffs/" + session.id + "/") {
+                    let file = String(binding.transcriptPath[range.upperBound...])
+                    binding.transcriptPath = directory.appendingPathComponent("handoffs/" + session.id).appendingPathComponent(file).path
+                }
                 return binding
             }
             sessions.append(session)
@@ -203,7 +223,7 @@ import YmuxProtocol
             return paths
         }
         let projects = root.isEmpty ? [] : probe.projects.filter { FileManager.default.fileExists(atPath: URL(fileURLWithPath: root).appendingPathComponent($0).path) }
-        let providers = AgentProvider.allCases.filter { $0 != .agy && canStartWork(provider: $0) }.map(\.rawValue)
+        let providers = AgentProvider.allCases.filter { canStartWork(provider: $0) }.map(\.rawValue)
         return HostAPI.MoveProbeResult(repositories: repositories, projects: projects, providers: providers, clonePaths: clonePaths, repositoryFolders: roots)
     }
     /// `move.import` from a client: the import runs on its own, and `move.status` says when it's done.
@@ -328,7 +348,7 @@ import YmuxProtocol
             state.sessions[i].archived = false
             let previous = state.sessions[i].handoffContext.map(Self.removingMoveNote) ?? ""
             var context = note
-            if missing.contains(state.sessions[i].id) && !state.sessions[i].threadID.isEmpty && state.sessions[i].provider.terminalHosted {
+            if state.sessions[i].provider != .agy && missing.contains(state.sessions[i].id) && !state.sessions[i].threadID.isEmpty && state.sessions[i].provider.terminalHosted {
                 // Its conversation didn't come along: a new one, which reads the discussion and any checkpoint.
                 if state.sessions[i].provider == .pi { var restored = state.sessions[i]; try makePiMoveHandoff(&restored); state.sessions[i] = restored }
                 state.sessions[i].piSessionFile = nil
@@ -381,7 +401,7 @@ import YmuxProtocol
             try fm.copyItem(at: source, to: destination)
         }
         switch transcript.provider {
-        case .agy: throw YmuxError.message(AgyCatalog.noMove)
+        case .agy: throw YmuxError.message("Antigravity has no portable native transcript.")
         case .pi:
             guard transcript.threadID == session.threadID else { throw YmuxError.message("Pi transcript belongs to a different conversation") }
             guard let file = transcript.files.first, HostAPI.MoveFile.isSafePath(file), file.hasPrefix("transcripts/" + session.id + "/") else { throw YmuxError.message("No Pi session file") }

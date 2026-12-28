@@ -1,5 +1,7 @@
 import Foundation
 import XCTest
+import YmuxAgyHooks
+import YmuxProtocol
 @testable import YmuxCore
 
 final class AgyHarnessTests: XCTestCase {
@@ -47,8 +49,9 @@ final class AgyHarnessTests: XCTestCase {
         settings.allowedModels?.append(low)
         XCTAssertEqual(StateCaches().availableModelChoices(settings: settings), settings.allowedModels)
         settings.defaultModel = low
-        XCTAssertNil(settings.modelsForRemoteHosts.defaultModel)
-        XCTAssertFalse(settings.modelsForRemoteHosts.disabled.contains { $0.provider == .agy })
+        XCTAssertEqual(settings.modelsForRemoteHosts.defaultModel, low)
+        XCTAssertEqual(settings.modelsForRemoteHosts.enabledAgy, [low])
+        XCTAssertEqual(settings.modelsForRemoteHosts.disabled.filter { $0.provider == .agy }, rows.flatMap(\.choices).filter { $0 != low })
         XCTAssertThrowsError(try AgyCatalog.load(executable: cli(root, version: "1.6.3").path, environment: ["HOME": root.path])) {
             XCTAssertTrue($0.localizedDescription.contains("1.6.4"))
         }
@@ -65,7 +68,7 @@ final class AgyHarnessTests: XCTestCase {
         let a = try Data(contentsOf: hooks), b = try Data(contentsOf: mcp)
         let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: a) as? Object)
         XCTAssertNotNil(obj["user"])
-        XCTAssertEqual(Set(object(obj["ymux"]).keys), ["PreInvocation", "SessionStart", "PreToolUse", "Stop"])
+        XCTAssertEqual(Set(object(obj["ymux"]).keys), ["PreInvocation", "SessionStart", "PreToolUse", "PostToolUse", "Stop"])
         let servers = try XCTUnwrap(try JSONSerialization.jsonObject(with: b) as? Object)
         XCTAssertEqual(servers["other"] as? Int, 123)
         let entries = object(servers["mcpServers"]), ymux = object(entries["ymux"])
@@ -178,6 +181,12 @@ final class AgyHarnessTests: XCTestCase {
         XCTAssertThrowsError(try c.embeddedTerminalCommand(s.id))
         let value = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(plan.arguments.last!.utf8)) as? Object)
         XCTAssertEqual(value["trustedWorkspaces"] as? [String], [s.workspace])
+        XCTAssertEqual(value["allowNonWorkspaceAccess"] as? Bool, true)
+        XCTAssertNil(value["permissions"])
+        XCTAssertNil(value["enableTerminalSandbox"])
+        var readOnly = s
+        readOnly.readOnly = true
+        XCTAssertThrowsError(try Coordinator.agyArguments(executable: fake.path, session: readOnly))
         XCTAssertTrue(string(object(value["statusLine"])["command"]).contains("YMUX_AGY_HELPER"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("settings.json").path))
         var resumed = s; resumed.threadID = thread
@@ -185,6 +194,99 @@ final class AgyHarnessTests: XCTestCase {
         XCTAssertEqual(Array(args[2...3]), ["--conversation", thread])
         resumed.threadID = "unconfirmed"
         XCTAssertThrowsError(try Coordinator.agyArguments(executable: fake.path, session: resumed))
+    }
+
+    func testApprovalPreviewOnlyUsesSafeFields() {
+        func fields(_ name: String, _ args: Object) -> Object {
+            AgyHook.toolFields(["hookEventName": "PreToolUse", "stepIdx": 7, "workspacePaths": ["/here"],
+                                "toolCall": ["name": name, "args": args], "lastUserInput": "not-for-the-card"])
+        }
+        let command = fields("run_command", ["CommandLine": "python3 -m unittest --password secret && cat private.txt",
+                                              "toolSummary": "secret", "BypassSandbox": true])
+        XCTAssertEqual(command["preview"] as? String, "Run python3 -m unittest (outside sandbox)")
+        XCTAssertFalse(jsonText(command).contains("secret"))
+        XCTAssertFalse(jsonText(command).contains("not-for-the-card"))
+        XCTAssertEqual(fields("run_command", ["CommandLine": "TOKEN=secret curl --data secret"])["preview"] as? String, "Run command")
+        XCTAssertEqual(fields("run_command", ["CommandLine": "bash -c 'echo secret'"])["preview"] as? String, "Run bash")
+        XCTAssertEqual(fields("write_file", ["Path": "/here/src/foo.py", "Content": "secret"])["preview"] as? String, "Write file …/foo.py")
+        XCTAssertEqual(fields("write_file", ["Path": "/here2/.git/info/exclude"])["preview"] as? String, "Write file …/.git/info/exclude (outside workspace)")
+        for path in ["/here/secret.pem", "/here/.env", "/here/id_rsa", "/here/sk-abc", "/here/ghp_synthetic", "/here/foo\nBAD", "https://user:pass@example.com/a"] {
+            XCTAssertEqual(fields("write_file", ["Path": path])["preview"] as? String, "Write file")
+        }
+        XCTAssertNil(fields("custom", ["content": "private", "Path": "/tmp/file"])["preview"])
+        XCTAssertTrue(fields("bad\nraw", [:]).isEmpty)
+    }
+
+    @MainActor func testAgyApprovalsAndFullAnswerReachLeadAndEvidence() async throws {
+        let f = try HibernationFixture(), c = f.c, id = f.worker, i = f.index(f.worker)
+        defer { f.tearDown() }
+        c.state.sessions[i].modelChoice = low
+        c.state.sessions[i].threadID = thread
+        c.claudePlugins[id] = f.root.appendingPathComponent("binding")
+        c.claudeReady.insert(id)
+        let connection = AgyConnection(tools: [])
+        c.agySessions[id] = connection
+        @discardableResult func request(_ op: String, _ fields: Object) async throws -> Object {
+            try await c.terminalCLIRequest(id, operation: op, body: fields.merging(["binding": "binding"]) { old, _ in old })
+        }
+        func work() -> String { string(c.sessionInfo(f.session(id))["ownWork"]) }
+        try await request("agy-hook", ["hookEventName": "PreInvocation", "conversationId": thread])
+        connection.pendingSteer = "s"
+        XCTAssertEqual(work(), "steer pending")
+        connection.pendingSteer = nil
+        connection.pendingPaste = "p"
+        XCTAssertEqual(work(), "paste pending")
+        connection.pendingPaste = nil
+        var tool: Object = ["hookEventName": "PreToolUse", "conversationId": thread, "stepIdx": 7, "workspacePaths": [f.project],
+                            "toolCall": ["name": "write_file", "args": ["Path": "/other/.git/info/exclude", "Content": "private"]]]
+        var event = AgyHook.toolFields(tool)
+        event["conversationId"] = thread
+        event["hookEventName"] = "PreToolUse"
+        let decision = try await request("agy-hook", event)
+        XCTAssertNil(decision["decision"])
+        XCTAssertEqual(work(), "tool in progress")
+        try await request("agy-hook", ["hookEventName": "PreToolUse", "conversationId": thread, "stepIdx": 8, "tool": "read_file"])
+        XCTAssertTrue(connection.approvalDetail.contains("Pending tools"))
+        try await request("agy-hook", ["hookEventName": "PostToolUse", "conversationId": thread, "stepIdx": 8])
+        try await request("agy-status", ["agent_state": "tool_use", "tool_confirmation_pending": true, "conversation_id": thread])
+        let label = "Write file …/.git/info/exclude (outside workspace) · write_file"
+        XCTAssertEqual(work(), "approval needed")
+        XCTAssertEqual(c.attention.first?.params["tool"] as? String, label)
+        XCTAssertTrue(c.state.supervisorUpdates?.last?.detail.contains(label) == true)
+        for result in [c.sessionInfo(f.session(id)), c.sessionSummary(f.session(id))] {
+            XCTAssertEqual((result["pendingAttention"] as? [[String: String]])?.first?["tool"], label)
+        }
+        tool["hookEventName"] = "PostToolUse"
+        try await request("agy-hook", AgyHook.toolFields(tool).merging(["hookEventName": "PostToolUse", "conversationId": thread]) { old, _ in old })
+        try await request("agy-status", ["agent_state": "working", "conversation_id": thread])
+        XCTAssertTrue(c.attention.isEmpty)
+        XCTAssertFalse(connection.approvalDetail.contains("exclude"))
+        XCTAssertEqual(work(), "none reported")
+
+        let logs = f.root.appendingPathComponent(thread + "/.system_generated/logs")
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        let short = logs.appendingPathComponent("transcript.jsonl"), full = logs.appendingPathComponent("transcript_full.jsonl")
+        let payload: Object = ["conversationId": thread, "transcriptPath": full.path]
+        func row(_ content: String, status: String = "DONE") -> Data {
+            Data((jsonText(["step_index": 3, "type": "PLANNER_RESPONSE", "status": status, "content": content, "thinking": "private"]) + "\n").utf8)
+        }
+        try row("start<truncated 1003 bytes>end").write(to: short)
+        XCTAssertNil(AgyHook.lastAnswer(payload))
+        XCTAssertEqual(AgyHook.lastAnswer(payload, allowAbbreviated: true), "start<truncated 1003 bytes>end")
+        let report = String(repeating: "a", count: 2500) + "证据" + String(repeating: "b", count: 2500)
+        try (row("previous") + row(report, status: "CANCELED")).write(to: full)
+        XCTAssertNil(AgyHook.lastAnswer(payload))
+        try (row("previous") + row(report)).write(to: full)
+        XCTAssertNil(AgyHook.lastAnswer(["transcriptPath": full.path, "conversationId": UUID().uuidString]))
+        XCTAssertEqual(AgyHook.lastAnswer(["conversationId": thread, "artifactDirectoryPath": f.root.appendingPathComponent(thread).path]), report)
+        let answer = try XCTUnwrap(AgyHook.lastAnswer(payload))
+        try await request("agy-hook", ["hookEventName": "Stop", "conversationId": thread, "answer": answer, "fullyIdle": true])
+        try await request("agy-status", ["agent_state": "idle", "conversation_id": thread])
+        XCTAssertEqual(c.state.supervisorUpdates?.last(where: { $0.kind == "Turn ended" })?.detail, report)
+        let goal = try XCTUnwrap(c.state.goals?.first)
+        let evidence = try XCTUnwrap(goal.workerEvidence?.last)
+        let page = c.goalEvidencePage(goal, beforeID: "", limit: 1, entryID: evidence.id)
+        XCTAssertEqual((page["entries"] as? [Object])?.first?["text"] as? String, report)
     }
 
     func testActiveGridDraftAndTerminalEscapes() throws {
@@ -204,7 +306,7 @@ final class AgyHarnessTests: XCTestCase {
         XCTAssertThrowsError(try AgyInput.paste("x\u{1b}[201~\r"))
     }
 
-    @MainActor func testMacOnlyAndNoReadOnlyOrPhoneOrMoves() async throws {
+    @MainActor func testAvailabilityAndReadOnlyRefusal() async throws {
         let root = try temporary(), c = try Coordinator(directory: root), s = worker()
         c.agyConfigDirectory = root.appendingPathComponent("config")
         c.state.sessions = [s]
@@ -219,8 +321,8 @@ final class AgyHarnessTests: XCTestCase {
         c.state.settings.allowedModels = [low]; c.state.settings.defaultModel = low
         do { _ = try await c.createSession(projectID: "fixture", title: "no", workspace: root.path, manager: false, readOnly: true); XCTFail() }
         catch { XCTAssertTrue(error.localizedDescription.contains("read-only")) }
-        XCTAssertTrue(c.sessionPromptBlocker(s)?.contains("Mac") == true)
-        XCTAssertTrue(c.moveBlockers([], [s]).contains(AgyCatalog.noMove))
+        XCTAssertNil(c.sessionPromptBlocker(s))
+        XCTAssertTrue(c.moveBlockers([], [s]).isEmpty)
         var readOnly = s; readOnly.modelChoice = ModelChoice(provider: .claude, model: "c", effort: "high")
         readOnly.readOnly = true
         c.state.sessions = [readOnly]
@@ -283,7 +385,8 @@ final class AgyHarnessTests: XCTestCase {
         XCTAssertEqual(manager.provider, .agy)
         let goal = try c.createGoal(title: "Test", detail: "", projectIDs: [root.path], workState: .human, humanAction: "Review", modelChoice: low)
         XCTAssertEqual(goal.ownerModelChoice, low)
-        XCTAssertTrue(c.moveBlockers([goal], []).contains(AgyCatalog.noMove))
+        let preflight = await c.movePreflight(goal.id)
+        XCTAssertTrue(preflight.providers.contains("agy"))
         try c.setQuickChatProject(root.path)
         try await c.setQuickChatModel(low)
         let quick = try await c.quickChatSession()
@@ -292,9 +395,26 @@ final class AgyHarnessTests: XCTestCase {
         XCTAssertTrue(c.view.session(quick)?.isQuickChat == true)
         XCTAssertTrue(c.view.session(side)?.isSideChat == true)
         XCTAssertTrue(c.view.session(standalone)?.isStandalone == true)
+        let linked = root.appendingPathComponent("linked 'code'")
+        try FileManager.default.createDirectory(at: linked, withIntermediateDirectories: true)
+        c.projects[0].workspaces = [linked.path, linked.path, root.path, root.appendingPathComponent("missing").path, "/", "relative"]
         for id in [top, more, quick, side, standalone] {
             let session = try XCTUnwrap(c.view.session(id))
             XCTAssertEqual(session.modelChoice, low)
+            var assigned = session
+            assigned.intent = "Look at /usr/bin and /tmp"
+            let args = try c.terminalCLIArguments(assigned)
+            let dirs = args.indices.filter { args[$0] == "--add-dir" }.map { args[$0 + 1] }
+            var expected = [FolderTrust.canonical(linked.path)]
+            if id == top || id == more || id == quick {
+                let folder = try XCTUnwrap(c.discussionAttachmentDirectory(id == quick ? .quickChat : .goalManager))
+                XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+                expected.append(FolderTrust.canonical(folder.path))
+            }
+            XCTAssertEqual(dirs, expected)
+            let settings = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(try XCTUnwrap(args.last).utf8)) as? Object)
+            XCTAssertEqual(settings["trustedWorkspaces"] as? [String], [session.workspace] + expected)
+            XCTAssertEqual(settings["allowNonWorkspaceAccess"] as? Bool, true)
             let names = Set(Coordinator.dynamicTools(for: session).map { string($0["name"]) })
             XCTAssertTrue(names.isSubset(of: Set(Coordinator.agyEagerTools)))
             XCTAssertEqual(names.contains("ymux_start_worker"), session.manager)
@@ -327,6 +447,39 @@ final class AgyHarnessTests: XCTestCase {
         XCTAssertTrue(f.launches.isEmpty)
     }
 
+    @MainActor func testPhonePromptsAreVerbatimAndDeduplicated() async throws {
+        let f = try HibernationFixture(), c = f.c, id = f.worker
+        defer { f.tearDown() }
+        let terminal = FakeAgyTerminal()
+        terminal.screen = "──────\n> \n──────"
+        c.terminals = terminal
+        c.agyHelper = try cli(f.root); c.agyConfigDirectory = f.root.appendingPathComponent("config")
+        c.state.settings.agyExecutable = c.agyHelper!.path
+        c.state.sessions[f.index(id)].modelChoice = low; c.state.sessions[f.index(id)].threadID = thread
+        c.claudePlugins[id] = f.root.appendingPathComponent("binding")
+        let connection = AgyConnection(tools: [])
+        c.agySessions[id] = connection
+        _ = try await c.terminalCLIRequest(id, operation: "agy-status", body: ["binding": "binding", "agent_state": "idle", "conversation_id": thread])
+        _ = try await c.terminalCLIRequest(id, operation: "agy-linked", body: ["binding": "binding"])
+        let service = HostService(model: c, ymuxVersion: "test")
+        let hook: Object = ["binding": "binding", "hookEventName": "PreInvocation", "conversationId": thread]
+        for busy in [false, true] {
+            let text = busy ? "also check this" : "Hello\nfrom phone"
+            let p = HostAPI.SessionPrompt(goalID: f.goal, sessionID: id, text: text, requestID: UUID().uuidString)
+            let send = Task { try await service.sessionPrompt(p) }
+            for _ in 0..<200 where busy ? connection.pendingSteer == nil : terminal.writes.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
+            let value = try await c.terminalCLIRequest(id, operation: "agy-hook", body: hook)
+            let result = try await send.value
+            XCTAssertEqual(result.outcome, busy ? "steered" : "started")
+            if busy { XCTAssertEqual((value["injectSteps"] as? [Object])?.first?["userMessage"] as? String, text) }
+            else { XCTAssertEqual(terminal.writes, [try AgyInput.paste(text)]) }
+            let again = try await service.sessionPrompt(p)
+            XCTAssertTrue(again.duplicate)
+            XCTAssertEqual(terminal.writes.count, 1)
+            XCTAssertNil(connection.pendingSteer)
+        }
+    }
+
     @MainActor func testBusyAgyManagerSteersWithUpdatedContext() async throws {
         let root = try temporary(), c = try Coordinator(directory: root), terminal = FakeAgyTerminal()
         var s = worker()
@@ -348,7 +501,8 @@ final class AgyHarnessTests: XCTestCase {
         let foreign = try await hook("PreToolUse", "run_command")
         XCTAssertNil(foreign["decision"])
         try c.setGoalRoutingInstructions("Use project Lagoon")
-        let send = Task { try await c.messageGoalManager("please continue", conversationID: s.id) }
+        let service = HostService(model: c, ymuxVersion: "test")
+        let send = Task { try await service.messageManager(.init(text: "please continue", requestID: UUID().uuidString, conversationID: s.id)).outcome }
         for _ in 0..<200 where connection.pendingSteer == nil { try await Task.sleep(nanoseconds: 5_000_000) }
         let injected = try await hook("PreInvocation")
         let text = try XCTUnwrap((injected["injectSteps"] as? [Object])?.first?["userMessage"] as? String)

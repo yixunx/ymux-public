@@ -1,7 +1,7 @@
 import Foundation
 
-/// Inline apps (#356): a small sandboxed HTML app an agent shows in its reply, so the user can
-/// answer item by item. The agent writes a self-contained `.html` file and puts a fenced
+/// Inline apps (#356) let the user explore information or give input in a sandboxed HTML app.
+/// The agent writes a self-contained `.html` file and puts a fenced
 /// `ymux-app` block in a saved reply (a goal's `ledger_message`, or the goal manager's or quick
 /// chat's final answer):
 ///

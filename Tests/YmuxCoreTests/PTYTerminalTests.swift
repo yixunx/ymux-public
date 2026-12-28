@@ -78,6 +78,31 @@ final class PTYTerminalTests: XCTestCase {
         XCTAssertTrue(process.text().contains("CTTY-yes"), process.text())
     }
 
+    func testLongPasteDoesNotBlockAttachAndSubmitStaysLast() throws {
+        let ready = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: ready) }
+        let process = try PTYProcess(plan("""
+        stty raw -echo
+        echo ready
+        while ! test -f '\(ready.path)'; do sleep 0.05; done
+        head -c 65540 | tail -c 4
+        """))
+        defer { if !process.hasExited { process.terminate() } }
+        waitFor("ready") { process.text().contains("ready") }
+        process.write(Data(repeating: 65, count: 65536))
+        process.write(Data("DONE".utf8))
+        let attached = expectation(description: "viewer can attach while the CLI isn't reading")
+        DispatchQueue.global().async {
+            let viewer = process.attach { _ in }
+            process.detach(viewer)
+            attached.fulfill()
+        }
+        wait(for: [attached], timeout: 3)
+        try Data().write(to: ready)
+        XCTAssertEqual(exit(of: process), .some(0))
+        XCTAssertTrue(process.text().contains("DONE"))
+    }
+
     func testInputReachesTheProgram() throws {
         let process = try PTYProcess(plan("read line; echo got:$line"))
         process.write(Data("typed\n".utf8))

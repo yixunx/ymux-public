@@ -102,6 +102,7 @@ public struct RemoteLink: Sendable {
     public var onViewApplied: (() -> Void)?
     public let liveOutput = LiveOutput()
     public let modelCatalogChanges = ObservableObjectPublisher()
+    public var agyModelCatalog: [HostAPI.Model] { hello?.supports(.agyHarness) == true ? lastSnapshot?.workspace?.agyCatalog ?? [] : [] }
     public var piModelCatalog: [HostAPI.Model] { hello?.supports(.piHarness) == true ? lastSnapshot?.workspace?.piCatalog ?? [] : [] }
     public private(set) var view: WorkspaceView { didSet { view.storage.state.tracking = tracking } }
     /// What the window's bodies read of `view` (`ViewTracking`).
@@ -342,6 +343,10 @@ public struct RemoteLink: Sendable {
         guard link == .connected, models != sentModels else { return }
         sentModels = models
         var wire = HostWorkspaceMapping.modelSettings(models)
+        if hello?.supports(.agyHarness) != true {
+            wire.enabledAgy = nil; wire.disabled.removeAll { $0.provider == "agy" }
+            if wire.defaultModel?.provider == "agy" { wire.defaultModel = nil }
+        }
         if hello?.supports(.piHarness) != true {
             wire.enabledPi = nil; wire.disabled.removeAll { $0.provider == "pi" }
             if wire.defaultModel?.provider == "pi" { wire.defaultModel = nil }
@@ -417,7 +422,7 @@ public struct RemoteLink: Sendable {
     private func record(_ list: inout [TimeInterval], _ value: TimeInterval) { list.append(value); if list.count > 2000 { list.removeFirst(1000) } }
     private func apply(_ next: WorkspaceView, _ state: HostClient.State) {
         let previousSeen = seenEntries
-        let previousPi = piModelCatalog
+        let previousPi = piModelCatalog, previousAgy = agyModelCatalog
         let previousView = view
         changes.send()
         view = next
@@ -429,7 +434,7 @@ public struct RemoteLink: Sendable {
         lastSnapshot = state.snapshot
         updatedAt = state.snapshot.updatedAt; queue = state.snapshot.queue; inFlight = state.inFlight
         if let hello = state.snapshot.hello { self.hello = hello }
-        if previousPi != piModelCatalog { modelCatalogChanges.send() }
+        if previousPi != piModelCatalog || previousAgy != agyModelCatalog { modelCatalogChanges.send() }
         // A proposal adds a request with its card's link and a decision removes it: read the
         // triggers again then, so the pending count and the Triggers tab follow.
         let marks = HostAPI.triggerRequests((next.state.goals ?? []).flatMap(\.humanActions))
@@ -828,7 +833,7 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         if consumingDraft?.spunOffFrom != nil, !canCreateSideGoal {
             throw YmuxError.message("Update ymux on \(config.name) to create side goals there.")
         }
-        if modelChoice?.provider == .agy { throw YmuxError.message(AgyCatalog.localOnly) }
+        if modelChoice?.provider == .agy, hello?.supports(.agyHarness) != true { throw YmuxError.message("Update ymux on \(config.name) to create Antigravity goals. Nothing was created.") }
         if modelChoice?.provider == .pi, hello?.supports(.piHarness) != true { throw YmuxError.message("Update ymux on \(config.name) to create Pi goals. Nothing was created.") }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw YmuxError.message("Give the goal a title") }

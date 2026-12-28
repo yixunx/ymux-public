@@ -71,7 +71,7 @@ public struct WorkspaceView {
         public var codexConnected: Bool
         /// Whether the Claude Code CLI is there to start Claude agents.
         public var piInstalled: Bool
-        package var agyProblem: String? = AgyCatalog.localOnly
+        package var agyProblem: String? = AgyCatalog.helperUnavailable
         public var claudeInstalled: Bool
         public init(codexInstanceID: String? = nil, codexVersion: String? = nil, codexConnected: Bool = false, claudeInstalled: Bool = false, piInstalled: Bool = false) {
             self.codexInstanceID = codexInstanceID; self.codexVersion = codexVersion; self.codexConnected = codexConnected; self.claudeInstalled = claudeInstalled; self.piInstalled = piInstalled
@@ -272,7 +272,7 @@ public struct WorkspaceView {
         switch provider {
         case .codex: return canStartWork
         case .claude: return !busy && host.claudeInstalled
-        case .agy: return !isRemote && !busy && host.agyProblem == nil
+        case .agy: return !busy && host.agyProblem == nil
         case .pi: return !isRemote && !busy && host.piInstalled
         }
     }
@@ -311,8 +311,12 @@ final class StateCaches {
         let disabled = Set(settings.clientModels?.disabled ?? [])
         let allowed = settings.allowedModels.map { Set($0) }
         let enabledPi = settings.clientModels?.enabledPi.map { Set($0) }
+        let enabledAgy = settings.clientModels?.enabledAgy.map { Set($0) }
         let choices = (settings.modelCatalog ?? []).flatMap(\.choices).filter { choice in
-            !disabled.contains(choice) && (choice.provider == .pi && enabledPi != nil ? enabledPi!.contains(choice) : (allowed?.contains(choice) ?? (choice.provider != .pi && choice.provider != .agy)))
+            if disabled.contains(choice) { return false }
+            if choice.provider == .pi, let enabledPi { return enabledPi.contains(choice) }
+            if choice.provider == .agy, let enabledAgy { return enabledAgy.contains(choice) }
+            return allowed?.contains(choice) ?? (choice.provider != .pi && choice.provider != .agy)
         }
         modelChoices = choices
         return choices

@@ -53,7 +53,6 @@ import YmuxProtocol
         let newProject = args["new_project"] as? Bool ?? false
         if newProject && !projectIDs.isEmpty { throw YmuxError.message("Pass new_project only without project_ids") }
         var choice: ModelChoice?
-        if string(args["provider"]) == "agy" { throw YmuxError.message(AgyCatalog.localOnly) }
         if args["provider"] != nil || args["model"] != nil || args["effort"] != nil {
             choice = view.availableModelChoices.first { $0.provider.rawValue == string(args["provider"]) && $0.model == string(args["model"]) && $0.effort == string(args["effort"]) }
             guard choice != nil else { throw YmuxError.message("\(name) doesn't offer that provider/model/effort; choose one of its models from ymux_list_hosts, or omit them for its default") }

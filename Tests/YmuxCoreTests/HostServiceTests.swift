@@ -243,7 +243,7 @@ import YmuxProtocol
         XCTAssertEqual(s.c.goalLedger(s.goal.id).filter { $0.kind == "completion" }.count, 1)
     }
 
-    func testAgyHostRejectsImplicitDefaultsAndPromptsBeforeMutation() async throws {
+    func testAgyHostOffersModelsAndAcceptsGoalsAndReplies() async throws {
         let s = try fixture()
         let agy = ModelChoice(provider: .agy, model: "gemini-helium", effort: "low")
         s.c.agyHelper = URL(fileURLWithPath: "/bin/sh")
@@ -252,16 +252,17 @@ import YmuxProtocol
         s.c.state.settings.modelCatalog = try AgyCatalog.parse("gemini-helium-low\tL")
         s.c.state.settings.allowedModels = [agy]; s.c.state.settings.defaultModel = agy
         s.c.state.sessions[0].modelChoice = agy
-        let before = s.c.state.goals
+        let raw = Raw(s.service); _ = await raw.call("hello", ["protocols": [1]])
+        let list = try await result(raw, "models.list")
+        XCTAssertTrue((list["models"] as? [Object])?.contains { $0["id"] as? String == agy.id } == true)
         for choice in [nil, agy.id] {
-            XCTAssertThrowsError(try s.service.create(.init(title: "Another", model: choice, requestID: id())))
+            let created = try s.service.create(.init(title: "Another", model: choice, requestID: id()))
+            XCTAssertEqual(created.outcome, "created")
+            XCTAssertEqual(s.c.state.goals?.first { $0.id == created.goalID }?.ownerModelChoice ?? s.c.defaultModelChoice, agy)
         }
-        XCTAssertThrowsError(try s.service.reply(.init(goalID: s.goal.id, text: "hello", requestID: id())))
-        XCTAssertThrowsError(try s.service.replyToAction(.init(goalID: s.goal.id, action: "Book Friday", text: "hello", requestID: id())))
-        do { _ = try await s.service.messageManager(.init(text: "hello", requestID: id())); XCTFail() }
-        catch { XCTAssertTrue(String(describing: error).contains("Antigravity")) }
-        XCTAssertEqual(s.c.state.goals, before)
-        XCTAssertTrue(s.c.state.receipts.isEmpty)
+        _ = try s.service.reply(.init(goalID: s.goal.id, text: "hello", requestID: id()))
+        _ = try s.service.replyToAction(.init(goalID: s.goal.id, action: "Book Friday", text: "hello", requestID: id()))
+        XCTAssertEqual(try s.service.completeAction(.init(goalID: s.goal.id, action: "Approve the plan", requestID: id())).outcome, "completed")
         XCTAssertFalse(FileManager.default.fileExists(atPath: s.c.agyConfigDirectory.path))
     }
 

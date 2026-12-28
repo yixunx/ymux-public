@@ -8,7 +8,7 @@ extension HostService {
         let discussion = model.view.discussionForManager(manager.id)
         return HostAPI.ManagerState(sessionID: manager.id, title: model.view.agentName(manager), provider: manager.provider.rawValue, model: manager.modelChoice?.model,
                                     phase: Self.name(phase), phaseTitle: manager.isNewManagerConversation ? "Not started" : phase.title, running: manager.activeTurn != nil,
-                                    clearBlocker: manager.provider == .agy ? AgyCatalog.localOnly : model.goalManagerClearBlocker(conversationID: manager.id), clears: discussion?.clears ?? 0, total: discussion?.entries.count ?? 0,
+                                    clearBlocker: model.goalManagerClearBlocker(conversationID: manager.id), clears: discussion?.clears ?? 0, total: discussion?.entries.count ?? 0,
                                     inboxCount: model.view.managerInboxMessages(for: manager.id).count, description: model.view.managerDescription(manager.id))
     }
 
@@ -37,7 +37,6 @@ extension HostService {
                 guard let manager = model.view.goalManager(p.conversationID) else { throw HostAPI.Failure(.notFound, "That conversation is closed.") }
                 selected = try await model.closeManagerConversation(manager.id)
             } else {
-                guard model.defaultModelChoice?.provider != .agy else { throw HostAPI.Failure(.rejected, AgyCatalog.localOnly) }
                 selected = try model.newManagerConversation()
             }
             return try managerResult(selected)
@@ -80,9 +79,6 @@ extension HostService {
             return HostAPI.CommandResult(outcome: "sent", duplicate: true, entryID: id)
         }
         guard let manager = workspace.goalManager(p.conversationID) else { throw HostAPI.Failure(.notFound, "There's no goal manager for this conversation.") }
-        guard manager.provider != .agy, !manager.isNewManagerConversation || model.defaultModelChoice?.provider != .agy else {
-            throw HostAPI.Failure(.rejected, AgyCatalog.localOnly)
-        }
         let text = p.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let attachments = p.attachments, !attachments.isEmpty else {
             return HostAPI.CommandResult(outcome: try await model.messageGoalManager(text, entryID: id, conversationID: manager.id), duplicate: false, entryID: id)
@@ -119,7 +115,6 @@ extension HostService {
     func clearManager(_ p: HostAPI.ManagerClear) async throws -> HostAPI.CommandResult {
         let id = try requestID(p.requestID)
         guard let manager = model.view.goalManager(p.conversationID) else { throw HostAPI.Failure(.notFound, "There's no goal manager. Set one up in ymux on the Mac.") }
-        if manager.provider == .agy { throw HostAPI.Failure(.rejected, AgyCatalog.localOnly) }
         let cleared = try await model.clearGoalManager(requestID: id, conversationID: manager.id)
         return HostAPI.CommandResult(outcome: "cleared", duplicate: !cleared)
     }

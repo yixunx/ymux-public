@@ -10,6 +10,15 @@ import Foundation
     var interrupt = false
     var sawPrompt = false
     var approval = false
+    // statusLine only reports a boolean. Pre/PostToolUse delimit candidate
+    // calls in this invocation. Don't guess which parallel call is waiting.
+    var toolSteps = [Int: String]()
+    var approvalDetail: String {
+        let steps = toolSteps.sorted { $0.key < $1.key }
+        guard let first = steps.first else { return "Tool details unavailable. Check the Antigravity terminal." }
+        if steps.count == 1 { return first.value }
+        return "Pending tools · " + steps.prefix(3).map(\.value).joined(separator: ", ") + (steps.count > 3 ? " …" : "")
+    }
     var pendingPaste: String?
     var pendingContext: String?
     var pendingParts: String?
@@ -50,6 +59,18 @@ enum AgyInput {
 }
 
 extension Coordinator {
+    func agyWorkSummary(_ id: String) -> String {
+        guard let connection = agySessions[id] else { return "not connected" }
+        var items = [String]()
+        if connection.approval { items.append("approval needed") }
+        if connection.pendingSteer != nil { items.append("steer pending") }
+        if connection.pendingPaste != nil { items.append("paste pending") }
+        if (executingTools[id] ?? 0) > 0 || (!connection.approval && !connection.toolSteps.isEmpty) {
+            items.append("tool in progress")
+        }
+        return items.isEmpty ? "none reported" : items.joined(separator: ", ")
+    }
+
     static var agyEagerTools: [String] {
         let groups = [tools, communicationTools, leadTools, localTaskTools, quickChatTools, sideChatTools, handoffTools, probeExtraTools]
         return Set(groups.joined().map { string($0["name"]) }).sorted()
@@ -75,17 +96,30 @@ extension Coordinator {
         agySessions[session.id] = AgyConnection(tools: tools)
     }
 
-    static func agyArguments(executable: String, session: Session) throws -> [String] {
+    static func agyArguments(executable: String, session: Session, folders: [String] = []) throws -> [String] {
         guard let choice = session.modelChoice, choice.provider == .agy, !session.archived else {
             throw YmuxError.message("Choose an active Antigravity session.")
         }
+        guard !session.readOnly else { throw YmuxError.message(AgyCatalog.noReadOnly) }
         var args = [executable, "--no-server"]
         if session.threadID != "agy-new-" + session.id {
             guard UUID(uuidString: session.threadID) != nil else { throw YmuxError.message("Invalid Antigravity conversation ID.") }
             args += ["--conversation", session.threadID]
         }
+        var roots = [session.workspace]
+        var seen = Set([FolderTrust.canonical(session.workspace)])
+        for folder in folders where folder.hasPrefix("/") {
+            let path = FolderTrust.canonical(folder)
+            var directory: ObjCBool = false
+            guard path != "/", seen.insert(path).inserted,
+                  FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue else { continue }
+            roots.append(path)
+            args += ["--add-dir", path]
+        }
+        // This native file permission doesn't expand the shell sandbox.
+        // It applies only to this writable TUI. Leave all other agy rules intact.
         let settings: Object = ["statusLine": ["type": "command", "command": AgyConfiguration.status],
-                                "trustedWorkspaces": [session.workspace]]
+                                "trustedWorkspaces": roots, "allowNonWorkspaceAccess": true]
         return args + ["--model", choice.model + (choice.effort.isEmpty ? "" : "-" + choice.effort),
                        "--settings", jsonText(settings)]
     }
@@ -102,9 +136,14 @@ extension Coordinator {
             guard session.activeTurn != nil else { throw ClaudeRefused(message: "Antigravity is already idle.") }
             try terminals.writeAgyInput(id, text: "\u{1b}")
             connection.interrupt = true
-        case "prompt":
+        case "prompt", "verbatim":
+            let verbatim = string(command["operation"]) == "verbatim"
+            if verbatim && string(command["text"]).trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") {
+                throw ClaudeRefused(message: "Run Antigravity slash commands in the session terminal.")
+            }
             if session.activeTurn != nil {
-                guard string(command["deliverAs"]) == "steer" else { throw ClaudeRefused(message: "Antigravity is working. Steer it or wait for its turn to end.") }
+                guard connection.pendingSteer == nil else { throw ClaudeRefused(message: "Antigravity still has a steer waiting. Send again after it takes that message.") }
+                guard verbatim || string(command["deliverAs"]) == "steer" else { throw ClaudeRefused(message: "Antigravity is working. Steer it or wait for its turn to end.") }
                 connection.pendingSteer = string(command["id"])
                 finishInboxWait(id, reason: "New input received")
                 return
@@ -192,13 +231,27 @@ extension Coordinator {
             }
         }
         if !claudeReady.contains(id), connection.idle, connection.linked {
-            try await send("ready")
+            try await send("ready", ["features": [Self.verbatimPromptFeature]])
             return [:]
         }
         guard claudeReady.contains(id), connection.failure == nil else { return [:] }
         if hook == "PreToolUse" {
             let name = string(body["tool"])
-            return connection.tools.contains(where: { "mcp_ymux_" + string($0["name"]) == name }) ? ["decision": "auto_approve"] : [:]
+            if connection.tools.contains(where: { "mcp_ymux_" + string($0["name"]) == name }) {
+                return ["decision": "auto_approve"]
+            }
+            let preview = string(body["preview"])
+            if !name.isEmpty {
+                connection.toolSteps[body["stepIdx"] as? Int ?? -1] = preview.isEmpty ? name : "\(preview) · \(name)"
+            }
+            return [:]
+        }
+        if hook == "PostToolUse" {
+            connection.toolSteps[body["stepIdx"] as? Int ?? -1] = nil
+            return [:]
+        }
+        if hook == "PreInvocation" || hook == "Stop" || phase == "idle" || phase == "error" {
+            connection.toolSteps.removeAll()
         }
         if hook == "Stop" {
             if body["fullyIdle"] as? Bool != false { connection.stop = body }
@@ -236,7 +289,7 @@ extension Coordinator {
                         fields["contextParts"] = command["contextParts"]
                         try await send("context", fields)
                     }
-                    try await send("ack", ["id": key, "result": ["turn": ["id": turn]]])
+                    try await send("ack", ["id": key, "result": ["turn": ["id": turn], "steered": true] as Object])
                     return ["injectSteps": [["userMessage": prompt.text]]]
                 }
             }
@@ -245,7 +298,7 @@ extension Coordinator {
         let pending = body["tool_confirmation_pending"] as? Bool == true
         if connection.approval != pending {
             connection.approval = pending
-            try await send(pending ? "attention" : "attention-resolved", ["tool": "Antigravity tool", "dialogId": "agy-approval"])
+            try await send(pending ? "attention" : "attention-resolved", ["tool": connection.approvalDetail, "dialogId": "agy-approval"])
         }
         if phase == "idle" || phase == "error", let turn = session.activeTurn {
             // statusLine and Stop are independent processes. On a fast finish

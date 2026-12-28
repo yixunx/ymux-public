@@ -12,7 +12,16 @@ extension Coordinator {
         return args
     }
     func terminalCLIArguments(_ session: Session, history: ClaudeModeHistory.Reading? = nil) throws -> [String] {
-        if session.provider == .agy { return try Self.agyArguments(executable: agyExecutable, session: session) }
+        if session.provider == .agy {
+            // Use only the project's registered roots and this discussion's
+            // attachment directory. Free-form assignments never grant access.
+            var folders = project(for: session).map { [$0.path] + $0.workspaces } ?? []
+            if let kind = discussionKind(session.id), let folder = discussionAttachmentDirectory(kind) {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                folders.append(folder.path)
+            }
+            return try Self.agyArguments(executable: agyExecutable, session: session, folders: folders)
+        }
         if session.provider == .claude { return try claudeArguments(session, history: history) }
         guard let root = claudePlugins[session.id] else { throw YmuxError.message("Prepare this pi session before attaching") }
         guard FileManager.default.isExecutableFile(atPath: piExecutable) else { throw YmuxError.message(providerProblem(.pi) ?? "Select the installed pi CLI in Settings → Advanced") }

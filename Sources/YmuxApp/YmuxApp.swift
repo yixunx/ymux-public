@@ -466,9 +466,9 @@ struct AttentionView: View {
                 Text("For granting this permission shape, use the Codex terminal.").font(.caption)
             } else {
                 Text("Open the session terminal to handle this request.").font(.caption)
-                // pi reports the tool held by the dialog (or its dialog title).
-                // Keep the existing Claude/Codex presentation unchanged.
-                Text(request.method.hasPrefix("pi/") ? (request.params["tool"] as? String ?? request.method) : request.method).font(.caption.monospaced())
+                // Pi sends the dialog title or tool. Antigravity sends a filtered preview.
+                let hasPreview = request.method.hasPrefix("pi/") || request.method.hasPrefix("agy/")
+                Text(verbatim: hasPreview ? (request.params["tool"] as? String ?? request.method) : request.method).font(.caption.monospaced())
             }
             if focused && !choices.isEmpty { Text("↑↓ choose · ↩ submit").font(.caption2).foregroundStyle(.secondary) }
         }.padding(14).background(theme.attentionColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))

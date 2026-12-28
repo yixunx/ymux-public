@@ -435,7 +435,7 @@ import Combine
         mac.allowedModels = [c1high, a1max]; mac.defaultModel = a1max
         let host = remote(s, link, settings: { mac })
         host.start(); defer { host.stop() }
-        await eventually("the host has the Mac's settings") { s.c.state.settings.clientModels == ClientModelSettings(disabled: [c1low, a1low], defaultModel: a1max, enabledPi: []) }
+        await eventually("the host has the Mac's settings") { s.c.state.settings.clientModels == ClientModelSettings(disabled: [c1low, a1low], defaultModel: a1max, enabledPi: [], enabledAgy: []) }
         XCTAssertEqual(s.c.defaultModelChoice, a1max, "the host's own leads start workers on the Mac's default")
         await eventually("the Mac's view of the host offers only what it allows, with its default") {
             host.view.availableModelChoices == [c1high, a1max] && host.view.defaultModelChoice == a1max

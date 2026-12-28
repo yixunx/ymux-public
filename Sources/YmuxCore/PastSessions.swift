@@ -320,7 +320,7 @@ extension SessionDiscussionKind {
         let thread = past.threadID, workspace = conversation.workspace
         switch past.provider {
         case .agy:
-            guard agyHelper != nil else { throw YmuxError.message(AgyCatalog.localOnly) }
+            guard agyHelper != nil else { throw YmuxError.message(AgyCatalog.helperUnavailable) }
             // The resumed TUI must report this exact UUID before input can be delivered.
             return UUID(uuidString: thread) != nil
         case .claude:

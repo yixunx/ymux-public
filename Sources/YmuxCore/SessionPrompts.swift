@@ -35,7 +35,7 @@ public struct SessionPromptUnsupported: LocalizedError {
     public func sessionPromptBlocker(_ s: Session) -> String? { sessionPromptBlocker(s, canStart: canStartWork(provider: s.provider)) }
     /// `canStart`: `canStartWork(provider:)`, which looks for the CLI on disk, so a list asks once per provider.
     func sessionPromptBlocker(_ s: Session, canStart: Bool) -> String? {
-        if s.provider == .agy { return "Antigravity sessions can only receive prompts on the Mac. Open this session in ymux there." }
+        if s.provider == .agy, s.readOnly { return AgyCatalog.noReadOnly }
         if s.isHistoryOnly { return "It's a saved conversation, not a running agent." }
         if s.archived { return "It's archived." }
         if movingMark(ofSession: s.id) != nil { return "Its goal is moving to another host." }

@@ -18,13 +18,19 @@ final class ManagerTabUITests: FixtureUITestCase {
         let first = "Plan a weekend trip to Kyoto"
         XCTAssertTrue(text(containing: first).waitForExistence(timeout: 20))
         let new = app.buttons["managerNew"], picker = app.buttons["managerSwitch"]
+        let clear = app.buttons["managerClear"], close = app.buttons["managerCloseToolbar"]
         XCTAssertTrue(new.waitForExistence(timeout: 5))
         XCTAssertFalse(picker.exists)
+        XCTAssertTrue(clear.exists)
+        XCTAssertFalse(close.exists)
         shot("09_one")
         new.tap()
         XCTAssertTrue(element("managerEmpty").waitForExistence(timeout: 12))
         XCTAssertTrue(picker.waitForExistence(timeout: 8))
         XCTAssertFalse(text(containing: first).exists)
+        XCTAssertFalse(clear.exists)
+        XCTAssertEqual(close.label, "Close conversation")
+        until { close.isEnabled }
         let second = "Compare two train routes"
         send(second)
         XCTAssertTrue(text(containing: "Got it: “" + second).waitForExistence(timeout: 20))
@@ -37,15 +43,27 @@ final class ManagerTabUITests: FixtureUITestCase {
         original.tap()
         XCTAssertTrue(text(containing: first).waitForExistence(timeout: 8))
         XCTAssertFalse(text(containing: second).exists)
+        XCTAssertTrue(clear.exists)
+        XCTAssertFalse(close.exists)
         picker.tap()
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", second)).firstMatch.tap()
         XCTAssertTrue(text(containing: "Got it: “" + second).waitForExistence(timeout: 8))
+        XCTAssertFalse(clear.exists)
+        close.tap()
+        XCTAssertTrue(text(containing: first).waitForExistence(timeout: 8))
+        XCTAssertFalse(picker.exists)
+        XCTAssertTrue(app.navigationBars["Goal manager"].exists)
+        XCTAssertTrue(clear.exists)
+        XCTAssertFalse(close.exists)
+        shot("09_back")
+
+        // The title menu still closes a conversation, including an empty one.
+        new.tap()
+        XCTAssertTrue(element("managerEmpty").waitForExistence(timeout: 12))
         picker.tap()
         app.buttons["managerClose"].tap()
         XCTAssertTrue(text(containing: first).waitForExistence(timeout: 8))
         XCTAssertFalse(picker.exists)
-        XCTAssertTrue(app.navigationBars["Goal manager"].exists)
-        shot("09_back")
     }
 
     func testManagerTabSendsAndClears() throws {

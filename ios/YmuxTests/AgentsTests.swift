@@ -21,6 +21,9 @@ final class AgentsTests: XCTestCase {
     }
 
     func testWhatSendingDoesDependsOnTheAgentsCLI() {
+        let agy = agent("a", phase: "running", provider: "agy")
+        XCTAssertEqual(AgentList.provider(agy), "Antigravity")
+        XCTAssertTrue(AgentList.note(agy)!.contains("next model call"))
         XCTAssertNil(AgentList.note(agent("idle")))
         XCTAssertTrue(AgentList.note(agent("c", phase: "running"))!.contains("Claude Code holds"))
         XCTAssertTrue(AgentList.note(agent("x", phase: "running", provider: "codex"))!.contains("joins its current turn"))

@@ -25,7 +25,7 @@ Added at the end:
 | --- | --- | --- |
 | Every session on a remote Linux host (`ymuxd`) | [linux-server](rendered/notes/linux-server.md) | [notes/linux-server.md](notes/linux-server.md) |
 | Every session on Pi | the last paragraph of [the Pi worker's](rendered/sessions/worker-pi.md) | [notes/pi.md](notes/pi.md) |
-| Antigravity session on this Mac | the last paragraph of [the Antigravity worker's](rendered/sessions/worker-agy.md) | [notes/agy.md](notes/agy.md) |
+| Antigravity session | the last paragraph of [the Antigravity worker's](rendered/sessions/worker-agy.md) | [notes/agy.md](notes/agy.md) |
 
 ## Guides
 

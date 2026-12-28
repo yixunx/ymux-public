@@ -661,7 +661,7 @@ struct NextWorkspaceView: View {
     private var toolbarLayout: (titleWidth: CGFloat, compactStatus: Bool) {
         let goal = goalHead
         if showsConversationTabs {
-            // The tabs stay; then Clear and ⋯ beside a readable title, or else their overflow chevron.
+            // Keep the tabs, then the conversation actions beside a readable title, or their overflow chevron.
             let available = detailWidth - goalTabsWidth - 48 - (destination?.isManager == true ? (detailWidth > 720 ? 175 : 40) : 0)
             let budget = available >= 160 ? available - 80 : available - 36
             return (min(360, max(20, (budget / 16).rounded(.down) * 16)), false)
@@ -721,7 +721,16 @@ struct NextWorkspaceView: View {
                     }
                 }.help("New conversation (⌘T)").accessibilityLabel("New conversation")
                 let blocker = clearConversationBlocker(.goalManager)
-                clearConversationButton(.goalManager, blocker: blocker)
+                if manager.id == workspaceView.topManager?.id {
+                    clearConversationButton(.goalManager, blocker: blocker)
+                } else {
+                    Button("Close conversation", systemImage: "xmark.circle") {
+                        model.ui.perform { try await model.closeManagerConversation(manager.id) }
+                    }
+                    .labelStyle(.iconOnly)
+                    .help("Close conversation")
+                    .accessibilityLabel("Close conversation")
+                }
                 Menu {
                     ManagerMenu(model: model, manager: manager, clearBlocker: blocker, clear: { clearConversation(.goalManager) }, action: commands.send)
                 } label: { Label("Goal manager", systemImage: "ellipsis.circle") }
@@ -1520,6 +1529,7 @@ struct NextGoalMenu: View {
             }
             Divider()
             Button("Rename…") { GoalActions.present(.rename, model, goal.id) }
+            Button("Copy Link") { GoalActions.copyLink(model, goal.id) }
             Button("Projects…") { GoalActions.present(.projects, model, goal.id) }
             Button("Move under another goal…") { GoalActions.present(.parent, model, goal.id) }
             // Moving the goal to another host (#307).

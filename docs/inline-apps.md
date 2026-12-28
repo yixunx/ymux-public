@@ -1,6 +1,6 @@
 # Inline apps
 
-An agent can show a small interactive app in its reply, so you can answer item by item instead of typing a list ([#356](https://github.com/yixunx/ymux/issues/356)): keep or archive 70 projects, pick the review findings to fix, approve a list of PRs, tune parameters. On the Mac the app runs inline. On iPhone, tap its card in the discussion to open a full-screen pane ([#357](https://github.com/yixunx/ymux/issues/357)). On both devices the app runs in a sandbox with no network and talks to ymux only through `window.ymux`.
+An agent can show a small interactive app in its reply ([#356](https://github.com/yixunx/ymux/issues/356)). For example, you can compare mockups side by side, explore a chart or timeline, adjust parameters in a simulation or decide which of 70 projects to archive. On the Mac the app runs inline. On iPhone, tap its card in the discussion to open a full-screen pane ([#357](https://github.com/yixunx/ymux/issues/357)). On both devices the app runs in a sandbox with no network and talks to ymux only through `window.ymux`.
 
 Where: a goal's discussion (the lead's `ledger_message`), the goal manager's answers and quick chat's answers (on the Mac; the phone has no quick chat). Review threads don't show apps yet.
 

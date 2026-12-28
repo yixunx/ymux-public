@@ -59,7 +59,7 @@ import YmuxMac
         // A result the local goal produced while the app was closed, or a claim that didn't finish, goes on now.
         localTasks?.resumeAll()
         // Remote hosts follow this Mac's Settings → Models (#273). Each host also sends them when it connects.
-        modelSync = local.$state.map(\.settings).removeDuplicates { $0.modelsForRemoteHosts == $1.modelsForRemoteHosts && $0.remotePiModels == $1.remotePiModels }
+        modelSync = local.$state.map(\.settings).removeDuplicates { $0.modelsForRemoteHosts == $1.modelsForRemoteHosts && $0.remotePiModels == $1.remotePiModels && $0.remoteAgyModels == $1.remoteAgyModels }
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] settings in self?.hosts.forEach { $0.syncModelSettings(settings.modelsForRemoteHost($0.config.id)) } }
         freshLeadSync = local.$state.map(\.settings.newBackgroundGoalThreshold).removeDuplicates().dropFirst()

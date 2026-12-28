@@ -90,17 +90,19 @@ extension Snapshot {
 public struct ClientModelSettings: Codable, Equatable {
     public var disabled: [ModelChoice]
     public var enabledPi: [ModelChoice]?
+    public var enabledAgy: [ModelChoice]?
     public var defaultModel: ModelChoice?
-    public init(disabled: [ModelChoice], defaultModel: ModelChoice?, enabledPi: [ModelChoice]? = nil) { self.disabled = disabled; self.defaultModel = defaultModel; self.enabledPi = enabledPi }
+    public init(disabled: [ModelChoice], defaultModel: ModelChoice?, enabledPi: [ModelChoice]? = nil, enabledAgy: [ModelChoice]? = nil) { self.disabled = disabled; self.defaultModel = defaultModel; self.enabledPi = enabledPi; self.enabledAgy = enabledAgy }
 }
 extension Settings {
     /// What this Mac sends its remote hosts (#273): the catalog's choices it doesn't allow,
-    /// and its default. A choice only a host's catalog has isn't in `disabled`, so it stays on there.
+    /// and its default. A choice only a host's catalog has stays on there except for Pi and agy.
     public var modelsForRemoteHosts: ClientModelSettings {
-        let choices = (modelCatalog ?? []).filter { $0.provider != .agy }.flatMap(\.choices)
-        let allowed = Set(allowedModels ?? choices.filter { $0.provider != .pi })
-        return ClientModelSettings(disabled: choices.filter { !allowed.contains($0) }, defaultModel: defaultModel?.provider == .agy ? nil : defaultModel,
-                                   enabledPi: choices.filter { $0.provider == .pi && allowed.contains($0) })
+        let choices = (modelCatalog ?? []).flatMap(\.choices)
+        let allowed = Set(allowedModels ?? choices.filter { $0.provider != .pi && $0.provider != .agy })
+        return ClientModelSettings(disabled: choices.filter { !allowed.contains($0) }, defaultModel: defaultModel,
+                                   enabledPi: choices.filter { $0.provider == .pi && allowed.contains($0) },
+                                   enabledAgy: choices.filter { $0.provider == .agy && allowed.contains($0) })
     }
 }
 extension Settings {
@@ -109,6 +111,9 @@ extension Settings {
         let local = Set((modelCatalog ?? []).filter { $0.provider == .pi }.map(\.model))
         let hostOnly = (remotePiModels?[id] ?? []).filter { $0.provider == .pi && !local.contains($0.model) }
         result.enabledPi = Array(Set((result.enabledPi ?? []) + hostOnly)).sorted { $0.id < $1.id }
+        let localAgy = Set((modelCatalog ?? []).filter { $0.provider == .agy }.flatMap(\.choices))
+        let agy = (remoteAgyModels?[id] ?? []).filter { $0.provider == .agy && !localAgy.contains($0) }
+        result.enabledAgy = Array(Set((result.enabledAgy ?? []) + agy)).sorted { $0.id < $1.id }
         return result
     }
 }
@@ -224,8 +229,8 @@ extension Coordinator {
                 if let problem = providerProblem(.agy) { failures.append(problem) }
             }
         }
-        // On a host, the Mac's Pi opt-ins take precedence over its local allowlist.
-        let allowed = Set(state.settings.allowedModels ?? []).union(state.settings.clientModels?.enabledPi ?? [])
+        // On a host, the Mac's Pi and Antigravity opt-ins take precedence over its local allowlist.
+        let allowed = Set(state.settings.allowedModels ?? []).union(state.settings.clientModels?.enabledPi ?? []).union(state.settings.clientModels?.enabledAgy ?? [])
         let previouslyAllowed = availableModelChoices.filter { allowed.contains($0) }
         state.settings.modelCatalog = catalog
         do { try persist("models.refreshed") } catch { failures.append(error.localizedDescription) }
@@ -287,9 +292,8 @@ extension WorkspaceView {
     }
     func resolveModel(_ requested: ModelChoice?) throws -> ModelChoice? {
         // A remote host follows its Mac's default when it can run it (#273), else its own.
-        if requested == nil, let preferred = state.settings.clientModels?.defaultModel, preferred.provider != .agy, availableModelChoices.contains(preferred) { return preferred }
+        if requested == nil, let preferred = state.settings.clientModels?.defaultModel, availableModelChoices.contains(preferred) { return preferred }
         if let choice = requested ?? state.settings.defaultModel {
-            if choice.provider == .agy, isRemote { throw YmuxError.message(AgyCatalog.localOnly) }
             guard availableModelChoices.contains(choice) else {
                 throw YmuxError.message((requested == nil ? "The default model, \(choice.label), " : choice.label + " ") + unavailableReason(choice) + ". Choose an enabled model and supported effort in Settings → Models.")
             }

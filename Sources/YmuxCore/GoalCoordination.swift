@@ -64,7 +64,7 @@ import Foundation
     /// Creation is persisted with a binding before any RPC. An uncertain candidate
     /// is reused/reconciled rather than creating a second coordinator on retry.
     public func delegateGoal(_ id: String, expectedRevision: Int, caller: String = "human", modelChoice: ModelChoice? = nil) async throws -> String {
-        if modelChoice?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.localOnly) }
+        if modelChoice?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.helperUnavailable) }
         guard let goal = state.goals?.first(where: { $0.id == id }), caller == "human" || caller == goal.managerID || caller == goal.originManagerID else { throw YmuxError.message("Choose a goal you own or delegated") }
         if let assigned = state.sessions.first(where: { $0.id == goal.managerID && $0.coordinatorGoalID == id && !$0.archived }) {
             guard assigned.coordinatorGeneration == goal.coordinatorGeneration else { throw YmuxError.message("Coordinator generation needs reconciliation") }

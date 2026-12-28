@@ -1,20 +1,12 @@
 import Foundation
+import YmuxProtocol
 
 extension Goal {
     var inferredWorkState: GoalWorkState {
         !humanActions.isEmpty ? .human : !checks.isEmpty ? .external : .agent
     }
 
-    var discussionLink: String { Self.markdownLink(title: title, id: id) }
-    /// A markdown link that opens a goal's discussion on whichever host has it.
-    /// Only what Markdown would read is escaped, so agents copy a plain title. Brackets are
-    /// entities: `\[…\]`, like `\(…\)`, is math in a discussion (#317).
-    static func markdownLink(title: String, id: String) -> String {
-        let label = title.split(whereSeparator: \.isNewline).joined(separator: " ")
-            .replacingOccurrences(of: #"([\\`*_<>~&$|])"#, with: #"\\$1"#, options: .regularExpression)
-            .replacingOccurrences(of: "[", with: "&#91;").replacingOccurrences(of: "]", with: "&#93;")
-        return "[\(label)](ymux://goal?id=\(id))"
-    }
+    var discussionLink: String { GoalReference.markdownLink(title: title, id: id) }
 }
 
 public enum GoalWorkState: String, CaseIterable {
@@ -53,7 +45,7 @@ public enum GoalWorkState: String, CaseIterable {
     }
     /// Shared creation for the composer, host API, scheduled runs and side goals.
     @discardableResult func createGoal(title: String, detail: String, projectIDs: [String], workState: GoalWorkState = .agent, humanAction: String = "", modelChoice: ModelChoice? = nil, newProject: Bool = false, consumingDraft: NewGoalDraft? = nil, id: String? = nil, background: Bool, spunOffFrom: String? = nil) throws -> Goal {
-        if (modelChoice ?? state.settings.defaultModel)?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.localOnly) }
+        if (modelChoice ?? state.settings.defaultModel)?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.helperUnavailable) }
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, title.count <= 200, detail.count <= 8000, humanAction.count <= 2000 else { throw YmuxError.message("Use a title of 1–200 characters and context up to 8000 characters, and an action up to 2000 characters") }
         let projects = try validatedGoalProjects(projectIDs)
@@ -301,7 +293,7 @@ public enum GoalWorkState: String, CaseIterable {
         let oldOwner = state.sessions.first { $0.id == goal.managerID }
         let replacing = oldOwner?.coordinatorGoalID == goal.id
         let wanted = replacing ? goal.ownerReplacementModelChoice ?? oldOwner?.modelChoice ?? goal.ownerModelChoice : goal.ownerModelChoice
-        if wanted?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.localOnly) }
+        if wanted?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.helperUnavailable) }
         // Before the provider's models are known (a first launch), there's nothing to judge it by.
         guard let wanted, !availableModelChoices.contains(wanted),
               (state.settings.modelCatalog ?? []).contains(where: { $0.provider == wanted.provider }) else { return (wanted, nil) }
@@ -325,7 +317,7 @@ public enum GoalWorkState: String, CaseIterable {
     /// (or `modelChoice`), moves its reports and inbox, and archives it. Work state,
     /// human actions and the discussion are unchanged.
     public func replaceGoalOwner(_ id: String, expectedRevision: Int, caller: String = "human", modelChoice: ModelChoice? = nil) throws {
-        if modelChoice?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.localOnly) }
+        if modelChoice?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.helperUnavailable) }
         guard let i = state.goals?.firstIndex(where: { $0.id == id }), let goal = state.goals?[i],
               caller == "human" || caller == goal.originManagerID || view.goalManager(caller) != nil else { throw YmuxError.message("Choose a goal you own or delegated") }
         guard goal.automaticOwner == true, goalIsEffectivelyActive(goal) else { throw YmuxError.message("Only an active goal with an automatic lead can have its lead replaced") }

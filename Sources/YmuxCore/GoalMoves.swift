@@ -111,7 +111,6 @@ extension WorkspaceView {
     /// Why the tree can't move now, in the user's words.
     func moveBlockers(_ goals: [Goal], _ sessions: [Session]) -> [String] {
         var blockers: [String] = []
-        if goals.contains(where: \.usesAgy) || sessions.contains(where: \.hasAgyHistory) { blockers.append(AgyCatalog.noMove) }
         if let mark = goals.first?.move { blockers.append(mark.stage == .moved ? "This goal already moved to \(mark.peerName)." : "This goal is already moving.") }
         let ids = Set(sessions.map(\.id))
         for goal in goals where !goal.managerID.isEmpty {
@@ -163,10 +162,11 @@ extension WorkspaceView {
         let box = GoalMovePackage.GoalsBox(goals)
         let checkouts = await Task.detached(priority: .userInitiated) { GoalMovePackage.checkoutPaths(box.goals).map { GoalMoveGit.inspect($0) } }.value
         let projects = Array(Set(goals.flatMap { $0.projectIDs ?? [] }.map { URL(fileURLWithPath: $0).lastPathComponent })).sorted()
-        let providers = Array(Set(sessions.flatMap { [$0.provider.rawValue] + ($0.conversationHistory ?? []).map(\.provider.rawValue) })).sorted()
+        var providers = Set(sessions.flatMap { [$0.provider.rawValue] + ($0.conversationHistory ?? []).map(\.provider.rawValue) })
+        if goals.contains(where: \.usesAgy) { providers.insert(AgentProvider.agy.rawValue) }
         let blockers = moveBlockers(goals, sessions)
         return HostAPI.MovePreflight(goalID: goalID, goalTitles: goals.map(\.title), sessionCount: sessions.filter { !$0.archived }.count, running: running,
-                                     checkouts: checkouts, projects: projects, providers: providers, blockers: blockers)
+                                     checkouts: checkouts, projects: projects, providers: providers.sorted(), blockers: blockers)
     }
 
     // MARK: Source

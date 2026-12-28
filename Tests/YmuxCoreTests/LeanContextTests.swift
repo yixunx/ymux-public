@@ -46,12 +46,12 @@ import YmuxProtocol
 
     func testTheInlineAppSpecIsntInEveryTurn() {
         let roles = [session(manager: true, model: codex), session(manager: true, model: claude), session(manager: true, goal: "G1", model: claude),
-                     session(manager: true, goal: "G1", model: codex), quickChat(claude), quickChat(codex)]
+                     session(manager: true, goal: "G1", model: codex), session(manager: true, model: claude) { $0.parentID = "front" }, quickChat(claude), quickChat(codex)]
         for s in roles {
             let text = Coordinator.instructions(for: s)
             for part in appSpec { XCTAssertFalse(text.contains(part), "\(part) in \(s.isQuickChat ? "quick chat" : s.coordinatorGoalID == nil ? "goal manager" : "lead")") }
             XCTAssertTrue(text.contains("ymux_guide") && text.contains("inline_apps"), text)
-            XCTAssertTrue(text.contains("many items one by one"), "when an app fits stays in the instructions")
+            XCTAssertTrue(text.contains("explore a chart") && text.contains("approve items one by one"), "apps can explain something or collect choices")
         }
         let ledger = ledgerMessageDescription()
         for part in appSpec { XCTAssertFalse(ledger.contains(part), part) }
@@ -169,7 +169,8 @@ import YmuxProtocol
         XCTAssertTrue(lead.contains("ymux_update_goal's description has the format"))
         XCTAssertTrue(lead.contains("git worktree add --detach <path> FETCH_HEAD"))
         XCTAssertFalse(lead.contains("ymux_guide"))
-        for s in [session(manager: true, model: codex, revision: old), quickChat(codex, revision: old)] {
+        let subordinate = session(manager: true, model: codex, revision: old) { $0.parentID = "front" }
+        for s in [session(manager: true, model: codex, revision: old), subordinate, quickChat(codex, revision: old)] {
             let text = Coordinator.instructions(for: s)
             XCTAssertTrue(text.contains("setState") && !text.contains("ymux_guide"), text)
         }

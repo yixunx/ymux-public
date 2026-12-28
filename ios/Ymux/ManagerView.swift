@@ -3,8 +3,8 @@ import YmuxProtocol
 
 /// The Manager tab (#280): the Mac's goal manager page on the phone, laid out as a goal is
 /// (`GoalView`). Its discussion, a reply box that messages the goal manager (or steers it
-/// while it works), and Clear in the toolbar and its ⋯ menu, which starts the goal manager a new
-/// conversation; the Mac keeps the old one in Past Sessions (#479). Shown when the Mac lists `managerDiscussion`.
+/// while it works). The toolbar clears the oldest conversation or closes any other one.
+/// The Mac keeps discussions with messages in Past Sessions (#479).
 struct ManagerView: View {
     let model: AppModel
     @State private var draft = ""
@@ -89,10 +89,17 @@ struct ManagerView: View {
                             Button { change(.new) } label: { Label("New Conversation", systemImage: "plus") }
                                 .accessibilityIdentifier("managerNew").disabled(!canChange)
                         }
-                        Button(action: clearConversation) { Label("Clear conversation", systemImage: "eraser") }
-                            .labelStyle(.iconOnly)
-                            .accessibilityIdentifier("managerClear")
-                            .disabled(clearBlocker != nil)
+                        if multiple, manager.sessionID != model.managers.first?.sessionID {
+                            Button("Close conversation", systemImage: "xmark.circle") { change(.close(manager.sessionID)) }
+                                .labelStyle(.iconOnly)
+                                .accessibilityIdentifier("managerCloseToolbar")
+                                .disabled(!canChange)
+                        } else {
+                            Button(action: clearConversation) { Label("Clear conversation", systemImage: "eraser") }
+                                .labelStyle(.iconOnly)
+                                .accessibilityIdentifier("managerClear")
+                                .disabled(clearBlocker != nil)
+                        }
                         Menu {
                             Button("Clear Goal Manager", action: clearConversation)
                                 .disabled(clearBlocker != nil)

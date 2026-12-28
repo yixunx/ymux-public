@@ -12,7 +12,7 @@ import Musl
 enum AgyConfiguration {
     static let hook = #"if [ -n "$YMUX_AGY_CONNECTION" ] && [ -x "$YMUX_AGY_HELPER" ]; then exec "$YMUX_AGY_HELPER" hook; else printf '{}\n'; fi"#
     static let server = #"if [ -n "$YMUX_AGY_CONNECTION" ] && [ -x "$YMUX_AGY_HELPER" ]; then exec "$YMUX_AGY_HELPER" mcp; fi"#
-    static let status = #"exec "$YMUX_AGY_HELPER" status"#
+    static let status = #"exec "$YMUX_AGY_HELPER" agy-status"#
 
     // Commands and options can change between builds. The helper variable is
     // shared by Dev and production and distinguishes our entries from a namesake.
@@ -32,16 +32,17 @@ enum AgyConfiguration {
     static func install(in directory: URL, names: [String]) throws {
         let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        #if os(macOS)
-        // Serialize concurrent launches across both apps, without leaving a lock file.
+        // Serialize concurrent launches on either host, without leaving a lock file.
         let fd = open(directory.path, O_RDONLY)
         guard fd >= 0 else { throw YmuxError.message("Can't open the Antigravity config directory.") }
         defer { close(fd) }
         guard flock(fd, LOCK_EX) == 0 else { throw YmuxError.message("Can't lock the Antigravity config directory.") }
-        #endif
         let command: Object = ["command": hook, "timeout": 5]
+        // Observe calls for approval notices. Only role-checked ymux names
+        // can receive auto_approve in agyRequest.
+        let toolHooks: [Object] = [["matcher": ".*", "hooks": [command]]]
         let events: Object = ["SessionStart": [command], "PreInvocation": [command], "Stop": [command],
-                              "PreToolUse": [["matcher": "^mcp_ymux_ymux_.*$", "hooks": [command]] as Object]]
+                              "PreToolUse": toolHooks, "PostToolUse": toolHooks]
         let tools = Dictionary(uniqueKeysWithValues: Set(names).map { ($0, ["eager": true]) })
         let mcp: Object = ["command": "/bin/sh", "args": ["-c", server], "timeoutSeconds": 86400, "tools": tools]
         // Validate both before writing either. An unrelated entry named ymux belongs to the user.
