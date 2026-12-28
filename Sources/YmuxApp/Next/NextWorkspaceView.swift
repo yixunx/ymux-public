@@ -481,7 +481,9 @@ struct NextWorkspaceView: View {
                 let pending = inbox.session?.pending
                 let pendingAction = pending?.goalID == id && pending?.completes == true ? pending?.action : nil
                 NextGoalPage(model: pageModel, terminals: terminals, goalID: id, tab: $tab,
-                             discussionReveal: $discussionReveal, pendingDoneAction: pendingAction).id(ObjectIdentifier(pageModel))
+                             discussionReveal: $discussionReveal, pendingDoneAction: pendingAction)
+                    .environment(\.inboxItemID, inboxItemOnPage ? inbox.current?.id : nil)
+                    .id(ObjectIdentifier(pageModel))
             case .review(let goalID, let guideID):
                 NextReviewItemPage(model: pageModel, goalID: goalID, guideID: guideID).id(guideID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1111,26 +1113,35 @@ struct NextWorkspaceView: View {
     }
     /// What the window shows, for the card while its item is paused.
     private var inboxPageTitle: (title: String, goal: String?) { (title, review?.goal.title) }
-    /// Opens an item where it's handled: an action's reply box, the question in its agent, the review.
+    /// Open requests for reading. Reply and the Needs-you shortcut outside Inbox still go straight to the editor.
     private func showInboxItem(_ item: InboxItem) {
+        func read(_ goalID: String) {
+            openDiscussion(goalID)
+            commands.keyboard.focus(.discussion)
+        }
         // One that's over is only shown: nothing is staged to answer it.
         let over = inbox.current?.id == item.id && inbox.session?.currentOutcome != nil
         switch item.kind {
-        case .action(let goalID, _) where over: openDiscussion(goalID)
+        case .action(let goalID, _) where over: read(goalID)
         case .attention(let session, _) where over:
-            if let goalID = inbox.host(item)?.view.pageGoalID(ofSession: session) { openDiscussion(goalID) }
+            if let goalID = inbox.host(item)?.view.pageGoalID(ofSession: session) { read(goalID) }
             else if item.hostID == nil { openSession(session, attention: nil) }
-        case .action(let goalID, let action): openRequest(goalID, action: action)
+        case .action(let goalID, let action):
+            stageRequest(goalID, action: action)
+            revealInboxRequest(goalID, action: action)
+            read(goalID)
         case .attention(let session, let id):
             if let hostID = item.hostID { openRemoteSession(session, on: hostID, attention: id) } else { openSession(session, attention: id) }
-        case .localTask(let goalID, let taskID): openLocalTask(goalID, taskID)
-        case .problem(let goalID, _): openDiscussion(goalID)
+        case .localTask(let goalID, let taskID):
+            LocalTaskDisclosure.shared.expanded = taskID
+            read(goalID)
+        case .problem(let goalID, _): read(goalID)
         case .review(_, let guideID, _): openInboxReview(item, guideID)
         // The first time it's the discussion, where the lead says what they are: no review is chosen
         // for the user, and none is marked seen.
         case .reviews(let goalID, _):
             if let guide = inbox.session?.lastViewedReview(item) { openInboxReview(item, guide) }
-            else { openDiscussion(goalID); commands.keyboard.focus(.discussion) }
+            else { read(goalID) }
         }
     }
     /// Opens a review of the item where the user left off, or on what its lead asks or replied.
@@ -1157,10 +1168,9 @@ struct NextWorkspaceView: View {
     private func openRequest(_ goalID: String, action: String) {
         stageRequest(goalID, action: action)
         revealInboxRequest(goalID, action: action)
-        goalTabs.shown(goalID, tab: GoalTab.discussion.rawValue)
-        tab = .discussion
-        if destination != .goal(goalID) { destination = .goal(goalID) }
-        else if workspace.isActive { NotificationCenter.default.post(name: .composerReply, object: goalID) }
+        let alreadyOpen = destination == .goal(goalID)
+        openDiscussion(goalID)
+        if alreadyOpen, workspace.isActive { NotificationCenter.default.post(name: .composerReply, object: goalID) }
         commands.keyboard.focus(.reply)
     }
     /// In a card that lists the goal's requests (#399), the page goes to the message that posted the chosen one.

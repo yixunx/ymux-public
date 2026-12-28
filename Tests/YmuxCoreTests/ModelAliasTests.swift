@@ -109,8 +109,8 @@ final class ModelAliasTests: XCTestCase {
         // Opus 5.5 and Sonnet 5.5 stay (Quick chat and the allowlist name them); Haiku's max is gone.
         try answer(newRows)
         let problems = await c.refreshModelCatalogReportingFailures()
-        let digestProblem = "Scheduled goal “Weekly digest” uses Claude Code · claude-haiku-5-5 · max, which no longer supports effort max. Choose another model in Scheduled."
-        XCTAssertEqual(problems, [digestProblem, "Allowed model Claude Code · claude-haiku-5-5 (max) is no longer offered. Enable another in Settings → Models."])
+        let digestProblem = "Scheduled goal “Weekly digest” is set to Claude Code · claude-haiku-5-5 · max, which no longer supports effort max. Choose another model or effort in Scheduled."
+        XCTAssertEqual(problems, ["Claude Code · claude-haiku-5-5 is still available. It no longer supports max. Remaining efforts are low, medium, and high. Scheduled goal “Weekly digest” is set to max. Choose another model or effort in Scheduled."])
         XCTAssertEqual(c.errorMessage, problems.joined(separator: "\n"), "shown with the existing refresh alert")
         XCTAssertTrue(models(c).contains("claude-sonnet-5-5 (retained)"), "the allowlist names it, so it stays")
 
@@ -127,7 +127,7 @@ final class ModelAliasTests: XCTestCase {
         try answer(newRows.dropLast() + [row("haiku", "claude-haiku-5-5", ["low"])])
         let results = await c.refreshModelCapabilities()
         XCTAssertEqual(results.map(\.id), ["local"]); XCTAssertEqual(results.first?.outcome, .failed)
-        XCTAssertEqual(try XCTUnwrap(results.first).message, "This Mac: Allowed model Claude Code · claude-haiku-5-5 (medium, high) is no longer offered. Enable another in Settings → Models.")
+        XCTAssertEqual(try XCTUnwrap(results.first).message, "This Mac: Claude Code · claude-haiku-5-5 is still available. It no longer supports medium and high. The remaining effort is low. No action needed.")
     }
 
     /// Any provider: a Codex default the catalog lost, a turned-off Quick chat model, and allowed
@@ -141,13 +141,62 @@ final class ModelAliasTests: XCTestCase {
         c.state.settings.defaultModel = ModelChoice(provider: .codex, model: "gpt-old", effort: "low")
         c.state.settings.quickChatModel = ModelChoice(provider: .codex, model: "gpt-new", effort: "high")
         XCTAssertEqual(c.view.modelSettingProblems, [
-            "The default model, Codex · gpt-old · low, is no longer offered by Codex. Choose another in Settings → Models.",
-            "The Quick chat model, Codex · gpt-new · high, isn't enabled in Settings → Models, so Quick chat uses the default. Choose another in Quick chat.",
+            "The default model is set to Codex · gpt-old · low, which is no longer offered by Codex. Choose a new default in Settings → Models.",
+            "Quick chat is set to Codex · gpt-new · high, which isn't enabled in Settings → Models. Choose another model or effort in Quick chat or keep using the default.",
         ])
-        XCTAssertEqual(Coordinator.droppedAllowedModels(gone.choices + [ModelChoice(provider: .codex, model: "gpt-new", effort: "low")], before: [kept, gone], after: [kept]),
-                       ["Allowed model Codex · gpt-old (low) is no longer offered. Enable another in Settings → Models."])
+        XCTAssertEqual(c.view.modelProblems(dropped: gone.choices), [
+            c.view.modelSettingProblems[1],
+            "Codex · gpt-old is no longer offered. You had enabled low. The default model is set to low. Choose a new default in Settings → Models."
+        ])
         // A lead that falls back to the default says which model is missing, not that Codex is.
         XCTAssertThrowsError(try c.resolveModel(nil)) { XCTAssertTrue($0.localizedDescription.hasPrefix("The default model, Codex · gpt-old · low, is no longer offered by Codex."), $0.localizedDescription) }
+    }
+
+    /// #504: a remaining effort, a disabled schedule and a finished goal don't use the lost choice.
+    @MainActor func testOnlyTheRemovedEffortMatters() throws {
+        let (c, root, _) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let flash = ModelCapability(provider: .pi, model: "google/gemini-flash-latest", name: "", efforts: ["low", "medium", "high"], defaultEffort: "medium", isDefault: false)
+        let minimal = ModelChoice(provider: .pi, model: flash.model, effort: "minimal")
+        c.state.settings.modelCatalog = [flash]
+        c.state.settings.allowedModels = [minimal] + flash.choices
+        c.state.settings.defaultModel = flash.choices[0]
+        var paused = ScheduledGoal(schedule: GoalRepeat(kind: .daily, start: Date()))
+        paused.enabled = false; paused.modelChoice = minimal
+        c.state.scheduledGoals = [paused]
+        var goal = Goal(managerID: "", title: "Check build")
+        goal.status = "done"; goal.ownerModelChoice = minimal
+        c.state.goals = [goal]
+        let change = "Pi · google/gemini-flash-latest is still available. It no longer supports minimal. Remaining efforts are low, medium, and high."
+        XCTAssertEqual(c.view.modelProblems(dropped: [minimal]), [change + " No action needed."])
+
+        goal.status = "active"
+        var lead = Session(projectID: "p", title: "Lead", workspace: "/tmp")
+        lead.coordinatorGoalID = goal.id; goal.managerID = lead.id
+        lead.modelChoice = flash.choices[1]
+        c.state.sessions = [lead]; c.state.goals = [goal]
+        XCTAssertEqual(c.view.modelProblems(dropped: [minimal]), [change + " No action needed."], "the lead changed its original choice")
+        c.state.goals?[0].ownerReplacementModelChoice = minimal
+        XCTAssertEqual(c.view.modelProblems(dropped: [minimal]), [
+            change + " Goal “Check build” requests minimal for its lead. The next lead will use the default (Pi · google/gemini-flash-latest · low). Change the default in Settings → Models if needed."
+        ])
+        c.state.goals?[0].ownerReplacementModelChoice = nil
+        c.state.sessions[0].modelChoice = minimal
+        c.state.settings.quickChatModel = minimal; c.state.settings.sideChatModel = minimal
+        XCTAssertEqual(c.view.modelProblems(dropped: [minimal]), [
+            change + " Quick chat is set to minimal. Choose another model or effort in Quick chat or keep using the default."
+                + " Ask aside is set to minimal. Choose another model or effort in Ask aside or keep using the default."
+                + " Goal “Check build” requests minimal for its lead. Use Change model… on the lead to select another model or effort."
+        ])
+    }
+
+    @MainActor func testLastModelDisappearsWithOrWithoutAReference() throws {
+        let (c, root, _) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        c.state.settings.modelCatalog = []
+        let lost = ModelChoice(provider: .codex, model: "old", effort: "")
+        let change = "Codex · old is no longer offered. You had enabled default effort."
+        XCTAssertEqual(c.view.modelProblems(dropped: [lost]), [change + " No action needed."])
+        c.state.settings.defaultModel = lost
+        XCTAssertEqual(c.view.modelProblems(dropped: [lost]), [change + " The default model is set to default effort. Choose a new default in Settings → Models."])
     }
 
     // MARK: 3. A Claude turn's API error

@@ -797,6 +797,11 @@ struct TriggerWaitingRow: View {
     }
 }
 
+extension EnvironmentValues {
+    /// The request on this page, in either the Inbox card or the compact bar.
+    @Entry var inboxItemID: String? = nil
+}
+
 /// One composer per goal. The target chip makes the routing explicit: the
 /// discussion (recorded, read by the lead agent) or a direct message to one agent.
 /// It doesn't observe the coordinator; its parts that show live agent state do.
@@ -805,6 +810,7 @@ struct NextComposer: View, Equatable {
     private var workspaceView: WorkspaceView { model.view }
     @Environment(\.workspaceTheme) private var theme
     let goalID: String
+    @Environment(\.inboxItemID) private var inboxItemID
     let replyRequest: Int
     let fontSize: Double
     @State private var discussion = ComposerState()
@@ -825,7 +831,7 @@ struct NextComposer: View, Equatable {
         a.goalID == b.goalID && a.replyRequest == b.replyRequest && a.fontSize == b.fontSize && a.model === b.model
     }
     private var current: ComposerState { target == nil ? discussion : direct }
-    private var expanded: Bool { focused || holdsLayout || !current.isEmpty || preview }
+    private var expanded: Bool { focused || holdsLayout || preview || (inboxItemID == nil && !current.isEmpty) }
     var body: some View {
         let current = current
         VStack(alignment: .leading, spacing: 6) {
@@ -857,6 +863,20 @@ struct NextComposer: View, Equatable {
                     }
                 }
                 .frame(height: expanded ? nil : max(30, fontSize * 1.4 + 10))
+                .overlay {
+                    // A multiline draft would leave a clipped line in the short editor.
+                    // Keep the real editor underneath for a single click or ⌘R.
+                    if !expanded, !current.isEmpty {
+                        HStack(spacing: 8) {
+                            Text("Draft").font(.caption).foregroundStyle(theme.attentionColor).fixedSize()
+                            Text(verbatim: current.text).font(.system(size: fontSize)).lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .background(theme.surfaceColor)
+                        .allowsHitTesting(false)
+                    }
+                }
                 .padding(inset)
                 .background(RoundedRectangle(cornerRadius: 8).fill(theme.surfaceColor))
                 .overlay(ReplyBoxBorder(focused: focused))
@@ -875,6 +895,10 @@ struct NextComposer: View, Equatable {
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
         .onAppear { load() }
+        // The editor stays mounted when Inbox opens on this goal or chooses another of its requests.
+        .onChange(of: inboxItemID) { _, item in
+            if item != nil { load(); target = nil; preview = false }
+        }
         .onChange(of: replyRequest) { _, _ in load(); target = nil; preview = false; focused = true }
         // Opening an empty reply box answers the goal's first open request (#228);
         // ⌘R moves on to the next, and × stops replying to it.
@@ -1023,6 +1047,7 @@ extension EditorPaste {
 /// is what was typed; only a replacement from outside (a sent reply, an attachment, a
 /// restored draft) re-renders the editor to show different text.
 struct ComposerEditor: View {
+    @Environment(\.inboxItemID) private var inboxItemID
     @Environment(\.workspaceKeyboard) private var keyboard
     @Environment(\.workspaceTheme) private var theme
     let state: ComposerState
@@ -1043,7 +1068,7 @@ struct ComposerEditor: View {
     private func setFocus(_ value: Bool) {
         // Losing focus can grow the discussion viewport and move its contents
         // between mouseDown and mouseUp. Hold only the layout, not focus.
-        if !value, focused, state.isEmpty, let window = keyboard?.window as? MouseGestureWindow,
+        if !value, focused, state.isEmpty || inboxItemID != nil, let window = keyboard?.window as? MouseGestureWindow,
            window.afterMouseGesture({ holdsLayout = false }) {
             holdsLayout = true
         }

@@ -19,7 +19,8 @@ public struct ModelChoice: Codable, Hashable, Identifiable, Sendable {
     public var model: String
     public var effort: String
     public var id: String { "\(provider.rawValue)/\(model)/\(effort)" }
-    public var label: String { "\(provider.title) · \(model) · \(effort.isEmpty ? "default effort" : effort)" }
+    fileprivate var effortLabel: String { effort.isEmpty ? "default effort" : effort }
+    public var label: String { "\(provider.title) · \(model) · \(effortLabel)" }
     public var shortLabel: String { "\(model) · \(effort.isEmpty ? "default" : effort)" }
     public init(provider: AgentProvider, model: String, effort: String) { self.provider = provider; self.model = model; self.effort = effort }
 }
@@ -211,29 +212,24 @@ extension Coordinator {
             // A successful empty registry means no Pi provider is configured yet.
             catalog.removeAll { $0.provider == .pi }
         } catch { failures.append("Pi: \(error.localizedDescription)") }
-        let before = state.settings.modelCatalog ?? []
+        // On a host, the Mac's Pi opt-ins take precedence over its local allowlist.
+        let allowed = Set(state.settings.allowedModels ?? []).union(state.settings.clientModels?.enabledPi ?? [])
+        let previouslyAllowed = availableModelChoices.filter { allowed.contains($0) }
         state.settings.modelCatalog = catalog
         do { try persist("models.refreshed") } catch { failures.append(error.localizedDescription) }
         // Settings that name a model the catalog lost, said now rather than when a lead fails (#503).
-        let problems = view.modelSettingProblems + Self.droppedAllowedModels(state.settings.allowedModels ?? [], before: before, after: catalog)
+        let offered = Set(catalog.flatMap(\.choices))
+        let dropped = previouslyAllowed.filter { !offered.contains($0) }
+        let problems = view.modelProblems(dropped: dropped)
         // Each refresh (every launch and reconnect) finds them again: the alert repeats only what's new.
         let unseen = problems.filter { !shownModelProblems.contains($0) }
+        // The next refresh has no drop to report. Don't repeat its actions as standalone problems.
         shownModelProblems = Set(problems)
+        if !dropped.isEmpty { shownModelProblems.formUnion(view.modelSettingProblems) }
         if !failures.isEmpty || !unseen.isEmpty { errorMessage = (failures + unseen).joined(separator: "\n") }
         // A goal whose lead couldn't start may start now (#503).
         for goal in state.goals ?? [] where goal.status != "done" && goal.ownerSetupError != nil && goal.automaticOwner == true { scheduleGoalWork(goal.id) }
         return failures + problems
-    }
-    /// Allowed choices the refresh took out of the catalog, by model.
-    nonisolated static func droppedAllowedModels(_ allowed: [ModelChoice], before: [ModelCapability], after: [ModelCapability]) -> [String] {
-        let had = Set(before.flatMap(\.choices)), has = Set(after.flatMap(\.choices))
-        let dropped = allowed.filter { had.contains($0) && !has.contains($0) }
-        var models: [String] = []
-        for choice in dropped where !models.contains(choice.provider.title + " · " + choice.model) { models.append(choice.provider.title + " · " + choice.model) }
-        return models.map { model in
-            let efforts = dropped.filter { $0.provider.title + " · " + $0.model == model }.map { $0.effort.isEmpty ? "default effort" : $0.effort }
-            return "Allowed model \(model) (\(efforts.joined(separator: ", "))) is no longer offered. Enable another in Settings → Models."
-        }
     }
     func loadCodexModelCatalog() async throws -> [ModelCapability] {
         var rows: [Object] = []; var cursor: String?; var seen: Set<String> = []
@@ -301,16 +297,71 @@ extension WorkspaceView {
     }
     /// Model settings that name a choice that can't start work (#503): the default, Quick chat and
     /// Ask aside models, and scheduled goals. Each says what to change.
-    public var modelSettingProblems: [String] {
-        let available = Set(availableModelChoices)
-        guard !(state.settings.modelCatalog ?? []).isEmpty else { return [] }
+    public var modelSettingProblems: [String] { modelProblems(dropped: []) }
+
+    /// Fold each affected setting into the notice for the exact choice it lost (#504).
+    /// An empty first catalog tells us nothing, but losing the last known model does.
+    func modelProblems(dropped: [ModelChoice]) -> [String] {
+        let settings = state.settings, catalog = settings.modelCatalog ?? []
+        guard !catalog.isEmpty || !dropped.isEmpty else { return [] }
+        let available = Set(availableModelChoices), lost = Set(dropped)
         var problems: [String] = []
-        let settings = state.settings
-        if let choice = settings.defaultModel, !available.contains(choice) { problems.append("The default model, \(choice.label), \(unavailableReason(choice)). Choose another in Settings → Models.") }
-        if let choice = settings.quickChatModel, !available.contains(choice) { problems.append("The Quick chat model, \(choice.label), \(unavailableReason(choice)), so Quick chat uses the default. Choose another in Quick chat.") }
-        if let choice = settings.sideChatModel, !available.contains(choice) { problems.append("The Ask aside model, \(choice.label), \(unavailableReason(choice)), so Ask aside uses the default. Choose another in Ask aside.") }
+        var actions: [(choice: ModelChoice, text: String)] = []
+        func check(_ choice: ModelChoice?, _ subject: String, _ action: String) {
+            guard let choice, !available.contains(choice) else { return }
+            if lost.contains(choice) {
+                actions.append((choice, "\(subject) is set to \(choice.effortLabel). \(action)"))
+            } else if !catalog.isEmpty {
+                problems.append("\(subject) is set to \(choice.label), which \(unavailableReason(choice)). \(action)")
+            }
+        }
+        check(settings.defaultModel, "The default model", "Choose a new default in Settings → Models.")
+        check(settings.quickChatModel, "Quick chat", "Choose another model or effort in Quick chat or keep using the default.")
+        check(settings.sideChatModel, "Ask aside", "Choose another model or effort in Ask aside or keep using the default.")
         for goal in state.scheduledGoals ?? [] where goal.enabled {
-            if let choice = goal.modelChoice, !available.contains(choice) { problems.append("Scheduled goal “\(goal.title)” uses \(choice.label), which \(unavailableReason(choice)). Choose another model in Scheduled.") }
+            check(goal.modelChoice, "Scheduled goal “\(goal.title)”", "Choose another model or effort in Scheduled.")
+        }
+        guard !dropped.isEmpty else { return problems }
+        if let choice = settings.clientModels?.defaultModel, lost.contains(choice) {
+            actions.append((choice, "The Mac’s default is set to \(choice.effortLabel). Choose a supported default in Settings → Models on the Mac."))
+        }
+        for goal in state.goals ?? [] where goal.status != "done" {
+            // A lead can change models after the goal was created. Ignore its stale initial choice.
+            let owner = session(goal.managerID)
+            let lead = owner?.coordinatorGoalID == goal.id ? owner?.modelChoice : nil
+            guard let choice = goal.ownerReplacementModelChoice ?? lead ?? goal.ownerModelChoice, lost.contains(choice) else { continue }
+            let action: String
+            if lead == choice && goal.ownerReplacementModelChoice == nil && owner?.archived == false {
+                action = "Use Change model… on the lead to select another model or effort."
+            } else if catalog.contains(where: { $0.provider == choice.provider }), let fallback = defaultModelChoice {
+                action = "The next lead will use the default (\(fallback.label)). Change the default in Settings → Models if needed."
+            } else {
+                action = "Check the provider and choose a supported default in Settings → Models."
+            }
+            actions.append((choice, "Goal “\(goal.title)” requests \(choice.effortLabel) for its lead. \(action)"))
+        }
+        func efforts(_ choices: [ModelChoice]) -> String {
+            let labels = choices.map(\.effortLabel)
+            guard let last = labels.last else { return "none" }
+            if labels.count == 1 { return last }
+            return labels.dropLast().joined(separator: ", ") + (labels.count > 2 ? ", and " : " and ") + last
+        }
+        var reported = Set<String>()
+        for choice in dropped {
+            let name = "\(choice.provider.title) · \(choice.model)"
+            guard reported.insert(name).inserted else { continue }
+            func matches(_ other: ModelChoice) -> Bool { other.provider == choice.provider && other.model == choice.model }
+            let removed = efforts(dropped.filter(matches))
+            let change: String
+            if let model = catalog.first(where: { $0.provider == choice.provider && $0.model == choice.model }) {
+                let remaining = efforts(model.choices)
+                let supported = model.efforts.count == 1 ? "The remaining effort is \(remaining)." : "Remaining efforts are \(remaining)."
+                change = "\(name) is still available. It no longer supports \(removed). \(supported)"
+            } else {
+                change = "\(name) is no longer offered. You had enabled \(removed)."
+            }
+            let steps = actions.filter { matches($0.choice) }.map(\.text)
+            problems.append(change + " " + (steps.isEmpty ? "No action needed." : steps.joined(separator: " ")))
         }
         return problems
     }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.354.0
+
+- **Inbox lets you read before you reply** ([#505](https://github.com/yixunx/ymux/issues/505)). Opening Inbox, or moving to another item or request, used to put the cursor in the reply box and expand it, which took room from the goal's discussion. The discussion now has the focus, and the reply box stays compact. If you have an unsent draft, the box shows **Draft** and its first line. Click the box, click **Reply** or press **⌘R** to start typing.
+
+## 0.353.0
+
+- **Clearer notices when a provider drops a model or effort** ([#504](https://github.com/yixunx/ymux/issues/504)). After a model refresh, ymux said an enabled model "is no longer offered" even when only one of its efforts went away, and always asked you to enable another. Now it says whether the model is still available and which efforts remain, or that the whole model is gone. It also says whether you need to do anything: it names the default, Quick chat, Ask aside, scheduled goal or open goal that used the lost choice and what to change, or says no action is needed.
+
 ## 0.352.0
 
 - **Claude models in use survive a Claude Code release** ([#503](https://github.com/yixunx/ymux/issues/503)). Claude Code lists its models by alias, so when it moved `opus` and `sonnet` to newer models, the older IDs left ymux's model list, and the default model, Quick chat and leads that used them stopped working. ymux now keeps a model that your settings, goals or agents still use, marked "older model" in Settings. If a model or effort in your settings can't be used any more, ymux says so when it refreshes the models. It no longer waits for a lead to fail.

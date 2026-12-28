@@ -133,6 +133,25 @@ import YmuxProtocol
         XCTAssertTrue(result.message.contains("Configured host:")); XCTAssertTrue(result.message.contains("Claude:"))
     }
 
+    func testRemoteWarningsDescribeLostPiEffortsAndModelsEnabledOnTheMac() async throws {
+        let mac = try coordinator(), f = try fixture(mac, name: "Coder")
+        f.host.start(); defer { f.host.stop() }
+        try await wait { f.host.link == .connected }
+        let flash = ModelCapability(provider: .pi, model: "fixture/flash", name: "", efforts: ["minimal", "medium", "high"], defaultEffort: "medium", isDefault: false)
+        f.server.state.settings.modelCatalog = [flash]
+        f.host.syncModelSettings(ClientModelSettings(disabled: [], defaultModel: nil, enabledPi: flash.choices))
+        try await wait { f.server.state.settings.clientModels?.enabledPi == flash.choices }
+        try piCLI(f.server, model: "flash")
+        let warnings = try await f.host.client.refreshModelCapabilities()
+        XCTAssertEqual(warnings, ["Pi · fixture/flash is still available. It no longer supports minimal. Remaining efforts are medium and high. No action needed."])
+        XCTAssertEqual(f.server.errorMessage, warnings.first)
+
+        f.server.state.settings.defaultModel = flash.choices[1]
+        try piCLI(f.server, model: "replacement")
+        let result = await f.host.refreshModels()
+        XCTAssertEqual(result.message, "Coder: Models refreshed with problems: Pi · fixture/flash is no longer offered. You had enabled medium and high. The default model is set to medium. Choose a new default in Settings → Models.")
+    }
+
     func testInstalledPiWithNoConfiguredModelsDoesNotWarn() async throws {
         let mac = try coordinator(), f = try fixture(mac, name: "No Pi login yet")
         f.host.start(); defer { f.host.stop() }
