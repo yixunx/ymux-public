@@ -10,6 +10,10 @@ extension Coordinator {
     /// complete visible transcript remain on disk; secrets/hidden reasoning are
     /// not reconstructed or synthesized between providers.
     public func changeModel(_ id: String, to choice: ModelChoice) async throws {
+        if let session = view.session(id) {
+            if choice.provider == .agy { try validateAgySession(readOnly: session.readOnly) }
+            if session.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.localOnly) }
+        }
         _ = try resolveModel(choice)
         guard canStartWork(provider: choice.provider) else { throw YmuxError.message("Connect the selected provider before changing models") }
         beginWork(id); defer { endWork(id) }
@@ -41,6 +45,29 @@ extension Coordinator {
                 guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { return }
                 state.sessions[i].modelChoice = choice; state.sessions[i].revision += 1
                 do { try persist("session.model_changed") } catch { state.sessions[i] = current; throw error }
+                if current.provider == .agy, !current.isHibernated {
+                    resetAgentProcess(id)
+                    do {
+                        try await ensureTerminalCLI(id)
+                        // On resume 1.6.4 can report an idle placeholder display
+                        // name before the selected model ID and effort arrive.
+                        let deadline = Date().addingTimeInterval(4)
+                        while agySessions[id]?.reportedModel != choice, Date() < deadline, claudeReady.contains(id) {
+                            try await Task.sleep(nanoseconds: 100_000_000)
+                        }
+                        guard view.session(id)?.threadID == current.threadID, agySessions[id]?.reportedModel == choice else {
+                            throw YmuxError.message("Antigravity didn't confirm the requested model on this conversation.")
+                        }
+                    } catch {
+                        if let index = state.sessions.firstIndex(where: { $0.id == id }), state.sessions[index].threadID == current.threadID,
+                           state.sessions[index].activeTurn == nil, state.sessions[index].revision == current.revision + 1 {
+                            resetAgentProcess(id)
+                            state.sessions[index] = current
+                            try persist("agy.model_change_failed")
+                        }
+                        throw error
+                    }
+                }
                 if current.provider == .pi {
                     do {
                         let result = try await claudeCommand(id, operation: "change-model", fields: ["threadId": current.threadID, "model": choice.model, "effort": choice.effort])
@@ -68,7 +95,12 @@ extension Coordinator {
                 if current.provider == .codex { terminals?.stop(id) }
             } else {
                 let transcript: Object
-                if current.provider.terminalHosted {
+                if current.provider == .agy {
+                    let executable = agyExecutable, environment = await loadTerminalEnvironment()
+                    transcript = try await Task.detached {
+                        try AgyCheckpoint.conversation(current, executable: executable, environment: environment)
+                    }.value
+                } else if current.provider.terminalHosted {
                     let result = try await claudeCommand(id, operation: "snapshot")
                     let expected = directory.appendingPathComponent("\(current.provider.rawValue)/\(id)/transcript.json")
                     guard string(result["path"]) == expected.path else { throw YmuxError.message("\(current.provider.title) did not confirm its transcript checkpoint") }
@@ -114,16 +146,15 @@ extension Coordinator {
                 candidate.hibernatedAt = nil; candidate.activity = "Idle"; candidate.revision += 1; candidate.updatedAt = Date()
                 state.sessions[i] = candidate
                 do { try persist("session.provider_changed") } catch { state.sessions[i] = current; throw error }
-                terminals?.stop(id); terminalRelays.removeValue(forKey: id)?.stop()
+                resetAgentProcess(id)
                 if current.provider == .codex { releaseThread(current.threadID); deferredThreads.remove(id) }
-                claudeReady.remove(id); claudePlugins[id] = nil; claudeCommands[id] = nil; claudeBackgroundTasks[id] = nil; claudeBackgroundTaskIDs[id] = nil; claudeQueued[id] = nil; claudeSkippedHooks[id] = nil; claudeWorkReports[id] = nil; claudePluginFeatures[id] = nil; clearClaudeTurnStarting(id)
                 if choice.provider.terminalHosted {
                     do { try await ensureTerminalCLI(id) }
                     catch {
                         // A new idle terminal has no submitted input. A setup failure
                         // retains the previous binding; never roll back direct user input.
                         if state.sessions[i].threadID == threadID, state.sessions[i].revision == candidate.revision, state.sessions[i].activeTurn == nil {
-                            terminals?.stop(id); claudeReady.remove(id); claudePlugins[id] = nil; claudeCommands[id] = nil
+                            resetAgentProcess(id)
                             state.sessions[i] = current
                             try persist("session.provider_setup_failed")
                         }

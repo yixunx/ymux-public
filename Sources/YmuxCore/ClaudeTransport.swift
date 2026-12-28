@@ -7,6 +7,18 @@ extension TerminalCLITransport {
     const personOrigins = \#(jsonText(PromptAuthor.personOrigins));
     function fromPerson(e) { return e.origin ? personOrigins.includes(e.origin.kind) : !e.isMeta; }
     let currentTurn = null;
+    // Concurrent tools can receive the same offer. Record it only when the
+    // result is about to return to the main loop, after the last await. Repeat
+    // the receipt on subsequent requests and in the durable turn-end report.
+    const receivedInput = new Set();
+    let inputAck;
+    function stepNote(value, turnId) {
+      if (!value.inputID) return value.text;
+      if (!turnId || turnId !== currentTurn || !value.text || receivedInput.has(value.inputID)) return;
+      receivedInput.add(value.inputID);
+      inputAck = value.inputID;
+      return value.text;
+    }
     let lastStartedTurn = null;
     let output = "";
     let polling = false;
@@ -479,7 +491,7 @@ extension TerminalCLITransport {
         await flushCompletions($);
         const threadId = await $.session.id(), mode = permissionMode, row = lastRow, settled = settledWork();
         const idle = !currentTurn && !submitting && !phonePrompts && !completing && !checkpointing && !completedTurns.length && !turnStarting() && !compacting;
-        const value = await request($, 'poll', {threadId, turnId: currentTurn, output, ...settled, idle});
+        const value = await request($, 'poll', {threadId, turnId: currentTurn, inputAck, output, ...settled, idle});
         if ('row' in settled) reportedRow = row;
         if ('permissionMode' in settled) reportedMode = mode;
         configuration = value.configuration;
@@ -630,6 +642,7 @@ extension TerminalCLITransport {
       }).catch(($, e, next) => fromPerson(e) ? {drop: 'ymux is unavailable or changing this session. Reconnect before submitting.'} : next(e));
       on('turn.start', async ($, e, next) => {
         if (e.agentId !== undefined) return next(e);
+        receivedInput.clear(); inputAck = undefined;
         currentTurn = e.turnId; lastStartedTurn = e.turnId; output = ""; turnDueBy = 0;
         permissionMode = null;
         // A command typed with `!` isn't a tool call, so one sent to the background isn't seen.
@@ -660,7 +673,7 @@ extension TerminalCLITransport {
         sessionDialogOpen = false;
         // Saved before any request: each can take 30 s when ymux doesn't answer (#384).
         const threadId = await $.session.id();
-        const ended = {kind: 'completed', threadId, turnId: e.turnId, answer: clipAnswer(e.answer || ''), aborted: e.isAborted, reason: e.reason, model: e.usage ? e.usage.model : '', previous: lastEndedTurn && lastEndedTurn.threadId === threadId ? lastEndedTurn.turnId : ''};
+        const ended = {kind: 'completed', threadId, turnId: e.turnId, inputAck, answer: clipAnswer(e.answer || ''), aborted: e.isAborted, reason: e.reason, model: e.usage ? e.usage.model : '', previous: lastEndedTurn && lastEndedTurn.threadId === threadId ? lastEndedTurn.turnId : ''};
         lastEndedTurn = {threadId, turnId: e.turnId};
         await saveTurnEnd($, ended);
         // Report background work before the turn's end, as Stop does, so its
@@ -683,6 +696,7 @@ extension TerminalCLITransport {
         return next(e);
       });
       on('tool.call', async ($, e, next) => {
+        const turnId = e.agentId === undefined ? currentTurn : null;
         if (!e.tool.startsWith('mcp__ymux__')) {
           if (e.tool === 'AskUserQuestion') { try { await request($, 'attention', {tool: e.tool, title: 'Question'}); } catch (_) {} }
           await settleSessionDialog($);
@@ -692,24 +706,25 @@ extension TerminalCLITransport {
           if (promptingTools.includes(e.tool)) {
             try { prompting = $.clock.after(promptingToolDelay, () => { if (runningTools.has(call)) raiseDialog($, e.tool, 'Approval needed'); }); } catch (_) {}
           }
+          let result, notes = [];
           try {
-            const result = await next(e);
+            result = await next(e);
             // Subagents' calls count too: Claude Code lists their background work under the main loop.
             try { await trackToolResult($, e, result); } catch (_) { /* Sent again with the next change. */ }
-            let notes = [];
             try { notes = [await noteDenial($, e, result)]; } catch (_) { /* The agent reports the denial in its own words. */ }
-            // Another session's message waits for this point rather than stopping the step (#244).
-            if (e.agentId === undefined && result && result.deny === undefined) {
-              try { notes.push((await request($, 'next-step-mail', {threadId: await $.session.id()})).text); } catch (_) { /* Turn-end delivery still has it. */ }
-            }
-            notes = notes.filter(Boolean);
-            return notes.length ? {...result, context: [...(result.context || []), ...notes]} : result;
-          }
-          finally {
+          } finally {
             runningTools.delete(call); letThrough.delete(call);
             if (prompting) { try { prompting.cancel(); } catch (_) {} }
             try { await request($, 'attention-resolved', {tool: e.tool}); } catch (_) {}
           }
+          if (e.agentId === undefined && result && result.deny === undefined) {
+            try {
+              const value = await request($, 'next-step-mail', {threadId: await $.session.id(), turnId, inputAck});
+              notes.push(stepNote(value, turnId));
+            } catch (_) { /* Unconfirmed user input stays pending on the host. */ }
+          }
+          notes = notes.filter(Boolean);
+          return notes.length ? {...result, context: [...(result.context || []), ...notes]} : result;
         }
         const id = e.tool_use_id;
         // Only the tool's own arguments: the event also carries Claude Code's tool, tool_use_id,
@@ -719,11 +734,14 @@ extension TerminalCLITransport {
         // ymux holds each 'result' request until the tool finishes or a short
         // wait passes. A hook's 10-second budget counts its own time, including
         // $.clock.sleep, but not requests in flight, so long tools never exhaust it.
+        const step = turnId ? {threadId: await $.session.id(), turnId} : {};
         while (true) {
-          const value = await retrying(() => request($, 'result', {id}));
+          const value = await retrying(() => request($, 'result', {id, ...step, inputAck}));
           if (value.result) {
             const text = (value.result.contentItems || []).map(item => item.text || '').join('\n');
-            return value.result.success ? {result: text} : {deny: text};
+            const note = stepNote(value, turnId);
+            if (!value.result.success) return {deny: note ? text + '\n\n' + note : text};
+            return note ? {result: text, context: [note]} : {result: text};
           }
         }
       }).catch(($, e, next) => next.called ? next(e) : ({deny: 'ymux could not return this tool result (' + (next.error ? next.error.kind + (next.error.message ? ': ' + next.error.message : '') : 'unknown') + '). The action may still have run; inspect the affected sessions before retrying.' + (['mcp__ymux__ymux_wait_for_updates', 'mcp__ymux__ymux_read_inbox'].includes(e.tool) ? ' No inbox message was lost: messages stay in your inbox until you acknowledge them, so read it again with ymux_read_inbox.' : '')}));

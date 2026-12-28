@@ -243,6 +243,28 @@ import YmuxProtocol
         XCTAssertEqual(s.c.goalLedger(s.goal.id).filter { $0.kind == "completion" }.count, 1)
     }
 
+    func testAgyHostRejectsImplicitDefaultsAndPromptsBeforeMutation() async throws {
+        let s = try fixture()
+        let agy = ModelChoice(provider: .agy, model: "gemini-helium", effort: "low")
+        s.c.agyHelper = URL(fileURLWithPath: "/bin/sh")
+        s.c.agyConfigDirectory = s.root.appendingPathComponent("config")
+        s.c.state.settings.agyExecutable = "/bin/sh"
+        s.c.state.settings.modelCatalog = try AgyCatalog.parse("gemini-helium-low\tL")
+        s.c.state.settings.allowedModels = [agy]; s.c.state.settings.defaultModel = agy
+        s.c.state.sessions[0].modelChoice = agy
+        let before = s.c.state.goals
+        for choice in [nil, agy.id] {
+            XCTAssertThrowsError(try s.service.create(.init(title: "Another", model: choice, requestID: id())))
+        }
+        XCTAssertThrowsError(try s.service.reply(.init(goalID: s.goal.id, text: "hello", requestID: id())))
+        XCTAssertThrowsError(try s.service.replyToAction(.init(goalID: s.goal.id, action: "Book Friday", text: "hello", requestID: id())))
+        do { _ = try await s.service.messageManager(.init(text: "hello", requestID: id())); XCTFail() }
+        catch { XCTAssertTrue(String(describing: error).contains("Antigravity")) }
+        XCTAssertEqual(s.c.state.goals, before)
+        XCTAssertTrue(s.c.state.receipts.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: s.c.agyConfigDirectory.path))
+    }
+
     func testCreateGoalTakesTheSheetsPathWithoutItsDraft() throws {
         let s = try fixture()
         var draft = NewGoalDraft(); draft.title = "Mac draft"; s.c.stageNewGoalDraft(draft)

@@ -49,7 +49,7 @@ final class IdleMailDeliveryTests: XCTestCase {
         let server = try WebSocketFixture(); defer { withExtendedLifetime(server) {} }
         try await c.client.connect(endpoint: server.endpoint, token: "test")
         // The user's front conversation keeps its mail while the user is writing to it (#393).
-        c.managerComposerHasDraft = { true }
+        c.managerComposerHasDraft = { _ in true }
         _ = try await c.deliverMessage(from: lead.id, to: top.id, text: "For the user's front conversation")
         // Mail left while a recipient runs isn't for a turn it hasn't ended.
         c.state.sessions[3].activeTurn = "busy"; c.state.sessions[3].activity = "Running"
@@ -112,7 +112,7 @@ final class IdleMailDeliveryTests: XCTestCase {
         XCTAssertNil(c.idleMailHold(lead.id))
         // #393: an idle front conversation gets its mail too, unless the user is writing to it.
         XCTAssertNil(c.idleMailHold(top.id))
-        c.managerComposerHasDraft = { true }
+        c.managerComposerHasDraft = { _ in true }
         XCTAssertTrue(c.idleMailHold(top.id)?.contains("reply box") == true, "The front conversation keeps its mail while the user writes to it")
         let i = c.state.sessions.firstIndex { $0.id == lead.id }!
         c.state.sessions[i].activity = "Running"

@@ -170,7 +170,7 @@ enum AgentProcess {
     }
     nonisolated static func removeUnusedConnectionFolders(in directory: URL, bootDate: Date?) {
         let files = FileManager.default, keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .creationDateKey]
-        for provider in [AgentProvider.claude, .pi] {
+        for provider in [AgentProvider.claude, .pi, .agy] {
             for session in (try? files.contentsOfDirectory(at: directory.appendingPathComponent(provider.rawValue), includingPropertiesForKeys: nil)) ?? [] where UUID(uuidString: session.lastPathComponent) != nil {
                 let entries = (try? files.contentsOfDirectory(at: session, includingPropertiesForKeys: Array(keys))) ?? []
                 for folder in entries where UUID(uuidString: folder.lastPathComponent) != nil {

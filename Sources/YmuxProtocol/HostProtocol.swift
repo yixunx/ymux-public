@@ -34,6 +34,7 @@ public enum HostAPI {
         /// Scheduled goals and their Run Now (feature `scheduledGoals`, HostScheduledGoals.swift).
         case scheduledGoalsList = "scheduledGoals.list", scheduledGoalRunNow = "scheduledGoal.runNow"
         /// The goal manager's discussion (feature `managerDiscussion`, HostManager.swift).
+        case managerList = "manager.list", managerNew = "manager.new", managerClose = "manager.close"
         case managerGet = "manager.get", managerDiscussion = "manager.discussion", managerMessage = "manager.message", managerClear = "manager.clear"
         /// Reads an image or file the goal manager's discussion links (feature `manager.attachments`, #325).
         case managerAttachment = "manager.attachment"
@@ -140,6 +141,7 @@ public enum HostAPI {
         case goalBackgroundDismiss = "goal.background.dismiss"
         /// `manager.*` (#280): the goal manager's discussion, messages and Clear (HostManager.swift).
         case managerDiscussion
+        case managerConversations = "manager.conversations"
         /// Protocol 2: `review.edit` and `review.set` `deleted` (#285, #286): editing a comment
         /// waiting to be posted, and deleting the reviewer's own comment kept to post.
         case reviewEdit = "review.edit"
@@ -235,6 +237,9 @@ public enum HostAPI {
         /// Version 2: the workspace's goals, agents and host state (`WorkspaceChanged`).
         case workspaceChanged = "workspace.changed"
         /// The goal manager (feature `managerDiscussion`; version 1 subscribers).
+        // Separate names keep older clients' single discussion on the default manager.
+        case managerListChanged = "manager.list.changed"
+        case managerConversationAppended = "manager.conversation.appended", managerConversationCleared = "manager.conversation.cleared"
         case managerChanged = "manager.changed", managerDiscussionAppended = "manager.discussion.appended", managerDiscussionCleared = "manager.discussion.cleared"
         /// A terminal's output and its end (HostTerminal.swift); outside the revision order.
         case terminalOutput = "terminal.output", terminalEnded = "terminal.ended"

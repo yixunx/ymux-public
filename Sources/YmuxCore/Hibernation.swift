@@ -24,7 +24,7 @@ public struct HibernationBlocker: Equatable, Sendable {
 /// Everything the decision to hibernate an agent rests on, as it is at one moment. The cheap
 /// part: `HibernationPolicy` also needs what's on disk and the plugin's own answer.
 struct HibernationFacts: Equatable {
-    enum Role: Equatable { case lead, worker, other(String) }
+    enum Role: Equatable { case lead, worker, manager, other(String) }
     struct GoalFacts: Equatable {
         /// `active` or `snoozed` (until `snoozedUntil`) by itself, with every goal above it active.
         var status: String
@@ -151,7 +151,7 @@ enum HibernationPolicy {
         }
         block(!f.turnedOn, .turnedOff, "Hibernating idle agents is turned off in Settings → Advanced.")
         block(!f.thisHostHibernates, .otherHost, "This host doesn't hibernate agents.")
-        block(f.provider != .claude, .notClaude, "Only Claude Code agents hibernate.")
+        block(!f.provider.supportsHibernation, .notClaude, "Only Claude Code and Antigravity agents hibernate.")
         block(!f.live, .notLive, "It's archived or has no conversation yet.")
         if case .other(let what) = f.role { block(true, .role, what) }
         if let goal = f.goal {
@@ -167,12 +167,12 @@ enum HibernationPolicy {
             block(wake == nil && !user, .noNextCheck, "Its goal has no next check.")
             if let wake {
                 block(wake < f.now.addingTimeInterval(soonestCheck), .checkSoon, "Its goal's next check is due within 5 minutes.")
-                block(wake > f.now.addingTimeInterval(latestCheck) && !user, .checkFar, "Its goal's next check is more than 14 days away; Claude Code deletes old conversations.")
+                block(f.provider == .claude && wake > f.now.addingTimeInterval(latestCheck) && !user, .checkFar, "Its goal's next check is more than 14 days away; Claude Code deletes old conversations.")
             }
-        } else if case .other = f.role {} else { block(true, .goal, "It has no goal.") }
+        } else if f.role == .lead || f.role == .worker { block(true, .goal, "It has no goal.") }
         block(f.moving, .moving, "Its goal is moving to another host.")
         block(!f.connected, .notConnected, "It isn't connected.")
-        block(f.connected && !f.canHold, .oldPlugin, "Its ymux plugin is from an earlier version; reconnect it.")
+        block(f.provider == .claude && f.connected && !f.canHold, .oldPlugin, "Its ymux plugin is from an earlier version; reconnect it.")
         block(!f.idle, .notIdle, "It's working.")
         // Resuming a conversation with no turn would collide with its `--session-id` (DESIGN §5).
         block(f.lastTurn == .none, .noTurnYet, "It hasn't taken a turn yet.")
@@ -186,7 +186,7 @@ enum HibernationPolicy {
             let listable = f.canListSchedules && reasons.allSatisfy { $0 == ClaudeSessionWork.unfollowed }
             block(!listable, .workUnknown, "ymux doesn't know that nothing of its own is running: " + reasons.joined(separator: "; ") + ".")
         }
-        if let blocker = modeBlocker(f.permissionMode) { found.append(blocker) }
+        if f.provider == .claude, let blocker = modeBlocker(f.permissionMode) { found.append(blocker) }
         block(f.question, .question, "It's asking something.")
         block(f.dispatching, .dispatching, "Something is being sent to it.")
         block(f.waitingForInbox, .waiting, "It's waiting for messages.")

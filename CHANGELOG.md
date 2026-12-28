@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.360.0
+
+- **Antigravity can run every kind of session on the Mac** ([#511](https://github.com/yixunx/ymux/issues/511)). Step 1 (0.359.0) allowed only workers. Now agy can also be a goal's lead (including a replacement or fresh lead), the goal manager (including additional conversations), Quick chat, a side chat or a standalone session. Messages you send to a busy agy manager or lead arrive before its next model call, without stopping its turn.
+  - **Hibernation.** Idle agy agents hibernate like Claude Code agents and resume the same conversation.
+  - **Model and provider changes.** **Change model** switches an agy session to another agy model or effort on the same conversation. It also hands a session over to or from Codex, Claude Code or Pi. ymux reads agy's conversation for the handoff with `agy acp`'s `session/load`, which sends nothing to the model.
+  - **Pickers.** The New goal, Quick chat, scheduled goal and local task menus now offer agy models.
+  - **Still refused.** Read-only sessions are refused because agy can't enforce read-only: its Auto mode approved writes outside the workspace. Remote hosts (ymuxd), goal moves and iPhone messages to agy sessions are also refused (step 3, [#506](https://github.com/yixunx/ymux/issues/506)), each with a reason.
+
+## 0.359.0
+
+- **Antigravity CLI workers on the Mac** ([#506](https://github.com/yixunx/ymux/issues/506)). ymux can now run [agy](https://antigravity.google) (Antigravity CLI 1.6.4 or newer) as a writable worker on this Mac. The worker runs agy's own terminal UI in its ymux terminal, and it uses ymux's tools through an MCP server. Messages reach it while it's idle, and also while it's working: a steer arrives before its next model call. Its turn ends, context use, approvals and Esc show in ymux as for other workers, and it resumes its conversation after ymux restarts.
+  - **Turn models on first.** agy's models appear in **Settings → Models → Antigravity**, all turned off until you enable them.
+  - **What the first worker changes.** It adds a ymux hook entry and a `ymux` MCP server to `~/.gemini/config` and keeps one backup of each original file. These entries do nothing outside ymux. Workspace trust and the status line apply only to the worker's own process, so `settings.json` isn't changed.
+  - **Sign-in.** ymux never reads agy's credentials. If agy is signed out, run `agy login` in a terminal.
+  - **Not supported yet.** agy can't yet run read-only sessions, goal leads, the goal manager, Quick chat or side chats. It also can't yet switch models or hand off, run on remote hosts (ymuxd), move with a goal, or take messages from iPhone. Each of these is refused with a reason.
+
+## 0.358.0
+
+- **Settings no longer redraws while agents work** ([#510](https://github.com/yixunx/ymux/issues/510)). With Settings open, every context update from a running session made the Settings window recompute its tabs and re-read the model list. Under heavy load, this could make the app stall. Settings now updates only when something it shows changes. In a test with one session updating every 200 ms, the main thread's work with Settings open dropped by about 95%.
+
+## 0.357.0
+
+- **Archived Claude and Pi workers can be reused** ([#509](https://github.com/yixunx/ymux/issues/509)). `ymux_reuse_worker` always failed for a Claude or Pi worker with "Choose an active terminal-hosted session", so leads had to start a new worker and lose its context. ymux now checks the worker's saved record. If its last turn ended, the worker is unarchived, and the next instruction continues its old conversation. A worker whose last turn isn't confirmed is still refused, with an error that says what to do.
+- **Clearer instructions for agents** ([#508](https://github.com/yixunx/ymux/issues/508)). Following up on #507, the prompts in `prompts/` are easier to read and more consistent. A goal's agent is always called its lead. Subagents are described the same way for every provider. The goal manager's longest paragraph is split up. Sentences about instructions a new conversation never saw, and repeated rules, are gone. Managers started with `ymux_start_manager` now get their own text (`prompts/sessions/subordinate-manager.md`), without the goal manager's on-demand rules. The manager text and the docs also now say correctly what wakes a goal's lead while the goal waits on you: worker results, subgoal changes, local task results, due checks and watch changes still do.
+
+## 0.356.0
+
+- **Talk to the goal manager about two things at once.** While the goal manager is busy, press **⌘T** (or **+ New conversation** in the toolbar, or ＋ on iPhone) to start another conversation with it. Each conversation has the same tools and sees the same goals, but keeps its own messages and draft. The sidebar lists them side by side as **Goal manager (…)**, named after your first message; right-click one to rename, show it in the agent panel, clear or close it. With one conversation, everything looks as before. **Close** keeps the conversation in Past Sessions and hands its goals, lead agents and unread mail to the oldest open one. **Restore** opens a past conversation next to the others, and replaces the current one only when it's the only one and still empty. Messages that don't name a conversation (from older iPhone versions, `ymux --message-manager` or an agent) go to the oldest open one. On iPhone, tap the title to switch.
+- **Send to Claude while it's working without stopping it.** In the goal manager, Quick chat and side chats, a message you send while Claude is mid-turn used to interrupt the turn. Claude now reads it when its current tool returns, or with the next turn if this one ends first.
+
+## 0.355.0
+
+- **What ymux tells agents is now readable Markdown** ([#507](https://github.com/yixunx/ymux/issues/507)). The instructions each kind of session gets (goal manager, goal lead, worker, Quick chat, Ask aside), the `ymux_guide` topics, the guided-review writing guide and the notes for remote hosts and Pi used to be string literals spread across the Swift code. They're now Markdown files in [`prompts/`](https://github.com/yixunx/ymux/tree/main/prompts), compiled into the app and `ymuxd`, so the files are exactly what agents get. [`prompts/README.md`](https://github.com/yixunx/ymux/blob/main/prompts/README.md) says which session gets which file and when, and `prompts/rendered/` has the complete text for each role, plus every tool's description in `tools.md`. Nothing agents receive changed: the text is the same, byte for byte.
+
 ## 0.354.0
 
 - **Inbox lets you read before you reply** ([#505](https://github.com/yixunx/ymux/issues/505)). Opening Inbox, or moving to another item or request, used to put the cursor in the reply box and expand it, which took room from the goal's discussion. The discussion now has the focus, and the reply box stays compact. If you have an unsent draft, the box shows **Draft** and its first line. Click the box, click **Reply** or press **⌘R** to start typing.

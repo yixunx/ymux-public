@@ -154,17 +154,18 @@ public actor HostClient {
         /// The host's scheduled goals as last read; nil until read (and in a cache saved before them).
         public var scheduledGoals: [HostAPI.ScheduledGoal]?
         /// The goal manager and its discussion as last read; nil until read.
+        public var managers: [HostAPI.ManagerState]?
         public var manager: HostAPI.ManagerState?
         public var managerThread: ManagerThread?
         /// The Mac's sidebar groups (feature `goal.groups`, #373); nil from an older host, and in a cache saved before them.
         public var groups: [HostAPI.GoalGroupInfo]?
         public init(hello: HostAPI.HelloResult?, goals: [String: HostAPI.GoalSummary], details: [String: HostAPI.GoalDetail], discussions: [String: Discussion],
                     watched: [String], queue: [Command], outcomes: [String: Outcome], updatedAt: Date?, projects: [HostAPI.Project], models: [HostAPI.Model], workspace: HostAPI.Workspace? = nil,
-                    scheduledGoals: [HostAPI.ScheduledGoal]? = nil, manager: HostAPI.ManagerState? = nil, managerThread: ManagerThread? = nil, groups: [HostAPI.GoalGroupInfo]? = nil) {
+                    scheduledGoals: [HostAPI.ScheduledGoal]? = nil, manager: HostAPI.ManagerState? = nil, managerThread: ManagerThread? = nil, managers: [HostAPI.ManagerState]? = nil, groups: [HostAPI.GoalGroupInfo]? = nil) {
             self.groups = groups
             self.hello = hello; self.goals = goals; self.details = details; self.discussions = discussions; self.watched = watched
             self.queue = queue; self.outcomes = outcomes; self.updatedAt = updatedAt; self.projects = projects; self.models = models; self.workspace = workspace
-            self.scheduledGoals = scheduledGoals; self.manager = manager; self.managerThread = managerThread
+            self.scheduledGoals = scheduledGoals; self.managers = managers; self.manager = manager; self.managerThread = managerThread
         }
     }
 
@@ -184,6 +185,8 @@ public actor HostClient {
     /// `loadScheduledGoals()`. Nil until first read.
     public private(set) var scheduledGoals: [HostAPI.ScheduledGoal]?
     /// The goal manager (feature `managerDiscussion`): nil until read or when there's none.
+    public private(set) var managers: [HostAPI.ManagerState] = []
+    private var managerLoad = 0
     public private(set) var manager: HostAPI.ManagerState?
     /// Its discussion, kept current by the `manager.*` events once read.
     public private(set) var managerThread: ManagerThread?
@@ -231,12 +234,13 @@ public actor HostClient {
         projects = snapshot.projects; models = snapshot.models; workspace = snapshot.workspace
         scheduledGoals = snapshot.scheduledGoals; manager = snapshot.manager; managerThread = snapshot.managerThread
         groups = snapshot.groups
+        managers = snapshot.managers ?? snapshot.manager.map { [$0] } ?? []
     }
 
     public func snapshot() -> Snapshot {
         Snapshot(hello: hello, goals: goals, details: details, discussions: discussions, watched: watched, queue: queue,
                  outcomes: outcomes, updatedAt: updatedAt, projects: projects, models: models, workspace: workspace, scheduledGoals: scheduledGoals,
-                 manager: manager, managerThread: managerThread, groups: groups)
+                 manager: manager, managerThread: managerThread, managers: managers, groups: groups)
     }
 
     /// Everything a UI shows, read in one step so it's consistent.
@@ -298,7 +302,7 @@ public actor HostClient {
         connection.close(); closed(connection)
     }
     /// Forgets a different host's cache (a new pairing).
-    private func reset() { goals = [:]; details = [:]; discussions = [:]; watched = []; revision = 0; workspace = nil; scheduledGoals = nil; manager = nil; managerThread = nil }
+    private func reset() { goals = [:]; details = [:]; discussions = [:]; watched = []; revision = 0; workspace = nil; scheduledGoals = nil; manager = nil; managers = []; managerLoad += 1; managerThread = nil }
 
     /// Opens a goal: caches its detail and newest discussion page, and keeps them current.
     public func watch(_ goalID: String) async throws {
@@ -361,10 +365,10 @@ public actor HostClient {
 
     /// A file the goal manager's discussion links (`assets/…`, feature `manager.attachments`),
     /// read whole in chunks; the caller caches it.
-    public func managerAttachment(path: String) async throws -> Data {
+    public func managerAttachment(path: String, conversationID: String? = nil) async throws -> Data {
         var data = Data()
         while true {
-            let query = HostAPI.ManagerAttachmentQuery(path: path, offset: data.count)
+            let query = HostAPI.ManagerAttachmentQuery(path: path, offset: data.count, conversationID: conversationID)
             let chunk: HostAPI.AttachmentChunk = try await call(.managerAttachment, query, expecting: HostAPI.AttachmentChunk.maximumLength * 4 / 3)
             data += chunk.data
             if chunk.data.isEmpty || data.count >= chunk.size { return data }
@@ -425,11 +429,25 @@ public actor HostClient {
 
     /// Reads the goal manager and its newest discussion page again. Does nothing for a host
     /// without `.managerDiscussion`.
-    public func loadManager() async throws {
+    public func loadManager(conversationID: String? = nil) async throws {
         guard supports(.managerDiscussion) else { return }
-        let state: HostAPI.ManagerResult = try await call(.managerGet, Empty())
-        manager = state.manager
-        let page: HostAPI.ManagerDiscussion = try await call(.managerDiscussion, HostAPI.ManagerDiscussionQuery(limit: 30))
+        managerLoad += 1
+        let load = managerLoad
+        let available: [HostAPI.ManagerState]
+        let multiple = supports(.managerConversations)
+        if multiple {
+            let list: HostAPI.ManagerList = try await call(.managerList, Empty())
+            available = list.conversations
+        } else {
+            let state: HostAPI.ManagerResult = try await call(.managerGet, Empty())
+            available = state.manager.map { [$0] } ?? []
+        }
+        guard load == managerLoad else { return }
+        let target = available.first { $0.sessionID == conversationID } ?? available.first
+        let page: HostAPI.ManagerDiscussion = try await call(.managerDiscussion, HostAPI.ManagerDiscussionQuery(limit: 30, conversationID: multiple ? target?.sessionID : nil))
+        guard load == managerLoad else { return }
+        managers = available
+        manager = target
         if let current = managerThread, current.sessionID == page.sessionID, current.clears == page.clears, let oldest = page.entries.last,
            let overlap = current.entries.firstIndex(where: { $0.id == oldest.id }) {
             managerThread = ManagerThread(sessionID: page.sessionID, clears: page.clears, entries: page.entries + current.entries[(overlap + 1)...], before: current.before, total: page.total)
@@ -438,12 +456,23 @@ public actor HostClient {
         }
         changed()
     }
+    /// New and Close operate immediately while connected. The response selects the
+    /// new (or reused) conversation, or the new oldest conversation after closing.
+    public func newManagerConversation() async throws {
+        let result: HostAPI.ManagerResult = try await call(.managerNew, HostAPI.ManagerMutation(requestID: UUID().uuidString))
+        try await loadManager(conversationID: result.manager?.sessionID)
+    }
+    public func closeManagerConversation(_ id: String) async throws {
+        let result: HostAPI.ManagerResult = try await call(.managerClose, HostAPI.ManagerMutation(requestID: UUID().uuidString, conversationID: id))
+        try await loadManager(conversationID: result.manager?.sessionID)
+    }
+
     /// Loads the next older page of the goal manager's discussion. False when there's none.
     @discardableResult public func loadOlderManagerEntries() async throws -> Bool {
         guard let current = managerThread, let before = current.before else { return false }
-        let page: HostAPI.ManagerDiscussion = try await call(.managerDiscussion, HostAPI.ManagerDiscussionQuery(before: before, limit: 30))
-        guard page.sessionID == current.sessionID, page.clears == current.clears else { try await loadManager(); return true }
-        var next = current
+        let page: HostAPI.ManagerDiscussion = try await call(.managerDiscussion, HostAPI.ManagerDiscussionQuery(before: before, limit: 30, conversationID: supports(.managerConversations) ? current.sessionID : nil))
+        guard var next = managerThread, next.sessionID == current.sessionID else { return false }
+        guard page.sessionID == next.sessionID, page.clears == next.clears else { try await loadManager(conversationID: next.sessionID); return true }
         let ids = Set(next.entries.map(\.id))
         next.entries += page.entries.filter { !ids.contains($0.id) }
         next.before = page.before; next.total = page.total
@@ -616,14 +645,29 @@ public actor HostClient {
             guard var current = discussions[change.goalID] else { break }
             for entry in change.entries { if let i = current.entries.firstIndex(where: { $0.id == entry.id }) { current.entries[i] = entry } }
             discussions[change.goalID] = current
+        case .managerListChanged:
+            guard let list = try? decoder.decode(HostEventEnvelope<HostAPI.ManagerList>.self, from: data).params else { return }
+            managers = list.conversations
+            if let displayed = managers.first(where: { $0.sessionID == manager?.sessionID }) {
+                manager = displayed
+            } else {
+                manager = managers.first
+                managerThread = nil
+                // Closing a secondary conversation doesn't replay the default's discussion.
+                let load = managerLoad
+                Task { [weak self] in await self?.reloadDefaultIfNeeded(load) }
+            }
         case .managerChanged:
             guard let change = try? decoder.decode(HostEventEnvelope<HostAPI.ManagerChanged>.self, from: data).params else { return }
-            manager = change.manager
-        case .managerDiscussionCleared:
+            if managers.count < 2 { managers = change.manager.map { [$0] } ?? [] }
+            if managers.count < 2 || manager?.sessionID == change.manager?.sessionID { manager = change.manager }
+        case .managerDiscussionCleared, .managerConversationCleared:
             guard let cleared = try? decoder.decode(HostEventEnvelope<HostAPI.ManagerDiscussionCleared>.self, from: data).params else { return }
+            guard cleared.sessionID == manager?.sessionID else { break }
             managerThread = ManagerThread(sessionID: cleared.sessionID, clears: cleared.clears, entries: [], before: nil, total: 0)
-        case .managerDiscussionAppended:
+        case .managerDiscussionAppended, .managerConversationAppended:
             guard let appended = try? decoder.decode(HostEventEnvelope<HostAPI.ManagerDiscussionAppended>.self, from: data).params else { return }
+            guard appended.sessionID == manager?.sessionID else { break }
             if var current = managerThread, current.sessionID == appended.sessionID, current.clears == appended.clears {
                 let ids = Set(current.entries.map(\.id))
                 let fresh = appended.entries.filter { !ids.contains($0.id) }
@@ -637,6 +681,10 @@ public actor HostClient {
         }
         revision = next; updatedAt = Date()
         changed()
+    }
+
+    private func reloadDefaultIfNeeded(_ load: Int) async {
+        if managerLoad == load, managerThread == nil, manager != nil { try? await loadManager() }
     }
 
     /// Fetches the goal list and recent watched goals, replaces the cache, then applies
@@ -661,7 +709,7 @@ public actor HostClient {
                 revision = list.revision; updatedAt = Date()
                 // The phone's Scheduled and Manager tabs; the Mac's remote host doesn't show them.
                 try? await loadScheduledGoals()
-                try? await loadManager()
+                try? await loadManager(conversationID: manager?.sessionID)
             }
         } catch { syncing = false; buffered = []; throw error }
         syncing = false

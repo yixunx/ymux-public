@@ -364,7 +364,7 @@ public final class ViewTracking {
         case .goalGroups: return s._goalGroups != t._goalGroups
         case .goalPinnedSessionIDs: return s._goalPinnedSessionIDs != t._goalPinnedSessionIDs
         case .scheduledGoals: return s._scheduledGoals != t._scheduledGoals
-        case .managerDiscussion: return s._managerDiscussion != t._managerDiscussion
+        case .managerDiscussion: return s._managerDiscussion != t._managerDiscussion || s._additionalManagerDiscussions != t._additionalManagerDiscussions
         case .quickChatDiscussion: return s._quickChatDiscussion != t._quickChatDiscussion
         case .projectIcons: return s._projectIcons != t._projectIcons
         case .archivedProjects: return s._archivedProjects != t._archivedProjects

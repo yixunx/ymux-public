@@ -82,7 +82,7 @@ public struct Session: Codable, Identifiable, Equatable {
     /// be given one. Its conversation, goal and inbox stay as they are, and `activity` stays Idle.
     public internal(set) var hibernatedAt: Date?
     /// Whether the agent has no process until there's work for it, or the user resumes it.
-    public var isHibernated: Bool { hibernatedAt != nil && provider == .claude && !archived && !isHistoryOnly }
+    public var isHibernated: Bool { hibernatedAt != nil && provider.supportsHibernation && !archived && !isHistoryOnly }
     public var seenDiscussion: SeenDiscussion?
     public var seenReview: SeenReview?
     var readGuides: ReadGuides?
@@ -90,6 +90,11 @@ public struct Session: Codable, Identifiable, Equatable {
     var deniedCalls: [DeniedCall]?
     public var provider: AgentProvider { modelChoice?.provider ?? .codex }
     public var threadStartedAt: Date?
+    /// Last selected by the user. Background activity must never reorder manager conversations.
+    public var managerLastUsedAt: Date?
+    /// User input accepted during a Claude turn, until its next tool result or the next turn.
+    var pendingClaudeInput: [String]?
+    var claudeInputOffer: ClaudeInputOffer?
     public var manager = false
     public var standalone: Bool? = false
     public var isStandalone: Bool { standalone == true }
@@ -194,6 +199,7 @@ public struct Settings: Codable, Equatable {
     public var theme: String?
     public var customThemes: [WorkspaceTheme]?
     public var piExecutable: String?
+    public var agyExecutable: String?
     public var claudeExecutable: String?
     /// Remote hosts this Mac shows beside its own goals (`RemoteHost`). Host-local: they're
     /// this Mac's connections, not workspace data.
@@ -266,8 +272,12 @@ public struct Snapshot: Codable {
     /// This Mac's backups of pre-shared remote drafts (#336), keyed by original draft ID.
     public var recoveredNewGoalDrafts: [String: RecoveredNewGoalDraft]?
     public var goalLedgerDrafts: [String: GoalLedgerDraft]?
-    /// The goal manager's discussion (#280).
+    /// The default manager stays in its original slot so existing installations and
+    /// one-conversation workspaces need no migration. Other discussions use the root session ID.
+    public var additionalManagerDiscussions: [String: ManagerDiscussion]?
     public var managerDiscussion: ManagerDiscussion?
+    /// Keep recent message receipts across a change of default, even after a restart.
+    var closedManagerMessageIDs: [String]?
     /// Quick chat's discussion (#303), the same record for the current quick chat session.
     public var quickChatDiscussion: ManagerDiscussion?
     /// Whether the two discussions' earlier entries were checked for Claude Code's own messages

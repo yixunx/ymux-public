@@ -39,8 +39,10 @@ public struct HostCaller: Sendable, Equatable {
     private var sentGroups: [HostAPI.GoalGroupInfo] = []
     private var ledgerMarks: [String: (count: Int, lastID: String?)] = [:]
     /// The goal manager as last sent, and where its discussion's events have got to.
-    var sentManager: HostAPI.ManagerState?
-    var managerMark: (sessionID: String, clears: Int, lastID: String?)?
+    var sentManagers: [HostAPI.ManagerState] = []
+    var managerMarks: [String: (clears: Int, lastID: String?)] = [:]
+    var managerMutations: [String: (operation: String, result: Task<HostAPI.ManagerResult, Error>)] = [:]
+    var managerMutationOrder: [String] = []
     /// Entries edited or deleted since the last batch, by goal.
     private var editedEntries: [String: Set<String>] = [:]
     /// `session.prompt`s by request ID (#396), newest last, so a repeat doesn't type its text twice.
@@ -150,7 +152,8 @@ public struct HostCaller: Sendable, Equatable {
         case setFreshLead(HostAPI.GoalFreshLead), dismissBackgroundProblem(HostAPI.BackgroundProblemDismissal)
         case setGroup(HostAPI.GoalGroupChange)
         case pinArtifact(HostAPI.ArtifactPin), removeArtifact(HostAPI.ArtifactRemoval), undoArtifactRemoval(HostAPI.ArtifactUndo)
-        case manager, managerDiscussion(HostAPI.ManagerDiscussionQuery), managerMessage(HostAPI.ManagerMessage), managerClear(HostAPI.ManagerClear)
+        case manager(HostAPI.ManagerTarget), managerList, managerNew(HostAPI.ManagerMutation), managerClose(HostAPI.ManagerMutation)
+        case managerDiscussion(HostAPI.ManagerDiscussionQuery), managerMessage(HostAPI.ManagerMessage), managerClear(HostAPI.ManagerClear)
         case managerAttachment(HostAPI.ManagerAttachmentQuery)
         case appState(HostAPI.AppRef), appSetState(HostAPI.AppSetState), appReload(HostAPI.AppReload)
         case restartInfo, restart(HostAPI.Restart)
@@ -175,11 +178,12 @@ public struct HostCaller: Sendable, Equatable {
         var onlyReads: Bool {
             switch self {
             case .hello, .subscribe, .goalsList, .goalGet, .discussion, .projects, .models, .attachment, .scheduledGoals, .runningAgents, .triggers,
-                 .manager, .managerDiscussion, .managerAttachment, .appState, .restartInfo, .workspace, .reviewAvailability: true
+                 .manager, .managerList, .managerDiscussion, .managerAttachment, .appState, .restartInfo, .workspace, .reviewAvailability: true
             default: false
             }
         }
     }
+    private struct OptionalParams<P: Decodable>: Decodable { var params: P? }
     enum Decoded: Sendable { case request(id: String, Request, version: Int), invalid(id: String?, HostAPI.Failure) }
 
     nonisolated static func decode(_ line: String, decoder: JSONDecoder) -> Decoded {
@@ -187,6 +191,10 @@ public struct HostCaller: Sendable, Equatable {
         guard let header = try? decoder.decode(HostRequestHeader.self, from: data) else { return .invalid(id: nil, .init(.badRequest, "A request is one JSON object per line")) }
         guard let id = header.id, !id.isEmpty, let name = header.method else { return .invalid(id: header.id, .init(.badRequest, "A request needs an id and a method")) }
         guard let method = HostAPI.Method(rawValue: name) else { return .invalid(id: id, .init(.unknownMethod, "Unknown method \(name)")) }
+        // A malformed explicit target must never silently fall back to the default.
+        func optionalParams<P: Decodable>(_ type: P.Type) throws -> P? {
+            try decoder.decode(OptionalParams<P>.self, from: data).params
+        }
         func params<P: Decodable>(_ type: P.Type) throws -> P { try decoder.decode(HostRequestParams<P>.self, from: data).params }
         do {
             let request: Request
@@ -230,8 +238,11 @@ public struct HostCaller: Sendable, Equatable {
             case .settingsSetModels: request = .setModels(try params(HostAPI.ModelSettings.self))
             case .settingsSetFreshLeadThreshold: request = .setFreshLeadDefault(try params(HostAPI.FreshLeadDefault.self))
             case .terminalSetAppearance: request = .terminalAppearance(try params(HostAPI.TerminalAppearance.self))
-            case .managerGet: request = .manager
-            case .managerDiscussion: request = .managerDiscussion((try? params(HostAPI.ManagerDiscussionQuery.self)) ?? HostAPI.ManagerDiscussionQuery())
+            case .managerList: request = .managerList
+            case .managerNew: request = .managerNew(try params(HostAPI.ManagerMutation.self))
+            case .managerClose: request = .managerClose(try params(HostAPI.ManagerMutation.self))
+            case .managerGet: request = .manager(try optionalParams(HostAPI.ManagerTarget.self) ?? HostAPI.ManagerTarget())
+            case .managerDiscussion: request = .managerDiscussion(try optionalParams(HostAPI.ManagerDiscussionQuery.self) ?? HostAPI.ManagerDiscussionQuery())
             case .managerMessage: request = .managerMessage(try params(HostAPI.ManagerMessage.self))
             case .managerClear: request = .managerClear(try params(HostAPI.ManagerClear.self))
             case .managerAttachment: request = .managerAttachment(try params(HostAPI.ManagerAttachmentQuery.self))
@@ -318,9 +329,9 @@ public struct HostCaller: Sendable, Equatable {
         case .projects: return HostAPI.Projects(projects: model.projects.map { HostAPI.Project(id: $0.id, name: $0.name, archived: model.isProjectArchived($0.id) ? true : nil) })
         case .refreshModels:
             let warnings = await model.refreshModelCatalogReportingFailures()
-            return HostAPI.Models(models: model.availableModelChoices.map { HostAPI.Model(id: $0.id, label: $0.label, provider: $0.provider.rawValue, model: $0.model, effort: $0.effort) }, warnings: warnings.isEmpty ? nil : warnings)
+            return HostAPI.Models(models: model.availableModelChoices.filter { $0.provider != .agy }.map { HostAPI.Model(id: $0.id, label: $0.label, provider: $0.provider.rawValue, model: $0.model, effort: $0.effort) }, warnings: warnings.isEmpty ? nil : warnings)
         case .models:
-            return HostAPI.Models(models: model.availableModelChoices.filter { features.contains(HostAPI.Feature.piHarness.rawValue) || $0.provider != .pi }.map { HostAPI.Model(id: $0.id, label: $0.label, provider: $0.provider.rawValue, model: $0.model, effort: $0.effort) })
+            return HostAPI.Models(models: model.availableModelChoices.filter { $0.provider != .agy && (features.contains(HostAPI.Feature.piHarness.rawValue) || $0.provider != .pi) }.map { HostAPI.Model(id: $0.id, label: $0.label, provider: $0.provider.rawValue, model: $0.model, effort: $0.effort) })
         case .reply(let p): return try reply(p)
         case .replyToAction(let p): return try replyToAction(p)
         case .completeAction(let p): return try completeAction(p)
@@ -390,7 +401,10 @@ public struct HostCaller: Sendable, Equatable {
             let duplicate = backend.appearance == next
             backend.setAppearance(next)
             return HostAPI.CommandResult(outcome: "updated", duplicate: duplicate)
-        case .manager: return HostAPI.ManagerResult(revision: revision, manager: managerState())
+        case .manager(let target): return try managerResult(target.conversationID)
+        case .managerList: return HostAPI.ManagerList(revision: revision, conversations: managerStates())
+        case .managerNew(let p): return try await managerMutation(p, close: false)
+        case .managerClose(let p): return try await managerMutation(p, close: true)
         case .managerDiscussion(let q): return try managerDiscussion(q)
         case .managerMessage(let p): return try await messageManager(p)
         case .managerClear(let p): return try await clearManager(p)
@@ -431,6 +445,7 @@ public struct HostCaller: Sendable, Equatable {
     private func attachTerminal(_ p: HostAPI.TerminalAttach, outbox: HostOutbox) async throws -> HostAPI.TerminalAttached {
         guard let backend = ptyBackend else { throw HostAPI.Failure(.rejected, "This host shows its agents' terminals in its own window") }
         guard let session = model.state.sessions.first(where: { $0.id == p.sessionID && !$0.archived }) else { throw HostAPI.Failure(.notFound, "No such agent") }
+        if session.provider == .agy { throw HostAPI.Failure(.rejected, AgyCatalog.localOnly) }
         if session.provider == .pi, !features.contains(HostAPI.Feature.piHarness.rawValue) { throw HostAPI.Failure(.rejected, "Update this host to attach Pi terminals.") }
         guard (2...1000).contains(p.columns), (2...1000).contains(p.rows) else { throw HostAPI.Failure(.badRequest, "A terminal is 2 to 1000 columns and rows") }
         if backend.process(session.id) == nil {
@@ -673,10 +688,21 @@ public struct HostCaller: Sendable, Equatable {
     }
     static let closedActionPrefix = "Reply to an action that had already closed:"
 
+    /// Goal replies and action completions can start or steer the lead just
+    /// like a direct session prompt. Reject before storing attachments or edits.
+    private func receivingGoal(_ id: String) throws -> Goal {
+        let item = try goal(id)
+        let lead = model.view.session(item.managerID)?.provider ?? item.ownerModelChoice?.provider ?? model.defaultModelChoice?.provider
+        guard lead != .agy, item.ownerReplacementModelChoice?.provider != .agy else {
+            throw HostAPI.Failure(.rejected, AgyCatalog.localOnly)
+        }
+        return item
+    }
+
     func reply(_ p: HostAPI.Reply) throws -> HostAPI.CommandResult {
         let id = try requestID(p.requestID)
         if let done = try earlier(id, goalID: p.goalID, .reply) { return done }
-        _ = try goal(p.goalID)
+        _ = try receivingGoal(p.goalID)
         // Not `postGoalLedgerReply`: the Mac's own reply draft is its client state.
         try withAttachments(p.attachments, goalID: p.goalID, text: p.text) { text in
             try model.sendGoalMessage(p.goalID, text: text, caller: "human", requestID: id)
@@ -689,7 +715,7 @@ public struct HostCaller: Sendable, Equatable {
     func replyToAction(_ p: HostAPI.ActionReply) throws -> HostAPI.CommandResult {
         let id = try requestID(p.requestID)
         if let done = try earlier(id, goalID: p.goalID, .actionReply) { return done }
-        let goal = try goal(p.goalID)
+        let goal = try receivingGoal(p.goalID)
         if goal.humanActions.contains(p.action) {
             try withAttachments(p.attachments, goalID: p.goalID, text: p.text) { text in
                 try model.replyToHumanAction(p.goalID, action: p.action, text: text, requestID: id)
@@ -812,7 +838,7 @@ public struct HostCaller: Sendable, Equatable {
     func completeAction(_ p: HostAPI.ActionCompletion) throws -> HostAPI.CommandResult {
         let id = try requestID(p.requestID)
         if let done = try earlier(id, goalID: p.goalID, .completion) { return done }
-        let goal = try goal(p.goalID)
+        let goal = try receivingGoal(p.goalID)
         guard goal.humanActions.contains(p.action) else { return HostAPI.CommandResult(outcome: "action_gone", duplicate: false, goalID: p.goalID) }
         try model.completeHumanAction(p.goalID, action: p.action, requestID: id)
         return HostAPI.CommandResult(outcome: "completed", duplicate: false, entryID: id, goalID: p.goalID)
@@ -830,9 +856,11 @@ public struct HostCaller: Sendable, Equatable {
         }
         guard entry(id) == nil else { throw HostAPI.Failure(.requestConflict, "requestID \(id) was already used for another command") }
         let choice = try p.model.map { wanted in
+            if wanted.hasPrefix("agy/") { throw HostAPI.Failure(.rejected, AgyCatalog.localOnly) }
             guard let choice = model.availableModelChoices.first(where: { $0.id == wanted }) else { throw HostAPI.Failure(.rejected, "Choose an available model") }
             return choice
         }
+        if (choice ?? model.defaultModelChoice)?.provider == .agy { throw HostAPI.Failure(.rejected, AgyCatalog.localOnly) }
         if (choice ?? model.defaultModelChoice)?.provider == .pi, !features.contains(HostAPI.Feature.piHarness.rawValue) { throw HostAPI.Failure(.rejected, "Update this host to create Pi goals.") }
         var ids: [String] = []
         for project in p.projectIDs where !ids.contains(project) { ids.append(project) }
@@ -900,6 +928,7 @@ public struct HostCaller: Sendable, Equatable {
     /// Running agents keep their models. The workspace feed sends the new settings and models.
     func setModels(_ p: HostAPI.ModelSettings) throws -> HostAPI.CommandResult {
         var next = HostWorkspaceMapping.modelSettings(p)
+        if next.defaultModel?.provider == .agy { throw HostAPI.Failure(.rejected, AgyCatalog.localOnly) }
         if !features.contains(HostAPI.Feature.piHarness.rawValue) { next.enabledPi = nil }
         guard model.state.settings.clientModels != next else { return HostAPI.CommandResult(outcome: "updated", duplicate: true) }
         model.state.settings.clientModels = next
@@ -914,7 +943,8 @@ public struct HostCaller: Sendable, Equatable {
         let id = try requestID(p.requestID)
         if model.state.goals?.contains(where: { $0.id == id }) == true { return HostAPI.CommandResult(outcome: "created", duplicate: true, goalID: id) }
         guard entry(id) == nil else { throw HostAPI.Failure(.requestConflict, "requestID \(id) was already used for another command") }
-        guard model.scheduledGoals.contains(where: { $0.id == p.scheduleID }) else { throw HostAPI.Failure(.notFound, "No scheduled goal \(p.scheduleID)") }
+        guard let item = model.scheduledGoals.first(where: { $0.id == p.scheduleID }) else { throw HostAPI.Failure(.notFound, "No scheduled goal \(p.scheduleID)") }
+        if (item.modelChoice ?? model.defaultModelChoice)?.provider == .agy { throw HostAPI.Failure(.rejected, AgyCatalog.localOnly) }
         let goal = try model.runScheduledGoalNow(p.scheduleID, goalID: id)
         return HostAPI.CommandResult(outcome: "created", duplicate: false, goalID: goal.id)
     }
@@ -944,7 +974,7 @@ public struct HostCaller: Sendable, Equatable {
     }
     private func unsubscribe(_ outbox: HostOutbox) {
         guard subscribers.removeValue(forKey: ObjectIdentifier(outbox)) != nil, subscribers.isEmpty else { return }
-        observation = nil; sent = [:]; ledgerMarks = [:]; editedEntries = [:]; sentManager = nil; managerMark = nil
+        observation = nil; sent = [:]; ledgerMarks = [:]; editedEntries = [:]; sentManagers = []; managerMarks = [:]
     }
     /// The coordinator reports in-place discussion edits only while someone listens.
     private func updateEntryHook() {
@@ -964,7 +994,7 @@ public struct HostCaller: Sendable, Equatable {
         ledgerMarks = Dictionary(uniqueKeysWithValues: sent.keys.compactMap { id in
             model.state.goals?.first(where: { $0.id == id }).map { (id, ($0.ledgerEntries?.count ?? 0, $0.ledgerEntries?.last?.id)) }
         })
-        sentManager = managerState(); managerMark = currentManagerMark()
+        sentManagers = managerStates(); managerMarks = currentManagerMarks()
         observation = model.objectWillChange.sink { [weak self] _ in self?.changed() }
     }
 

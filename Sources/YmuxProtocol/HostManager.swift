@@ -8,6 +8,8 @@ extension HostAPI {
     public struct ManagerState: Codable, Sendable, Equatable {
         public var sessionID: String
         public var title: String
+        /// The first user prompt or a rename, when the host has manager.conversations.
+        public var description: String?
         /// "codex" or "claude", and the model's name.
         public var provider: String
         public var model: String?
@@ -24,9 +26,29 @@ extension HostAPI {
         public var total: Int
         /// Actionable inbox messages (#349); absent on older hosts. No automatic manager turn.
         public var inboxCount: Int?
-        public init(sessionID: String, title: String, provider: String, model: String? = nil, phase: String, phaseTitle: String, running: Bool, clearBlocker: String? = nil, clears: Int, total: Int, inboxCount: Int? = nil) {
+        public init(sessionID: String, title: String, provider: String, model: String? = nil, phase: String, phaseTitle: String, running: Bool, clearBlocker: String? = nil, clears: Int, total: Int, inboxCount: Int? = nil, description: String? = nil) {
             self.sessionID = sessionID; self.title = title; self.provider = provider; self.model = model; self.phase = phase; self.phaseTitle = phaseTitle
-            self.running = running; self.clearBlocker = clearBlocker; self.clears = clears; self.total = total; self.inboxCount = inboxCount
+            self.running = running; self.clearBlocker = clearBlocker; self.clears = clears; self.total = total; self.inboxCount = inboxCount; self.description = description
+        }
+    }
+    /// Omitted conversationID always addresses the oldest open conversation.
+    public struct ManagerTarget: Codable, Sendable, Equatable {
+        public var conversationID: String?
+        public init(conversationID: String? = nil) { self.conversationID = conversationID }
+    }
+    /// The list is in creation order. Its first entry is the default.
+    public struct ManagerList: Codable, Sendable, Equatable {
+        public var revision: Int
+        public var conversations: [ManagerState]
+        public init(revision: Int, conversations: [ManagerState]) {
+            self.revision = revision; self.conversations = conversations
+        }
+    }
+    public struct ManagerMutation: Codable, Sendable, Equatable {
+        public var requestID: String
+        public var conversationID: String?
+        public init(requestID: String, conversationID: String? = nil) {
+            self.requestID = requestID; self.conversationID = conversationID
         }
     }
     /// `manager.get`: nil `manager` when there's no goal manager.
@@ -36,8 +58,9 @@ extension HostAPI {
     }
     /// `manager.discussion`: newest first, paged back with `before` as `goal.discussion` is.
     public struct ManagerDiscussionQuery: Codable, Sendable, Equatable {
+        public var conversationID: String?
         public var before: String?; public var limit: Int?
-        public init(before: String? = nil, limit: Int? = nil) { self.before = before; self.limit = limit }
+        public init(before: String? = nil, limit: Int? = nil, conversationID: String? = nil) { self.conversationID = conversationID; self.before = before; self.limit = limit }
     }
     public struct ManagerDiscussion: Codable, Sendable, Equatable {
         public var revision: Int
@@ -57,38 +80,44 @@ extension HostAPI {
     /// `attachments` (feature `manager.attachments`, #325): images as on `goal.reply`, stored in
     /// the goal manager's attachment folder and linked under the text; the text may be empty.
     public struct ManagerMessage: Codable, Sendable, Equatable {
+        public var conversationID: String?
         public var text: String; public var requestID: String
         public var attachments: [Attachment]?
-        public init(text: String, requestID: String, attachments: [Attachment]? = nil) { self.text = text; self.requestID = requestID; self.attachments = attachments }
+        public init(text: String, requestID: String, attachments: [Attachment]? = nil, conversationID: String? = nil) { self.conversationID = conversationID; self.text = text; self.requestID = requestID; self.attachments = attachments }
     }
     /// `manager.attachment` (feature `manager.attachments`): part of a file the goal manager's
     /// discussion links as `assets/…`, as `goal.attachment` reads a goal's. The answer is an
     /// `AttachmentChunk` with an empty `goalID`.
     public struct ManagerAttachmentQuery: Codable, Sendable, Equatable {
+        public var conversationID: String?
         public var path: String; public var offset: Int?; public var length: Int?
-        public init(path: String, offset: Int? = nil, length: Int? = nil) { self.path = path; self.offset = offset; self.length = length }
+        public init(path: String, offset: Int? = nil, length: Int? = nil, conversationID: String? = nil) { self.conversationID = conversationID; self.path = path; self.offset = offset; self.length = length }
     }
     /// `manager.clear`: starts the goal manager a new conversation and empties its
     /// discussion, as the Mac's Clear does; the host keeps the old one in Past Sessions (#479). Outcome `cleared`; a repeat is a duplicate.
     public struct ManagerClear: Codable, Sendable, Equatable {
+        public var conversationID: String?
         public var requestID: String
-        public init(requestID: String) { self.requestID = requestID }
+        public init(requestID: String, conversationID: String? = nil) { self.conversationID = conversationID; self.requestID = requestID }
     }
 
     /// `manager.changed`: the goal manager's state, whole (nil when there's none).
     public struct ManagerChanged: Codable, Sendable, Equatable {
+        public var conversationID: String?
         public var revision: Int; public var manager: ManagerState?
-        public init(revision: Int, manager: ManagerState?) { self.revision = revision; self.manager = manager }
+        public init(revision: Int, manager: ManagerState?) { self.conversationID = manager?.sessionID; self.revision = revision; self.manager = manager }
     }
     /// `manager.discussion.appended`: new entries, oldest first. When `sessionID` or
     /// `clears` isn't what the client cached, a `manager.discussion.cleared` came first.
     public struct ManagerDiscussionAppended: Codable, Sendable, Equatable {
+        public var conversationID: String?
         public var revision: Int; public var sessionID: String; public var clears: Int; public var entries: [Entry]
-        public init(revision: Int, sessionID: String, clears: Int, entries: [Entry]) { self.revision = revision; self.sessionID = sessionID; self.clears = clears; self.entries = entries }
+        public init(revision: Int, sessionID: String, clears: Int, entries: [Entry]) { self.conversationID = sessionID; self.revision = revision; self.sessionID = sessionID; self.clears = clears; self.entries = entries }
     }
     /// `manager.discussion.cleared`: the discussion started over (a clear, or another goal manager).
     public struct ManagerDiscussionCleared: Codable, Sendable, Equatable {
+        public var conversationID: String?
         public var revision: Int; public var sessionID: String; public var clears: Int
-        public init(revision: Int, sessionID: String, clears: Int) { self.revision = revision; self.sessionID = sessionID; self.clears = clears }
+        public init(revision: Int, sessionID: String, clears: Int) { self.conversationID = sessionID; self.revision = revision; self.sessionID = sessionID; self.clears = clears }
     }
 }

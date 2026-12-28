@@ -22,7 +22,11 @@ var products: [Product] = [.library(name: "YmuxProtocol", targets: ["YmuxProtoco
 var targets: [Target] = [
     sqlite,
     .target(name: "YmuxProtocol"),
-    .target(name: "YmuxCore", dependencies: ["CSQLite", "YmuxProtocol"]),
+    // What ymux sends agents, as Markdown (prompts/README.md, #507). The files are compiled into the
+    // code, not a resource bundle: neither the app nor the static ymuxd carries SwiftPM's bundles.
+    .target(name: "YmuxPrompts", path: "prompts", exclude: ["README.md", "rendered"], sources: ["loader"],
+            resources: ["sessions", "guides", "notes", "shared"].map { .embedInCode($0) }),
+    .target(name: "YmuxCore", dependencies: ["CSQLite", "YmuxProtocol", "YmuxPrompts"]),
     // musl, which the static Linux build uses, gives every thread but the main one a 128 KiB
     // stack unless the binary asks for more; a deep call on one of ymuxd's dispatch or Swift
     // concurrency threads ends the server with SIGSEGV and nothing in its log (#429). The ELF's
@@ -45,6 +49,7 @@ if phone {
 products += [
     // The inline apps' sandbox (#356), WebKit on macOS and iOS: the app and the iPhone app use it.
     .library(name: "YmuxInlineApps", targets: ["YmuxInlineApps"]),
+    .executable(name: "ymux-agy", targets: ["YmuxAgy"]),
     .executable(name: "ymux", targets: ["YmuxMain"]),
     .executable(name: "ymux-probe", targets: ["YmuxProbe"])
 ]
@@ -60,6 +65,7 @@ targets += [
     .target(name: "YmuxCanvas"),
     .target(name: "YmuxInlineApps", dependencies: ["YmuxProtocol"]),
     // The ymux executable: YmuxApp plus phone access where the build has it.
+    .executableTarget(name: "YmuxAgy"),
     .executableTarget(name: "YmuxMain", dependencies: ["YmuxApp", "YmuxCore", "YmuxProtocol"] + phoneDependencies, swiftSettings: phoneSettings),
     .target(name: "YmuxApp", dependencies: ["YmuxCore", "YmuxProtocol", "YmuxMac", "YmuxCanvas", "YmuxInlineApps", "GhosttyKit"],
         linkerSettings: [.linkedLibrary("c++"), .linkedFramework("Metal"), .linkedFramework("QuartzCore"), .linkedFramework("IOSurface"), .linkedFramework("UniformTypeIdentifiers"), .linkedFramework("Carbon"),
@@ -70,7 +76,7 @@ targets += [
     .executableTarget(name: "YmuxProbe", dependencies: ["YmuxCore", "YmuxMac", "YmuxProtocol"] + phoneDependencies,
         exclude: phone ? [] : ["Phone"], swiftSettings: phoneSettings),
     // On macOS the core tests also cover YmuxMac; those parts are `#if os(macOS)`.
-    .testTarget(name: "YmuxCoreTests", dependencies: ["YmuxCore", "YmuxMac"]),
+    .testTarget(name: "YmuxCoreTests", dependencies: ["YmuxCore", "YmuxMac", "YmuxPrompts"]),
     .testTarget(name: "YmuxAppTests", dependencies: ["YmuxApp"]),
     .testTarget(name: "YmuxCanvasTests", dependencies: ["YmuxCanvas"]),
     .testTarget(name: "YmuxInlineAppsTests", dependencies: ["YmuxInlineApps", "YmuxProtocol"])
@@ -83,7 +89,7 @@ if phone {
     ]
 }
 #else
-targets += [.testTarget(name: "YmuxCoreTests", dependencies: ["YmuxCore"])]
+targets += [.testTarget(name: "YmuxCoreTests", dependencies: ["YmuxCore", "YmuxPrompts"])]
 #endif
 
 let package = Package(name: "ymux", platforms: [.macOS(.v14), .iOS(.v17)], products: products, targets: targets, swiftLanguageModes: [.v5])

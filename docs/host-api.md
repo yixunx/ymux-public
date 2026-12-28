@@ -222,27 +222,36 @@ The Mac's sidebar groups (#373), which replaced Starred, are the Mac's view of e
 
 The goal manager's discussion (#280; architecture.md, "Goal manager discussion"): what the phone's Manager tab shows and does, as the Mac's goal manager page. `YmuxProtocol/HostManager.swift` has the types. The methods are in versions 1 and 2; only version 1's subscribers get the events.
 
+Feature **`manager.conversations`** adds multiple open conversations. Use the manager's `sessionID` as `conversationID` across requests, including Clear. A missing ID means the oldest open conversation. An explicit closed or unknown ID fails with `not_found`. Check this feature before sending an ID since an older host could ignore it.
+
 | Method | Params | Result |
 |---|---|---|
-| `manager.get` | none | `{revision, manager}`: `ManagerState`, or null when there's no goal manager |
-| `manager.discussion` | `{before?, limit?}` | `{revision, sessionID, clears, entries, before, total}`: as `goal.discussion`, newest first, with the manager and clear count the entries belong to (`sessionID` empty without a manager) |
-| `manager.message` | `{text, requestID, attachments?}` | `sent` (a new turn) or `steered` (it was working); the entry's ID is the request ID, so a repeat is a duplicate. `not_found` without a goal manager, `rejected` with the Mac's reason when it can't take messages. `attachments` needs feature `manager.attachments` |
-| `manager.attachment` | `{path, offset?, length?}` | `{goalID: "", path, type, size, offset, data}`: part of a file the goal manager's discussion links, as `goal.attachment`. Feature `manager.attachments` |
-| `manager.clear` | `{requestID}` | `cleared`: a new conversation and an empty discussion, as the Mac's Clear. The host keeps the old one in Past Sessions (#479), which the API doesn't carry. `rejected` with `clearBlocker`'s reason while it works; a repeat is a duplicate |
+| `manager.list` | none | `{revision, conversations}` with one `ManagerState` per open conversation in creation order |
+| `manager.new` | `{requestID}` | `{revision, manager}` for the new or existing never-sent conversation. The first message starts its agent. |
+| `manager.close` | `{requestID, conversationID?}` | `{revision, manager}` for the surviving default. The host interrupts a running turn, keeps the conversation in Past Sessions if it has messages and hands off its goals and inbox. It rejects closing the last conversation. |
+| `manager.get` | `{conversationID?}` | `{revision, manager}`: `ManagerState`, or null when there's no goal manager |
+| `manager.discussion` | `{conversationID?, before?, limit?}` | `{revision, sessionID, clears, entries, before, total}`: as `goal.discussion`, newest first, with the manager and clear count the entries belong to (`sessionID` empty without a manager) |
+| `manager.message` | `{conversationID?, text, requestID, attachments?}` | `sent` (a new turn) or `steered` (it was working); the entry's ID is the request ID. Duplicate detection checks every open manager discussion and the last 256 human entry IDs retained on Close, including after a restart or a change of default. `not_found` without a goal manager, `rejected` with the Mac's reason when it can't take messages. `attachments` needs feature `manager.attachments` |
+| `manager.attachment` | `{conversationID?, path, offset?, length?}` | `{goalID: "", path, type, size, offset, data}`: part of a file the goal manager's discussion links, as `goal.attachment`. Feature `manager.attachments` |
+| `manager.clear` | `{conversationID?, requestID}` | `cleared`: a new conversation and an empty discussion, as the Mac's Clear. The host keeps the old one in Past Sessions (#479), which the API doesn't carry. `rejected` with `clearBlocker`'s reason while it works; a repeat is a duplicate |
 
 `manager.message`'s `attachments` (feature `manager.attachments`, #325) are images as on `goal.reply`: up to 20 PNGs, under 11 MB in all, with the same header checks; `text` may then be empty. The host stores them in the goal manager's own attachment folder, `<data>/discussion-attachments/goal-manager/assets/<UUID>/<UUID>.png` (it has no discussion archive; one namespace per message), and appends `![Image](assets/…)` links to the text, each in its own paragraph, as a paste on the Mac's page does. The manager gets the message with each file's absolute path, as below for the Mac. If the images or the message are refused before the message is recorded, the stored files are removed; a repeated request finds its entry first and stores nothing. `manager.attachment` reads them back for the phone: the host answers `not_found` unless the path is linked by an entry of the current discussion and passes `LedgerMarkdown.attachmentFile` inside that folder (no `..`, `%`, `\`, query, fragment or symbolic link). An older host, without the feature, ignores `attachments` and would post only the text, so the phone offers photos for the goal manager only when its host lists it; ymuxd lists it as the Mac app does. Clear keeps the files with the cleared conversation in Past Sessions (#479), but `manager.attachment` no longer serves them, because the current discussion doesn't link them.
 
-A `ManagerState` is `sessionID`, `title`, `provider`, `model`, `phase` and `phaseTitle` (its `AgentPhase`), `running`, `clearBlocker` (why Clear can't run now, or null), `clears` (how many times its discussion was cleared) and `total` (its length). Entry kinds are `reply` (the user), `message` (the manager's answer) and `update` (its answer to a turn ymux started; `quotedAction` says what started it, for example "Goal “Ship it” changed").
+New and Close run while connected. The host remembers the last 128 mutation request IDs for its lifetime, including in-flight interrupts. A repeated ID returns the same selection. Reusing the ID for a different operation fails with `request_conflict`.
+
+A `ManagerState` includes an optional `description` (first message or renamed title), `sessionID`, `title`, `provider`, `model`, `phase` and `phaseTitle` (its `AgentPhase`), `running`, `clearBlocker` (why Clear can't run now, or null), `clears` (how many times its discussion was cleared) and `total` (its length). Entry kinds are `reply` (the user), `message` (the manager's answer) and `update` (its answer to a turn ymux started; `quotedAction` says what started it, for example "Goal “Ship it” changed").
 
 `ManagerState.inboxCount` is an optional actionable inbox count (#349; absent on older hosts). It changes with new mail, acknowledgement and sender/goal retirement, and travels in `manager.changed`. `manager.message` prompts the manager to read waiting mail. Since #393 the host also starts a turn for that mail once the manager is idle and nobody is typing to it (`managerMailHold`); on ymuxd the Mac page's reply box isn't known, only its terminal's input. The current iPhone UI does not render this count.
 
 Events, in the revision order of the others:
 
-- `manager.changed` `{revision, manager}`: the state, whole, when it changed.
-- `manager.discussion.cleared` `{revision, sessionID, clears}`: the discussion started over (a clear, or another goal manager). A client drops its cached entries.
-- `manager.discussion.appended` `{revision, sessionID, clears, entries}`: new entries, oldest first (at most 50). An event for another `sessionID`/`clears` than the cache's replaces it.
+- `manager.changed` `{revision, conversationID, manager}`: the default state, whole, when it changed.
+- `manager.discussion.cleared` `{revision, conversationID, sessionID, clears}`: the discussion started over (a clear, or another goal manager). A client drops its cached entries.
+- `manager.discussion.appended` `{revision, conversationID, sessionID, clears, entries}`: new entries, oldest first (at most 50). An event for another `sessionID`/`clears` than the cache's replaces it.
+- `manager.list.changed` `{revision, conversations}` gives the new ordered states when several conversations are open or the list shrinks back to one. Each state identifies its conversation by `sessionID`.
+- `manager.conversation.cleared` and `manager.conversation.appended` carry the same fields as the discussion events for the other conversations. Separate event names let earlier clients ignore them while advancing the revision. The original events always describe the default, including a reset when the next oldest takes its place.
 
-`HostClient` reads the state and newest page on every (re)connect and refresh (`loadManager`), pages back with `loadOlderManagerEntries`, keeps both in its snapshot (`manager`, `managerThread`) and queues `messageManager` and `clearManager` commands like the others. The phone sends Clear only while connected, so a queued clear never runs later by surprise.
+`HostClient` reads the state and newest page on every (re)connect and refresh (`loadManager`), pages back with `loadOlderManagerEntries`, keeps the list and selected discussion in its snapshot (`managers`, `manager`, `managerThread`) and queues `messageManager` and `clearManager` commands like the others. The phone sends Clear only while connected, so a queued clear never runs later by surprise.
 
 ## Restarting the Mac app (feature `host.restart`)
 
@@ -496,6 +505,10 @@ What a goal's check can wait on (docs/architecture.md, Triggers): the built-in `
 - Only the user's own commands exist: there are no approvals, agent actions, terminal or review data (version 2 has review).
 - `goal.attachment` returns only authorized attachments, file links or artifacts for the requested goal. Web images load from their own URLs.
 - Reads return summaries and pages, not the whole host state, so a client that wants every discussion has to page through each one.
+
+### Local Antigravity sessions (#506, #511)
+
+An agent may carry the provider string `agy` in a Mac's workspace. Direct session prompts, manager messages and goal replies targeting Antigravity are rejected with a Mac-only reason before delivery. New and scheduled goals cannot use a Mac-only default through the host API. Hosts do not advertise Antigravity choices in model lists or accept them for goals or terminal attachment. A move containing an Antigravity conversation is rejected. This adds no wire feature or new protocol type.
 
 ### Pi harness (feature `harness.pi`, #344)
 

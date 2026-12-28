@@ -99,7 +99,7 @@ final class PastSessionTests: XCTestCase {
             let url = transcriptURL(s), known = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
             var rows: [Object] = []
             switch s.provider {
-            case .codex: return
+            case .codex, .agy: return
             case .claude:
                 rows = [["type": "user", "uuid": UUID().uuidString, "timestamp": "2026-12-01T10:00:00.000Z", "origin": ["kind": "plugin", "name": "ymux"], "message": ["role": "user", "content": "The ymux plugin sent a message:\nThe user submitted through ymux:\n" + text + "\n\n<ymux-application-context>\nYou are…\n</ymux-application-context>"]],
                         ["type": "assistant", "uuid": UUID().uuidString, "timestamp": "2026-12-01T10:00:05.000Z", "message": ["role": "assistant", "model": "haiku-20261001", "content": [["type": "text", "text": answer]]]]]
@@ -143,34 +143,37 @@ final class PastSessionTests: XCTestCase {
             XCTAssertEqual(saved.map(\.title), ["The word is juniper"])
             XCTAssertEqual(saved[0].threadID, a); XCTAssertEqual(saved[0].messages, 2); XCTAssertEqual(saved[0].model, Stage.models[provider]); XCTAssertEqual(saved[0].projectName, "meta")
             try s.say(id, "Something else", "Sure", turn: "b1")
-            let clears = s.c.view.managerDiscussionClears, oldConnection = s.c.claudePlugins[id]?.lastPathComponent
-
+            let oldConnection = s.c.claudePlugins[id]?.lastPathComponent
             try await s.restore("The word is juniper")
-            XCTAssertEqual(s.manager.threadID, a)
-            let arguments = try XCTUnwrap(s.launched[id]); XCTAssertEqual(arguments[try XCTUnwrap(arguments.firstIndex(of: resume)) + 1], a, "its process resumes that conversation")
-            XCTAssertEqual(s.c.managerDiscussion.map(\.body), ["The word is juniper", "Noted"])
-            XCTAssertEqual(s.manager.reportedTurnID, "a1"); XCTAssertEqual(s.manager.activity, "Idle")
-            XCTAssertEqual(s.manager.previousThreadIDs, [b], "the restored conversation isn't an earlier one any more")
-            XCTAssertGreaterThan(s.c.view.managerDiscussionClears, clears, "clients redraw the whole discussion")
-            XCTAssertNotEqual(s.c.claudePlugins[id]?.lastPathComponent, oldConnection, "what the old process still says isn't this conversation's")
+            let restored = try XCTUnwrap(s.c.view.recentManager), restoredID = restored.id
+            XCTAssertNotEqual(restoredID, id)
+            XCTAssertEqual(restored.threadID, a)
+            let arguments = try XCTUnwrap(s.launched[restoredID]); XCTAssertEqual(arguments[try XCTUnwrap(arguments.firstIndex(of: resume)) + 1], a)
+            XCTAssertEqual(s.c.view.discussionForManager(restoredID)?.entries.map(\.body), ["The word is juniper", "Noted"])
+            XCTAssertEqual(restored.reportedTurnID, "a1"); XCTAssertEqual(restored.activity, "Idle")
+            XCTAssertEqual(s.c.claudePlugins[id]?.lastPathComponent, oldConnection)
+            XCTAssertEqual(s.manager.threadID, b); XCTAssertEqual(s.c.managerDiscussion.map(\.body), ["Something else", "Sure"])
             var titles = try await s.titles()
-            XCTAssertEqual(titles, ["Something else"], "the conversation that was current is kept; the restored one is current")
-
-            // Its turns are the session's again.
+            XCTAssertTrue(titles.isEmpty, "both are open")
             if provider == .claude {
-                try await s.request(id, "event", ["kind": "started", "turnId": "a2", "threadId": a])
-                XCTAssertEqual(s.manager.threadID, a); XCTAssertEqual(s.manager.activeTurn, "a2")
-                await assertThrows("is working. Wait for it to finish, or stop it, before restoring.") { try await s.restore("Something else") }
-                try await s.request(id, "event", ["kind": "completed", "turnId": "a2", "threadId": a, "status": "completed", "output": "It was juniper"])
+                try await s.request(restoredID, "event", ["kind": "started", "turnId": "a2", "threadId": a])
+                XCTAssertEqual(s.c.view.goalManager(restoredID)?.activeTurn, "a2")
+                XCTAssertNil(s.c.restoreBlocker(.goalManager))
+                try await s.request(restoredID, "event", ["kind": "completed", "turnId": "a2", "threadId": a, "status": "completed", "output": "It was juniper"])
             }
-            try s.say(id, "What was it?", "Juniper", turn: "a3")
-            // Cleared again, it's the same conversation, with what was added; nothing is listed twice.
-            try await s.clearInTerminal(id, next: Stage.thread(3))
+            try s.say(restoredID, "What was it?", "Juniper", turn: "a3")
+            try await s.clearInTerminal(restoredID, next: Stage.thread(3))
             titles = try await s.titles()
-            XCTAssertEqual(titles, ["The word is juniper", "Something else"])
+            XCTAssertEqual(titles, ["The word is juniper"])
             saved = try await s.c.pastSessions(.goalManager)
-            XCTAssertGreaterThanOrEqual(saved[0].messages, 4)
-            for _ in 0..<2 { try await s.restore("The word is juniper"); try await s.restore("Something else") }
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(saved.first).messages, 4)
+            // Restore adds a row even when one of several rows is empty.
+            for _ in 0..<2 {
+                try await s.restore("The word is juniper")
+                XCTAssertEqual(s.c.view.goalManagers.count, 3)
+                try await s.c.closeManagerConversation(try XCTUnwrap(s.c.view.recentManager?.id))
+                XCTAssertEqual(s.c.view.goalManagers.count, 2)
+            }
             titles = try await s.titles()
             XCTAssertEqual(titles, ["The word is juniper"])
             XCTAssertEqual(s.c.managerDiscussion.first?.body, "Something else")
@@ -193,7 +196,8 @@ final class PastSessionTests: XCTestCase {
         XCTAssertNil(s.c.goalManagerClearBlocker())
         s.launchFails = false
         try await s.restore("First")
-        XCTAssertEqual(s.c.managerDiscussion.map(\.body), ["First", "One"])
+        XCTAssertEqual(s.c.view.discussionForManager(try XCTUnwrap(s.c.view.recentManager?.id))?.entries.map(\.body), ["First", "One"])
+        XCTAssertEqual(s.c.managerDiscussion.map(\.body), ["Second", "Two"])
     }
 
     @MainActor func testAConversationTheProviderNoLongerHasCanOnlyBeRead() async throws {
@@ -217,11 +221,13 @@ final class PastSessionTests: XCTestCase {
         try await s.start(id)
         try s.say(id, "On Haiku", "One"); try await s.clearInTerminal(id, next: Stage.thread(2))
         s.c.state.sessions[0].modelChoice = opus; try s.say(id, "On Opus", "Two")
+        try await s.clearInTerminal(id, next: Stage.thread(3))
         try await s.restore("On Haiku")
         XCTAssertEqual(s.manager.modelChoice, haiku); XCTAssertEqual(s.launched[id]?.contains("haiku"), true)
         XCTAssertEqual(s.c.managerDiscussion.count, 2, "nothing to say about a model that's the same")
         // Opus was turned off since.
         s.c.state.settings.allowedModels = s.c.availableModelChoices.filter { $0.model != "opus" }
+        try await s.clearInTerminal(id, next: Stage.thread(4))
         try await s.restore("On Opus")
         XCTAssertEqual(s.manager.modelChoice, haiku)
         XCTAssertEqual(s.c.managerDiscussion.last?.kind, "status"); XCTAssertEqual(s.c.managerDiscussion.last?.body, "Restored on haiku · low")
@@ -241,8 +247,10 @@ final class PastSessionTests: XCTestCase {
         XCTAssertEqual(s.manager.threadID, "replacement-thread")
         s.c.state.sessions[0].modelChoice = Stage.models[.claude]; s.c.state.sessions[0].threadID = Stage.thread(2)
         try await s.start(id); try s.say(id, "On Claude", "Two")
+        try await s.clearInTerminal(id, next: Stage.thread(3))
         try await s.restore("On Codex")
         XCTAssertEqual(s.manager.provider, .codex); XCTAssertEqual(s.manager.threadID, codex); XCTAssertFalse(s.c.claudeReady.contains(id))
+        try await s.c.clearGoalManager()
         try await s.restore("On Claude")
         XCTAssertEqual(s.manager.provider, .claude); XCTAssertEqual(s.launched[id]?.contains("--resume"), true); XCTAssertTrue(s.c.claudeReady.contains(id))
         let log = try String(contentsOf: s.methods, encoding: .utf8)
@@ -369,11 +377,14 @@ final class PastSessionTests: XCTestCase {
         s.c.state.sessions.append(next)
         try s.say(next.id, "To the second", "Yes")
         titles = try await s.titles(); XCTAssertEqual(titles, ["To the first manager"])
-        // Restored, the conversation belongs to the second one.
+        // With just one empty row, the restored conversation belongs to that row.
+        try await s.start(next.id)
+        try await s.clearInTerminal(next.id, next: Stage.thread(3))
         try await s.restore("To the first manager")
         XCTAssertEqual(s.manager.id, next.id); XCTAssertEqual(s.manager.threadID, Stage.thread(1))
         XCTAssertEqual(s.c.state.sessions[0].threadID, "", "and no longer to the first")
         // The first manager without its conversation starts with an empty page.
+        try await s.clearInTerminal(next.id, next: Stage.thread(4))
         try await s.restore("To the second")
         s.c.state.sessions[0].archived = false; s.c.state.sessions[0].threadID = "new"; s.c.state.sessions[2].archived = true
         s.c.recordDiscussionUserMessage(old, text: "Hello again")
@@ -520,9 +531,11 @@ final class PastSessionTests: XCTestCase {
             await s.c.importEarlierSessions(.goalManager)
             saved = try await s.c.pastSessions(.goalManager); XCTAssertEqual(saved.map(\.title), ["The word is juniper"])
             try await s.restore("The word is juniper")
-            XCTAssertEqual(s.manager.threadID, Stage.thread(11)); XCTAssertEqual(s.manager.modelChoice, Stage.models[provider])
-            let arguments = try XCTUnwrap(s.launched[id]); XCTAssertTrue(arguments.contains(Stage.thread(11)), "\(arguments)")
-            XCTAssertEqual(s.c.managerDiscussion.first?.body, "The word is juniper")
+            let restored = try XCTUnwrap(s.c.view.recentManager)
+            XCTAssertEqual(restored.threadID, Stage.thread(11)); XCTAssertEqual(restored.modelChoice, Stage.models[provider])
+            let arguments = try XCTUnwrap(s.launched[restored.id]); XCTAssertTrue(arguments.contains(Stage.thread(11)), "\(arguments)")
+            XCTAssertEqual(s.c.view.discussionForManager(restored.id)?.entries.first?.body, "The word is juniper")
+            XCTAssertEqual(s.c.managerDiscussion.first?.body, "Current")
         }
     }
 

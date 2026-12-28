@@ -22,7 +22,7 @@ public enum SessionDiscussionKind: String, Codable, Sendable, CaseIterable {
     }
     /// The kind of `sessionID`'s discussion: the top goal manager's or the current quick chat's.
     func discussionKind(_ sessionID: String) -> SessionDiscussionKind? {
-        if topManager?.id == sessionID { return .goalManager }
+        if view.goalManager(sessionID) != nil { return .goalManager }
         if view.quickChat?.id == sessionID { return .quickChat }
         return nil
     }

@@ -828,6 +828,7 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         if consumingDraft?.spunOffFrom != nil, !canCreateSideGoal {
             throw YmuxError.message("Update ymux on \(config.name) to create side goals there.")
         }
+        if modelChoice?.provider == .agy { throw YmuxError.message(AgyCatalog.localOnly) }
         if modelChoice?.provider == .pi, hello?.supports(.piHarness) != true { throw YmuxError.message("Update ymux on \(config.name) to create Pi goals. Nothing was created.") }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw YmuxError.message("Give the goal a title") }
@@ -882,6 +883,14 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
     public func setGoalParent(_ id: String, parentID: String?, expectedRevision: Int, caller: String) throws { throw Self.unavailable("Nesting goals") }
     public func setGoalRoutingInstructions(_ text: String) throws { throw Self.unavailable("Routing instructions") }
     @discardableResult public func placeGoal(_ id: String, relativeTo targetID: String, after: Bool, among visibleIDs: [String]) throws -> Bool { throw Self.unavailable("Reordering goals") }
+    public func newManagerConversation() throws -> String { throw Self.unavailable("The goal manager") }
+    public func closeManagerConversation(_ id: String) async throws -> String { throw Self.unavailable("The goal manager") }
+    public func useManagerConversation(_ id: String) {}
+    public func renameManagerConversation(_ id: String, name: String) throws { throw Self.unavailable("The goal manager") }
+    public func clearGoalManager(requestID: String?, conversationID: String?) async throws -> Bool { throw Self.unavailable("The goal manager") }
+    public func goalManagerClearBlocker(conversationID: String?) -> String? { goalManagerClearBlocker() }
+    public func markManagerDiscussionSeen(conversationID: String?) {}
+    public func messageGoalManager(_ text: String, conversationID: String?) async throws -> String { throw Self.unavailable("The goal manager") }
     public func messageGoalManager(_ text: String) async throws -> String { throw Self.unavailable("The goal manager") }
     public func clearGoalManager(requestID: String?) async throws -> Bool { throw Self.unavailable("The goal manager") }
     public func goalManagerClearBlocker() -> String? { "The goal manager of another Mac can't be cleared from here." }

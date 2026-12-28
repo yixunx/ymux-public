@@ -120,7 +120,7 @@ final class PiHarnessTests: XCTestCase {
         c.state.toolResults["pi:\(s.threadID):call"] = jsonText(["success": true, "contentItems": [["text": "ok"]]])
         let r = try await c.terminalCLIRequest(s.id, operation: "result", body: ["binding": "binding", "id": "call"])
         XCTAssertEqual(object(r["result"])["success"] as? Bool, true)
-        let delivery = Task { try await c.piDeliver(s.id, text: "steering", deliverAs: "steer", human: true) }
+        let delivery = Task { try await c.queuedTerminalDelivery(s.id, text: "steering", deliverAs: "steer", human: true) }
         for _ in 0..<100 where c.claudeCommands[s.id]?.isEmpty != false { try await Task.sleep(nanoseconds: 1_000_000) }
         let poll = try await c.terminalCLIRequest(s.id, operation: "poll", body: ["binding": "binding"])
         let command = object(poll["command"])

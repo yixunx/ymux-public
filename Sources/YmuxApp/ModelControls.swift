@@ -24,8 +24,9 @@ struct ModelChoicePicker: View {
     @LiveModel var model: any WorkspaceHost
     @Binding var selection: String
     var includeDefault = true
+    var readOnly = false
     var body: some View {
-        let available = model.view.availableModelChoices
+        let available = model.view.availableModelChoices.filter { !readOnly || $0.provider != .agy }
         Picker("Model and effort", selection: $selection) {
             if includeDefault { Text(model.view.defaultModelChoice.map { "App default (\($0.shortLabel))" } ?? "App default").tag("") }
             // A native Picker does not expose selectable tags inside nested
@@ -52,7 +53,7 @@ struct ChangeModelView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Change session model").font(.title2.bold())
             if let session { Text(session.title); SessionModelBadge(session: session) }
-            ModelChoicePicker(model: model, selection: $selection, includeDefault: false)
+            ModelChoicePicker(model: model, selection: $selection, includeDefault: false, readOnly: session?.readOnly == true)
             Text("The session keeps its task and conversation. Running work is interrupted and continued with the new choice. Switching providers saves the visible conversation as a checkpoint for the next provider; native histories are retained.").font(.callout).foregroundStyle(.secondary)
             if let failure { Text(failure).foregroundStyle(theme.dangerColor).textSelection(.enabled) }
             HStack {
@@ -69,13 +70,13 @@ struct ChangeModelView: View {
     }
 }
 struct ModelSettings: View {
-    @ObservedObject var model: Coordinator
+    let model: Coordinator
     @Binding var refreshing: Bool
     @Binding var provider: AgentProvider
     @State private var remoteCatalogRevision = 0
     @State private var refreshResults: [HostModelRefreshResult] = []
     var body: some View {
-        let available = model.availableModelChoices
+        let available = model.view.availableModelChoices
         let availableSet = Set(available)
         let _ = remoteCatalogRevision
         let rows = model.modelSettingsRows(provider: provider)
@@ -103,8 +104,8 @@ struct ModelSettings: View {
                     ForEach(problems, id: \.self) { problem in Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                 }.font(.caption).textSelection(.enabled).accessibilityIdentifier("model-setting-problems")
             }
-            ModelChoicePicker(model: model, selection: Binding(get: { model.state.settings.defaultModel?.id ?? "" }, set: { value in model.state.settings.defaultModel = model.availableModelChoices.first { $0.id == value } }))
-            Text("Enabled combinations are offered to you and to goal owners and managers when they create sessions. Existing sessions keep their choice.").font(.caption).foregroundStyle(.secondary)
+            ModelChoicePicker(model: model, selection: Binding(get: { model.view.state.settings.defaultModel?.id ?? "" }, set: { value in model.state.settings.defaultModel = model.availableModelChoices.first { $0.id == value } }))
+            Text(provider == .agy ? "Antigravity supports writable sessions on this Mac. Enable each model or effort explicitly. The first session adds ymux hooks and an MCP server to ~/.gemini/config." : "Enabled combinations are offered to you and to goal owners and managers when they create sessions. Existing sessions keep their choice.").font(.caption).foregroundStyle(.secondary)
             Picker("Provider", selection: $provider) {
                 ForEach(AgentProvider.allCases) { provider in
                     Text("\(provider.title) (\(model.modelSettingsRows(provider: provider).count))").tag(provider)
@@ -114,7 +115,7 @@ struct ModelSettings: View {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         let capability = row.capability
-                        let rowAllowed = row.hostID.map { Set(model.state.settings.remotePiModels?[$0] ?? []) } ?? availableSet
+                        let rowAllowed = row.hostID.map { Set(model.view.state.settings.remotePiModels?[$0] ?? []) } ?? availableSet
                         if provider == .pi && (index == 0 || rows[index - 1].capability.vendor != capability.vendor) {
                             Text(capability.vendor).font(.subheadline.bold()).foregroundStyle(.secondary).padding(.top, index == 0 ? 0 : 8)
                         }
@@ -144,7 +145,9 @@ struct ModelSettings: View {
                             }
                         }
                     }
-                    if rows.isEmpty {
+                    if rows.isEmpty && provider == .agy {
+                        Text(model.view.host.agyProblem ?? "Refresh capabilities to load Antigravity models. If signed out, run agy login in a terminal.").foregroundStyle(.secondary)
+                    } else if rows.isEmpty {
                         Text("No \(provider.title) models loaded. Refresh capabilities to load supported models and efforts.").foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)

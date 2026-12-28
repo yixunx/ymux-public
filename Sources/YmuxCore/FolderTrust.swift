@@ -90,6 +90,7 @@ public enum FolderTrust {
         let folder = FolderTrust.canonical(session.workspace)
         do {
             switch session.provider {
+            case .agy: break // Trust is scoped to the TUI process through --settings.
             case .pi: break // pi owns permission extensions and trust; ymux adds no policy.
             case .claude: try FolderTrust.trustForClaude(folder, home: trustHome)
             case .codex: try FolderTrust.trustForCodex(folder, home: trustHome)

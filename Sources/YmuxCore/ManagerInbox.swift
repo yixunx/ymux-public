@@ -4,7 +4,10 @@ extension WorkspaceView {
     /// Explicit mail to the user's front conversation. Read/delivered mail stays
     /// actionable until acknowledged; retired mail remains saved as history (#349).
     public var managerInboxMessages: [SupervisorUpdate] {
-        guard let manager = topManager else { return [] }
+        managerInboxMessages(for: nil)
+    }
+    public func managerInboxMessages(for id: String?) -> [SupervisorUpdate] {
+        guard let manager = goalManager(id) else { return [] }
         return (state.supervisorUpdates ?? []).filter {
             $0.managerID == manager.id && $0.retiredAt == nil && managerInboxRetirementReason($0) == nil
         }
@@ -15,7 +18,7 @@ extension WorkspaceView {
     /// snoozing alone doesn't invalidate its request. Old records lack goalID;
     /// resolve those through the sender's retained session instead.
     func managerInboxRetirementReason(_ update: SupervisorUpdate) -> String? {
-        guard update.managerID == topManager?.id, update.kind == "Message", !update.isUserOrigin else { return nil }
+        guard goalManager(update.managerID) != nil, update.kind == "Message", !update.isUserOrigin else { return nil }
         guard let source = state.sessions.first(where: { $0.id == update.sourceID }) else { return "Sender no longer exists" }
         if source.archived { return "Sender is archived" }
         let goalID = update.sourceGoalID ?? update.goalID ?? source.coordinatorGoalID ?? source.goalID
@@ -34,8 +37,8 @@ extension WorkspaceView {
     /// Application context, never part of the user's saved message. This is
     /// offered on user input through both the app/host API and native terminals.
     func managerInboxPrompt(_ session: Session) -> String? {
-        guard session.id == topManager?.id else { return nil }
-        let messages = view.managerInboxMessages
+        guard session.isGoalManager else { return nil }
+        let messages = view.managerInboxMessages(for: session.id)
         guard !messages.isEmpty else { return nil }
         var seen = Set<String>()
         let senders = messages.compactMap { message -> String? in
@@ -65,12 +68,12 @@ extension WorkspaceView {
     /// may be typing to it, and a manager that isn't running isn't started for its mail.
     func managerMailHold(_ s: Session, now: Date) -> String? {
         let id = s.id
-        if s.provider.terminalHosted {
+        if s.provider.terminalHosted && !s.isHibernated {
             guard claudeReady.contains(id), Date().timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10 else { return "The goal manager isn't running; ymux doesn't start it for these. It reads them when you next talk to it." }
             guard claudePluginFeatures[id]?.contains("emptyPromptBox") == true else { return "The goal manager's \(s.provider.title) can't tell ymux whether there's text in its prompt box (it started before this version of ymux), so ymux doesn't start a turn over what you may be typing. It reads these when you next talk to it." }
         }
         if externalTerminalIsOpen(id) || s.terminalPID != nil { return "The goal manager is open in another terminal window, where ymux can't see what you're typing; it reads these when you next talk to it." }
-        if managerComposerHasDraft?() == true { return "There's unsent text in the goal manager's reply box; it reads these once you send or clear it." }
+        if managerComposerHasDraft?(id) == true { return "There's unsent text in the goal manager's reply box; it reads these once you send or clear it." }
         let started = terminalStartedAt[id]
         // What was typed to an earlier process went with it.
         if let input = terminalInputs[id], started.map({ $0 <= input }) ?? true {
@@ -85,7 +88,7 @@ extension WorkspaceView {
     /// What the goal manager reads in its inbox, in any turn, starts no turn of its own later,
     /// whether or not it acknowledges it (#393), as what a delivery carried doesn't.
     func noteManagerInboxRead(_ id: String, _ result: Object, now: Date = Date()) {
-        guard topManager?.id == id else { return }
+        guard view.goalManager(id) != nil else { return }
         let ids = Set((result["messages"] as? [Object] ?? []).map { string($0["id"]) })
         var changed = false
         for i in (state.supervisorUpdates ?? []).indices where ids.contains(state.supervisorUpdates![i].id) && state.supervisorUpdates![i].managerID == id && state.supervisorUpdates![i].readAt == nil {

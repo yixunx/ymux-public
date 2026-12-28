@@ -1,4 +1,5 @@
 import Foundation
+import YmuxPrompts
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -157,15 +158,7 @@ public enum ServerNode {
     /// owner's Mac, so paths from the Mac don't exist, the project files are this
     /// server's copy, and the goal is the record the owner reads (023, "代码和项目文件").
     public static func preamble(hostName: String, projectsFolder: String) -> String {
-        """
-        <ymux_node>
-        You are running on the Linux server "\(hostName)" through ymuxd, not on the owner's Mac. The owner reaches this server from their Mac's ymux over SSH.
-        - Paths in your global or user instructions that point at the Mac (/Users/..., $OBSIDIAN_ROOT, $GIT_ROOT and similar) don't exist here. Don't create them; use this machine's folders, and say so if an instruction can't be followed here.
-        - This server's ymux projects are in \(projectsFolder). Their files (PROJECT.md, LOGS.md, AGENTS.md, CLAUDE.md) are this server's own copy: they can be older than the Mac's, and changes you make here don't reach the Mac by themselves.
-        - The goal discussion and the goal's completion evidence are the only reliable record the owner sees. Post progress and outcomes there, and name files by their path on this server.
-        - If you lead a goal and one step can only be done from the owner's Mac (a portal or service this server can't reach, say), ask for it with ymux_request_local_task if you have that tool, rather than asking the owner to do it by hand: they approve it on the Mac and a local agent does it. If you change approach or no longer need a requested step, withdraw it with ymux_cancel_local_task if you have that tool.
-        </ymux_node>
-        """
+        Prompt.linuxServer.text(["host_name": .text(hostName), "projects_folder": .text(projectsFolder)])
     }
 
     /// Starts `executable` in a session of its own, with stdin from /dev/null and output

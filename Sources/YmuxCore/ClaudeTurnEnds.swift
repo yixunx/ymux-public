@@ -65,7 +65,7 @@ struct ClaudeTurnPrompt: Codable, Equatable {
                   let saved = (try? JSONSerialization.jsonObject(with: data)) as? Object,
                   string(saved["kind"]) == "completed", string(saved["turnId"]) == turn, !string(saved["threadId"]).isEmpty else { continue }
             // Only what a live report carries.
-            ends[turn] = saved.filter { ["threadId", "turnId", "answer", "aborted", "reason", "model", "previous"].contains($0.key) }
+            ends[turn] = saved.filter { ["threadId", "turnId", "answer", "aborted", "reason", "model", "previous", "inputAck"].contains($0.key) }
         }
         return (ends, files)
     }

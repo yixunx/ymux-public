@@ -101,6 +101,14 @@ import Combine
     @discardableResult func createGoal(title: String, detail: String, projectIDs: [String], workState: GoalWorkState, humanAction: String, modelChoice: ModelChoice?, newProject: Bool, consumingDraft: NewGoalDraft?, id: String?) throws -> Goal
     @discardableResult func createGoal(from draft: NewGoalDraft) throws -> Goal
     func messageGoalManager(_ text: String) async throws -> String
+    @discardableResult func messageGoalManager(_ text: String, conversationID: String?) async throws -> String
+    @discardableResult func newManagerConversation() throws -> String
+    @discardableResult func closeManagerConversation(_ id: String) async throws -> String
+    func useManagerConversation(_ id: String)
+    func renameManagerConversation(_ id: String, name: String) throws
+    @discardableResult func clearGoalManager(requestID: String?, conversationID: String?) async throws -> Bool
+    func goalManagerClearBlocker(conversationID: String?) -> String?
+    func markManagerDiscussionSeen(conversationID: String?)
     /// Saves the goal manager's conversation to Past Sessions, starts it a new one and empties its discussion (#280, #479).
     @discardableResult func clearGoalManager(requestID: String?) async throws -> Bool
     /// Why the goal manager can't be cleared now, or nil.

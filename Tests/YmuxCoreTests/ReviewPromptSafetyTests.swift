@@ -1,4 +1,5 @@
 import XCTest
+import YmuxPrompts
 #if canImport(FoundationXML)
 import FoundationXML
 #endif
@@ -79,13 +80,13 @@ final class ReviewPromptSafetyTests: XCTestCase {
     /// from the sources (tags with an underscore or hyphen, the convention for
     /// prompt containers), so a new one can't be left out of `PromptText.tags`.
     func testEveryPromptContainerInTheSourcesIsNeutralized() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         // Not a generic such as Pointer<sockaddr_in>; a "\n" escape may come right before.
         let tag = try NSRegularExpression(pattern: #"(?:(?<![A-Za-z0-9_])|(?<=\\n))<\\?/?([a-z][a-z0-9]*[_-][a-z0-9_-]+)[ >/]"#)
         var emitted: Set<String> = []
-        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
-        for case let url as URL in files where url.pathExtension == "swift" && url.lastPathComponent != "HighlightJS.swift" {
-            let text = try String(contentsOf: url, encoding: .utf8)
+        let swift = try XCTUnwrap(FileManager.default.enumerator(at: root.appendingPathComponent("Sources"), includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" && $0.lastPathComponent != "HighlightJS.swift" }
+        for text in try swift.map({ try String(contentsOf: $0, encoding: .utf8) }) + Prompt.allCases.map(\.source) {
             for match in tag.matches(in: text, range: NSRange(text.startIndex..., in: text)) { emitted.insert(String(text[Range(match.range(at: 1), in: text)!])) }
         }
         XCTAssertTrue(emitted.isSuperset(of: ["user_reply", "review_comment", "routing_instructions", "ymux-application-context"]), "the scan finds the tags: \(emitted)")

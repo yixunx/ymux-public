@@ -15,6 +15,7 @@ enum ConversationTab: String, CaseIterable {
 struct NextManagerPage: View {
     @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
+    let conversationID: String?
     @Binding var tab: ConversationTab
     let past: PastSessionsBrowser
     let clear: () async throws -> Void
@@ -22,32 +23,33 @@ struct NextManagerPage: View {
     @State private var shown = 30
     @State private var discussionFocus: String?
     var body: some View {
-        let manager = workspaceView.topManager
+        let manager = workspaceView.goalManager(conversationID)
+        let discussion = manager.flatMap { workspaceView.discussionForManager($0.id) }
         Group {
             if let manager {
                 VStack(spacing: 0) {
                     switch tab {
                     case .discussion:
-                        let entries = workspaceView.managerDiscussion
-                        SessionDiscussion(model: model, label: "Goal manager", threadID: NextThreadHTML.managerThreadID, entries: entries,
-                                          identity: "goal-manager-\(manager.id)-\(workspaceView.managerDiscussionClears)", brief: Self.brief, showsModel: true,
+                        let entries = discussion?.entries ?? []
+                        SessionDiscussion(model: model, label: "Goal manager", threadID: NextThreadHTML.managerThreadID + "-" + manager.id, entries: entries,
+                                          identity: "goal-manager-\(manager.id)-\(discussion?.clears ?? 0)", brief: manager.isNewManagerConversation ? Self.newBrief : Self.brief, showsModel: true,
                                           attachments: .goalManager, shown: $shown, focus: $discussionFocus,
-                                          apps: InlineAppPage.session(model, surface: .manager, entries: entries, draftKey: "managerComposerDraft", send: { _ = try await model.messageGoalManager($0) }))
+                                          apps: InlineAppPage.session(model, surface: .manager, entries: entries, draftKey: managerDraftKey(manager.id), send: { _ = try await model.messageGoalManager($0, conversationID: manager.id) }))
                         Divider()
                     case .pastSessions:
-                        NextPastSessions(model: model, browser: past, restored: restored)
+                        NextPastSessions(model: model, browser: past, restored: restored, managerID: manager.id)
                     case .routing:
                         ScrollView {
                             GoalRoutingEditor(model: model).padding(.horizontal, 24).padding(.vertical, 18)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    DiscussionComposer(model: model, label: "Message the goal manager", draftKey: "managerComposerDraft", attachments: .goalManager,
+                    DiscussionComposer(model: model, label: "Message the goal manager", draftKey: managerDraftKey(manager.id), attachments: .goalManager,
                                        working: manager.activeTurn != nil, canSend: model.view.canStartWork(provider: manager.provider),
-                                       clear: clear, send: { try await model.messageGoalManager($0) },
+                                       clear: clear, send: { try await model.messageGoalManager($0, conversationID: manager.id) },
                                        editorVisible: tab == .discussion, revealEditor: { tab = .discussion }) {
-                        (Text("To: ").foregroundColor(.secondary) + Text("Goal manager"))
-                            .help("Sent to the goal manager and recorded here")
+                        (Text("To: ").foregroundColor(.secondary) + Text(workspaceView.managerLabel(manager.id)))
+                            .lineLimit(1).help(workspaceView.managerLabel(manager.id))
                     }
                 }
             } else {
@@ -61,14 +63,15 @@ struct NextManagerPage: View {
                 }
             }
         }
-        .onChange(of: workspaceView.managerDiscussionClears) { _, _ in shown = 30; discussionFocus = nil }
+        .onChange(of: discussion?.clears) { _, _ in shown = 30; discussionFocus = nil }
         .onChange(of: manager?.id) { _, _ in shown = 30; discussionFocus = nil }
         // Looking at the page reads the manager's answers, as opening a goal does.
-        .onAppear { if tab == .discussion { model.markManagerDiscussionSeen() } }
-        .onChange(of: tab) { _, tab in if tab == .discussion { model.markManagerDiscussionSeen() } }
-        .onChange(of: workspaceView.managerDiscussionUnseen) { _, unseen in if unseen, tab == .discussion { model.markManagerDiscussionSeen() } }
+        .onAppear { if tab == .discussion { model.markManagerDiscussionSeen(conversationID: manager?.id) } }
+        .onChange(of: tab) { _, tab in if tab == .discussion { model.markManagerDiscussionSeen(conversationID: manager?.id) } }
+        .onChange(of: discussion?.unseenAt) { _, unseen in if unseen != nil, tab == .discussion { model.markManagerDiscussionSeen(conversationID: manager?.id) } }
     }
     /// The thread's opening card, where a goal's shows its description.
+    static let newBrief = "***NEW CONVERSATION*** · This goal manager has the same tools and goals as your other conversations. Its name comes from your first message. Rename it from the sidebar."
     static let brief = "Routes your requests across projects: it creates goals and sets up their lead agents. **Clear conversation** in the toolbar starts it over and keeps this one in Past Sessions."
 }
 
@@ -78,14 +81,25 @@ struct ManagerMenu: View {
     let manager: Session
     let clearBlocker: String?
     let clear: () -> Void
+    let action: (WorkspaceAction) -> Void
+    var sidebar = false
     var body: some View {
-        Button("Show Terminal") { model.ui.openConversation(manager.id) }
-        if manager.activeTurn != nil {
-            Button("Stop") { model.ui.perform { try await model.interrupt(manager.id) } }
+        if sidebar {
+            Button("Rename…") { action(.renameManager(manager.id)) }
+            Button("Show in Panel") { action(.managerInPanel(manager.id)) }.keyboardShortcut("m", modifiers: [.command, .shift])
+        } else {
+            Button("Show Terminal") { model.ui.openConversation(manager.id) }
+            if manager.activeTurn != nil {
+                Button("Stop") { model.ui.perform { try await model.interrupt(manager.id) } }
+            }
         }
+        Button("New Conversation") { action(.newManagerConversation) }.keyboardShortcut("t")
         Divider()
-        Button("Clear Goal Manager", action: clear).disabled(clearBlocker != nil)
+        Button("Clear Conversation", action: clear).disabled(clearBlocker != nil)
         if let clearBlocker { Text(clearBlocker) }
+        if model.view.goalManagers.count > 1 {
+            Button("Close Conversation") { model.ui.perform { try await model.closeManagerConversation(manager.id) } }
+        }
     }
 }
 

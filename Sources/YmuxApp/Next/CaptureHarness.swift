@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import WebKit
+import YmuxMac
 
 #if DEBUG || YMUX_PROBE
 /// Screenshot and live-check harness for Dev builds (compiled out of releases).
@@ -41,7 +42,12 @@ import WebKit
             image.draw(in: rect)
             NSGraphicsContext.restoreGraphicsState()
         }
-        func snapshot(_ web: WKWebView) async -> NSImage? { await withCheckedContinuation { c in web.takeSnapshot(with: nil) { image, _ in c.resume(returning: image) } } }
+        func snapshot(_ web: WKWebView) async -> NSImage? {
+            // A background window may never get another presentation update.
+            let config = WKSnapshotConfiguration()
+            config.afterScreenUpdates = !WindowPresentation.staysBehind
+            return await withCheckedContinuation { c in web.takeSnapshot(with: config) { image, _ in c.resume(returning: image) } }
+        }
         // Web views draw outside the window's cache, so they're added on top; inline apps (#356)
         // go last, over the discussion's page, as the window shows them: slot, then the app.
         let slots = descendants(frame).compactMap { $0 as? InlineAppSlotView }.filter { !$0.isHiddenOrHasHiddenAncestor }

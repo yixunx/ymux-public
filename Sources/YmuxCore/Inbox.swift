@@ -68,15 +68,27 @@ struct InboxWait {
     public func sendMessage(from sender: String, to recipient: String, text: String) throws -> Object {
         try queueMessage(SupervisorUpdate(sourceID: sender, managerID: recipient, kind: "Message", detail: text))
     }
+    /// A lead or worker can still have the former manager's ID in its context after a
+    /// handover. Resolve manager-addressed mail at dispatch, leaving peer traffic alone.
+    func addressedMessage(_ input: SupervisorUpdate) -> SupervisorUpdate {
+        guard let recipient = view.session(input.managerID), recipient.archived, recipient.manager, recipient.parentID == nil, recipient.coordinatorGoalID == nil,
+              let sender = view.session(input.sourceID), !sender.isGoalManager else { return input }
+        let goalID = sender.coordinatorGoalID ?? sender.goalID
+        let origin = goalID.flatMap { view.goal($0)?.originManagerID }
+        var result = input
+        if let owner = view.goalManager(origin) ?? topManager { result.managerID = owner.id }
+        return result
+    }
     /// `limit` is larger only for a forward, whose original was checked when it was sent.
     func queueMessage(_ input: SupervisorUpdate, limit: Int = agentMessageLimit) throws -> Object {
+        let input = addressedMessage(input)
         let sender = input.sourceID, recipient = input.managerID, text = input.detail
         try ensureSessionNotMoving(recipient)
         guard sender != recipient, state.sessions.contains(where: { $0.id == sender && !$0.archived && !$0.isStandalone }),
               state.sessions.contains(where: { $0.id == recipient && !$0.archived && !$0.isStandalone }) else { throw YmuxError.message("Choose another active ymux session") }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= limit else { throw YmuxError.message("Messages must contain 1–\(limit) characters") }
         var message = input
-        if recipient == topManager?.id, message.sourceGoalID == nil, let source = state.sessions.first(where: { $0.id == sender }) {
+        if view.goalManager(recipient) != nil, message.sourceGoalID == nil, let source = state.sessions.first(where: { $0.id == sender }) {
             message.sourceGoalID = source.coordinatorGoalID ?? source.goalID
         }
         let previous = state.supervisorUpdates
@@ -101,6 +113,7 @@ struct InboxWait {
     }
     /// Delivers a prepared message: a session message, a forward, or a message from another goal (#441, #442).
     func deliverMessage(_ input: SupervisorUpdate, delivery: String = "auto", limit: Int = agentMessageLimit) async throws -> Object {
+        let input = addressedMessage(input)
         let sender = input.sourceID, recipient = input.managerID
         // `queue` is what a running Codex conversation's old tool description still offers; it means auto.
         guard ["auto", "now", "queue"].contains(delivery) else { throw YmuxError.message("delivery must be auto or now") }
@@ -127,7 +140,7 @@ struct InboxWait {
             result["status"] = status; if let note { result["note"] = note }
             return result
         }
-        if topManager?.id == recipient { return outcome("queued", idleMailHold(recipient).map { Self.managerMailHeldNote + $0 } ?? Self.managerMailDeliveryNote) }
+        if view.goalManager(recipient) != nil { return outcome("queued", idleMailHold(recipient).map { Self.managerMailHeldNote + $0 } ?? Self.managerMailDeliveryNote) }
         if result["recipient_was_waiting"] as? Bool == true, !waitingSessionIDs.contains(recipient) { return outcome("resumed_wait") }
         guard let target = state.sessions.first(where: { $0.id == recipient }), !target.archived else { return outcome("queued") }
         let held = "It stays in the recipient's inbox until read."
@@ -144,7 +157,7 @@ struct InboxWait {
         if running, target.provider == .pi {
             let push = messagePush(message, to: target)
             do {
-                try await piDeliver(recipient, text: push, deliverAs: delivery == "now" ? "steer" : "followUp", human: false)
+                try await queuedTerminalDelivery(recipient, text: push, deliverAs: delivery == "now" ? "steer" : "followUp", human: false)
                 return outcome(delivery == "now" ? "steered" : "next_step", "Pi accepted the message in its " + (delivery == "now" ? "steering" : "follow-up") + " queue.")
             } catch { return outcome("delivery_unknown", error.localizedDescription) }
         }
@@ -170,7 +183,10 @@ struct InboxWait {
         let lastReceipt = state.receipts.last?.id
         do {
             // A lead's turn isn't its manager's to assign (`send`), so it starts as idle mail would.
-            if running { try await steer(recipient, text: push) } else { try await send(recipient, text: push, caller: target.coordinatorGoalID != nil ? "inbox" : "manager:" + sender) }
+            if running && target.provider == .agy {
+                try await queuedTerminalDelivery(recipient, text: push, deliverAs: "steer", human: false)
+            } else if running { try await steer(recipient, text: push) }
+            else { try await send(recipient, text: push, caller: target.coordinatorGoalID != nil ? "inbox" : "manager:" + sender) }
             return outcome(running ? "steered" : "started_turn")
         } catch {
             // Only a request that reached the provider can have an uncertain outcome.
@@ -198,7 +214,8 @@ struct InboxWait {
     /// turn until the turn ends, but a tool's result can carry context into the same
     /// turn. Each message goes once and stays in the inbox until acknowledged.
     func claudeNextStepMail(_ session: Session) -> String? {
-        guard session.activeTurn != nil, topManager?.id != session.id else { return nil }
+        guard session.activeTurn != nil else { return nil }
+        if session.isGoalManager || session.isQuickChat || session.isSideChat { return nil }
         let mail = (state.supervisorUpdates ?? []).filter { $0.managerID == session.id && $0.kind == "Message" && $0.delivery == "pending" }.prefix(10)
         guard !mail.isEmpty else { return nil }
         let ids = Set(mail.map(\.id)), before = state.supervisorUpdates
@@ -243,7 +260,7 @@ struct InboxWait {
         guard let session = state.sessions.first(where: { $0.id == id }), !session.archived, !session.isStandalone, !session.isHistoryOnly, !session.threadID.isEmpty else {
             return "ymux doesn't start turns for this session; it reads these when it next runs."
         }
-        let manager = topManager?.id == id
+        let manager = session.isGoalManager
         if manager, session.activity == "Unknown", session.activeTurn == nil { return Self.managerUnknownHold }
         if session.activity != "Idle" || session.activeTurn != nil || claudeStartingTurns.contains(id) || inFlight.contains(id) || switchingModels.contains(id) { return "It's running; it gets these when it reads its inbox or its turn ends." }
         if waitingSessionIDs.contains(id) { return "It's waiting for messages from other sessions; these are delivered when that wait ends (at most 30 minutes)." }
@@ -258,7 +275,7 @@ struct InboxWait {
     func deliverIdleMail(to id: String, now: Date = Date()) async {
         guard idleMailHold(id, now: now) == nil, let session = state.sessions.first(where: { $0.id == id }) else { return }
         var size = 0
-        let manager = topManager?.id == id
+        let manager = session.isGoalManager
         let mail = Array((state.supervisorUpdates ?? []).filter {
             $0.managerID == id && pushesToIdleRecipient($0) && now.timeIntervalSince($0.createdAt) >= Self.idleMailGrace
                 // The goal manager's retired messages (#349) are history, not mail.

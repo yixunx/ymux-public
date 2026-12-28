@@ -110,8 +110,10 @@ import YmuxProtocol
                 step("pressed Put in Reply Box: \(press("Put in Reply Box", in: window))")
                 await H.wait(1.5)
                 await H.shot("11_manager_reply_box")
-                step("manager draft: " + (UserDefaults.standard.string(forKey: "managerComposerDraft") ?? "").prefix(160))
-                UserDefaults.standard.removeObject(forKey: "managerComposerDraft")
+                if let id = model.view.topManager?.id {
+                    step("manager draft: " + (UserDefaults.standard.string(forKey: managerDraftKey(id)) ?? "").prefix(160))
+                    UserDefaults.standard.removeObject(forKey: managerDraftKey(id))
+                }
             }
         }
     }

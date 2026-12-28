@@ -143,7 +143,7 @@ enum PastTranscript {
 @MainActor extension Coordinator {
     /// Sessions that were `kind`, and the provider conversations each had before its current one.
     private func earlierThreads(_ kind: SessionDiscussionKind) -> [(session: Session, thread: String)] {
-        let current = kind == .goalManager ? topManager?.id : view.quickChat?.id
+        let current = Set(kind == .goalManager ? view.goalManagers.map(\.id) : [view.quickChat?.id].compactMap { $0 })
         return state.sessions.reversed().flatMap { session -> [(Session, String)] in
             guard !session.isHistoryOnly, session.parentID == nil, session.goalID == nil, session.coordinatorGoalID == nil else { return [] }
             switch kind {
@@ -152,7 +152,7 @@ enum PastTranscript {
             }
             // A conversation that went on with another provider is the later one's beginning.
             let continued = Set((session.conversationHistory ?? []).map(\.threadID))
-            let threads = (session.previousThreadIDs ?? []) + (session.id == current ? [] : [session.threadID])
+            let threads = (session.previousThreadIDs ?? []) + (current.contains(session.id) ? [] : [session.threadID])
             return threads.reversed().filter { !$0.isEmpty && !continued.contains($0) }.map { (session, $0) }
         }
     }

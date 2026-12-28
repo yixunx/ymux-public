@@ -53,12 +53,12 @@ import YmuxCore
 
 /// Settings › General › Global hotkey: a switch and a shortcut recorder.
 struct GlobalHotkeySettings: View {
-    @ObservedObject var model: Coordinator
+    let model: Coordinator
     @ObservedObject private var controller = GlobalHotkeyController.shared
     @State private var recording = false
     @State private var monitor: Any?
     @State private var problem: String?
-    private var hotkey: GlobalHotkey { model.state.settings.hotkey }
+    private var hotkey: GlobalHotkey { model.view.state.settings.hotkey }
     var body: some View {
         Toggle("Bring ymux to the front from any app", isOn: Binding(get: { hotkey.enabled }, set: { var key = hotkey; key.enabled = $0; save(key) }))
         LabeledContent("Shortcut") {

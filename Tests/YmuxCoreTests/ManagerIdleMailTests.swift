@@ -29,6 +29,30 @@ final class ManagerIdleMailTests: XCTestCase {
         c.state.receipts.filter { $0.sessionID == id && $0.operation == "turn/start" }
     }
 
+    @MainActor func testCloseDeliversReadButUnacknowledgedMailToTheSuccessor() async throws {
+        let (c, root, first, lead) = try fixture()
+        defer { c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
+        let server = try WebSocketFixture(); defer { withExtendedLifetime(server) {} }
+        try await c.client.connect(endpoint: server.endpoint, token: "test")
+        c.recordDiscussionUserMessage(first.id, text: "Welcome")
+        let second = try c.newManagerConversation()
+        let i = index(c, second)
+        c.state.sessions[i].threadID = "second"; idle(c, second)
+        c.recordDiscussionUserMessage(second, text: "Other")
+        _ = try c.sendMessage(from: lead.id, to: second, text: "Still waiting")
+        c.state.supervisorUpdates?[0].delivery = "delivered"
+        c.state.supervisorUpdates?[0].readAt = Date()
+        c.state.supervisorUpdates?[0].uncertainSends = Coordinator.uncertainSendLimit
+        try await c.closeManagerConversation(second)
+        let moved = try XCTUnwrap(c.view.managerInboxMessages.first)
+        XCTAssertEqual(moved.delivery, "pending"); XCTAssertNil(moved.readAt)
+        XCTAssertNil(moved.uncertainSends)
+        await c.deliverIdleMail(now: later)
+        XCTAssertEqual(turns(c, first.id).count, 1)
+        XCTAssertTrue(turns(c, first.id).first?.detail.contains("Still waiting") == true)
+        XCTAssertEqual(c.view.managerInboxMessages.first?.delivery, "delivered")
+    }
+
     @MainActor func testAnIdleGoalManagerGetsOneTurnForNewMessagesAndNotAgainForThem() async throws {
         let (c, root, manager, lead) = try fixture()
         defer { c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
@@ -126,7 +150,7 @@ final class ManagerIdleMailTests: XCTestCase {
         }
         // Text in the goal manager page's reply box.
         var draft = true
-        c.managerComposerHasDraft = { draft }
+        c.managerComposerHasDraft = { _ in draft }
         await held("draft", "reply box")
         draft = false
         // The user typed in its terminal a moment ago.
@@ -175,6 +199,147 @@ final class ManagerIdleMailTests: XCTestCase {
         XCTAssertFalse(c.claudeReady.contains(manager.id))
         XCTAssertTrue(c.idleMailHold(manager.id)?.contains("isn't running") == true, c.idleMailHold(manager.id) ?? "")
         XCTAssertEqual(c.state.sessions.count, 2)
+    }
+
+    @MainActor func testClaudeSteeringArrivesWithNextToolResultAndDoesNotConsumeAgentMail() async throws {
+        let (c, root, manager, lead) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await claudeManager(c, manager, features: ["commands"])
+        c.state.sessions[0].activeTurn = "running"; c.state.sessions[0].activity = "Running"
+        _ = try await c.deliverMessage(from: lead.id, to: manager.id, text: "Agent mail")
+        let result = try await c.messageGoalManager("Also compare trains")
+        XCTAssertEqual(result, "steered")
+        XCTAssertEqual(c.managerDiscussion.last?.body, "Also compare trains")
+        XCTAssertEqual(c.topManager?.activeTurn, "running")
+        XCTAssertTrue(c.claudeCommands[manager.id]?.isEmpty != false)
+        let query: Object = ["threadId": manager.threadID, "turnId": "running", "binding": "binding"]
+        let step = try await c.claudeRequest(manager.id, operation: "next-step-mail", body: query)
+        XCTAssertTrue(string(step["text"]).contains("Also compare trains"))
+        XCTAssertFalse(string(step["text"]).contains("Agent mail"))
+        XCTAssertEqual(c.view.managerInboxCount, 1)
+        let offer = try XCTUnwrap(step["inputID"] as? String)
+        XCTAssertEqual(c.topManager?.pendingClaudeInput, ["Also compare trains"])
+        let repeatStep = try await c.claudeRequest(manager.id, operation: "next-step-mail", body: query)
+        XCTAssertEqual(repeatStep["inputID"] as? String, offer)
+        try await c.messageGoalManager("Then hotels")
+        var receipt = query
+        receipt["inputAck"] = offer
+        let next = try await c.claudeRequest(manager.id, operation: "next-step-mail", body: receipt)
+        XCTAssertEqual(c.topManager?.pendingClaudeInput, ["Then hotels"])
+        XCTAssertFalse(string(next["text"]).contains("trains"))
+        let nextID = try XCTUnwrap(next["inputID"] as? String)
+        XCTAssertNotEqual(nextID, offer)
+        let stale = try await c.claudeRequest(manager.id, operation: "next-step-mail", body: receipt)
+        XCTAssertEqual(stale["inputID"] as? String, nextID)
+        receipt["inputAck"] = nextID
+        let again = try await c.claudeRequest(manager.id, operation: "next-step-mail", body: receipt)
+        XCTAssertNil(again["text"]); XCTAssertNil(c.topManager?.pendingClaudeInput)
+        XCTAssertTrue(turns(c, manager.id).isEmpty)
+    }
+
+    @MainActor func testYmuxToolResultCarriesOnlyMainTurnInputAndCompletionConfirmsIt() async throws {
+        let (c, root, manager, lead) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await claudeManager(c, manager, features: ["commands"])
+        c.state.sessions[0].activeTurn = "turn"; c.state.sessions[0].activity = "Running"
+        _ = try c.sendMessage(from: lead.id, to: manager.id, text: "Agent mail")
+        try await c.messageGoalManager("Use the train")
+        let key = "claude:\(manager.threadID):tool"
+        c.state.toolResults[key] = jsonText(["success": true, "contentItems": [["type": "inputText", "text": "goals"]]] as Object)
+        var request: Object = ["id": "tool", "binding": "binding", "threadId": manager.threadID]
+        let child = try await c.claudeRequest(manager.id, operation: "result", body: request)
+        XCTAssertNil(child["text"]); XCTAssertNotNil(child["result"])
+        request["turnId"] = "earlier"
+        let stale = try await c.claudeRequest(manager.id, operation: "result", body: request)
+        XCTAssertNil(stale["text"])
+        request["turnId"] = "turn"
+        let result = try await c.claudeRequest(manager.id, operation: "result", body: request)
+        XCTAssertTrue(string(result["text"]).contains("Use the train"))
+        XCTAssertFalse(string(result["text"]).contains("Agent mail"))
+        XCTAssertEqual(c.view.managerInboxMessages.first?.delivery, "pending")
+        XCTAssertFalse(c.state.toolResults[key]?.contains("Use the train") == true)
+        request["kind"] = "completed"; request["inputAck"] = try XCTUnwrap(result["inputID"])
+        _ = try await c.claudeRequest(manager.id, operation: "event", body: request)
+        await c.deliverClaudeInput(manager.id)
+        XCTAssertNil(c.topManager?.pendingClaudeInput)
+        XCTAssertTrue(turns(c, manager.id).isEmpty)
+    }
+
+    @MainActor func testSavedCompletionConfirmsAnOfferAfterReconnect() async throws {
+        let (c, root, manager, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await claudeManager(c, manager, features: ["commands"])
+        c.state.sessions[0].activeTurn = "turn"; c.state.sessions[0].activity = "Running"
+        try await c.messageGoalManager("Already seen")
+        var body: Object = ["threadId": manager.threadID, "turnId": "turn", "binding": "binding"]
+        let offer = try await c.claudeRequest(manager.id, operation: "next-step-mail", body: body)
+        body["inputAck"] = try XCTUnwrap(offer["inputID"])
+        body["kind"] = "completed"
+        let saved = root.appendingPathComponent("claude/\(manager.id)/turn-ends")
+        try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: body).write(to: saved.appendingPathComponent("turn.json"))
+        // The synthetic lead's minimal goal omits the on-disk ledger fields.
+        // Save the conversation alone, as in a workspace without goals.
+        var snapshot = c.state
+        snapshot.sessions = [try XCTUnwrap(c.topManager)]
+        snapshot.goals = []
+        let copy = root.appendingPathComponent("copy.sqlite")
+        try Store(url: copy).save(snapshot)
+        c.state = try Store(url: copy).load()
+        XCTAssertEqual(c.topManager?.pendingClaudeInput, ["Already seen"])
+        _ = c.recoverClaudeTurnEnds(0)
+        XCTAssertNil(c.topManager?.pendingClaudeInput)
+        XCTAssertNil(c.topManager?.activeTurn)
+    }
+
+    @MainActor func testNewHumanSendIncludesOlderPendingInputFirstAfterARevisionRace() async throws {
+        let (c, root, manager, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await claudeManager(c, manager, features: ["commands"])
+        let heartbeat = beat(c, manager.id); defer { heartbeat.cancel() }
+        c.state.sessions[0].activeTurn = "running"; c.state.sessions[0].activity = "Running"
+        try await c.messageGoalManager("First plan")
+        idle(c, manager.id)
+        c.restoringSessionIDs.insert(manager.id)
+        let racing = Task { @MainActor in await c.deliverClaudeInput(manager.id) }
+        try await Task.sleep(for: .milliseconds(40))
+        c.state.sessions[0].revision += 1
+        c.restoringSessionIDs.remove(manager.id)
+        await racing.value
+        XCTAssertNil(c.errorMessage)
+        XCTAssertEqual(c.topManager?.pendingClaudeInput, ["First plan"])
+        let sending = Task { @MainActor in try await c.messageGoalManager("Then book") }
+        let found = try await command(c, manager.id)
+        let prompt = try XCTUnwrap(found)
+        XCTAssertTrue(string(prompt["text"]).contains("First plan\n\nThen book"))
+        _ = try await c.claudeRequest(manager.id, operation: "ack", body: ["id": string(prompt["id"]), "result": ["turn": ["id": "next"]], "binding": "binding"])
+        _ = try await sending.value
+        await c.deliverClaudeInput(manager.id)
+        XCTAssertNil(c.topManager?.pendingClaudeInput)
+        XCTAssertEqual(turns(c, manager.id).count, 1)
+        XCTAssertEqual(c.managerDiscussion.map(\.body), ["First plan", "Then book"])
+    }
+
+    @MainActor func testClaudeTurnEndsBeforeNextToolResult() async throws {
+        let (c, root, manager, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await claudeManager(c, manager, features: ["commands"])
+        let heartbeat = beat(c, manager.id); defer { heartbeat.cancel() }
+        c.state.sessions[0].activeTurn = "running"; c.state.sessions[0].activity = "Running"
+        try await c.messageGoalManager("One more")
+        // The response never reaches the plugin. It cannot acknowledge it.
+        let lost = try await c.claudeRequest(manager.id, operation: "next-step-mail", body: ["threadId": manager.threadID, "turnId": "running", "binding": "binding"])
+        XCTAssertNotNil(lost["inputID"])
+        XCTAssertEqual(c.topManager?.pendingClaudeInput, ["One more"])
+        _ = try await c.claudeRequest(manager.id, operation: "event", body: ["kind": "completed", "turnId": "running", "threadId": manager.threadID, "status": "completed", "output": "First answer", "binding": "binding"])
+        let found = try await command(c, manager.id)
+        let prompt = try XCTUnwrap(found)
+        XCTAssertTrue(string(prompt["text"]).contains("One more"))
+        _ = try await c.claudeRequest(manager.id, operation: "ack", body: ["id": string(prompt["id"]), "result": ["turn": ["id": "next"]], "binding": "binding"])
+        await c.deliverClaudeInput(manager.id)
+        XCTAssertNil(c.state.sessions[0].pendingClaudeInput)
+        XCTAssertEqual(turns(c, manager.id).count, 1)
+        XCTAssertEqual(c.managerDiscussion.filter { $0.body == "One more" }.count, 1)
     }
 
     // MARK: Claude goal manager
@@ -278,6 +443,35 @@ final class ManagerIdleMailTests: XCTestCase {
     }
 
     #if canImport(JavaScriptCore)
+    @MainActor func testPluginEmitsAnOfferOnceAcrossConcurrentYmuxAndNativeToolResults() throws {
+        let p = ClaudeOwnerRecoveryTests.PluginHooks()
+        p.fire("turn.start", ["turnId": "main", "text": "go"]); _ = p.take()
+        p.context.evaluateScript("""
+        var answers = [];
+        responses.result = {result:{success:true,contentItems:[{text:'goals'}]},inputID:'one',text:'Human A'};
+        responses['next-step-mail'] = {inputID:'one',text:'Human A'};
+        function runCall(tool, id) {
+          const e = {tool,tool_use_id:id};
+          hooks['tool.call'][0].handler($, e, async () => ({result:'native',context:['earlier']})).then(r => answers.push(r));
+        }
+        runCall('mcp__ymux__ymux_list_goals', 'tool1');
+        runCall('mcp__ymux__ymux_list_goals', 'tool2');
+        runCall('Read', 'tool3');
+        """)
+        XCTAssertEqual(p.context.evaluateScript("answers.length")?.toInt32(), 3)
+        XCTAssertEqual(p.context.evaluateScript("answers.filter(a => (a.context || []).includes('Human A')).length")?.toInt32(), 1)
+        XCTAssertTrue(p.context.evaluateScript("answers.some(a => a.result === 'goals' && (a.context || []).includes('Human A'))")?.toBool() == true)
+        XCTAssertTrue(p.context.evaluateScript("answers.some(a => a.result === 'native' && a.context.includes('earlier'))")?.toBool() == true)
+        p.context.evaluateScript("responses['next-step-mail'] = {inputID:'two',text:'Human B'}; runCall('Read','tool4')")
+        let requests = p.take()
+        XCTAssertTrue(requests.contains { $0.0 == "result" && string($0.1["turnId"]) == "main" })
+        XCTAssertTrue(requests.contains { $0.0 == "next-step-mail" && string($0.1["inputAck"]) == "one" })
+        XCTAssertTrue(p.context.evaluateScript("answers[3].context.join('/') === 'earlier/Human B'")?.toBool() == true)
+        p.fire("turn.complete", ["turnId": "main", "answer": "done", "reason": "answer"])
+        XCTAssertTrue(p.take().contains { $0.0 == "event" && string($0.1["inputAck"]) == "two" })
+        XCTAssertTrue(p.failures.isEmpty, "\(p.failures)")
+    }
+
     /// The plugin reads Claude Code's prompt box just before submitting a prompt that asks for an
     /// empty one, and refuses it when there's text or the box can't be read. Other prompts aren't checked.
     @MainActor func testThePluginRefusesAPromptOverTextInThePromptBox() throws {

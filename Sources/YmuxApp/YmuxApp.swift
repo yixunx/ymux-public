@@ -147,6 +147,7 @@ enum AppVersion {
         let pool = TerminalPool(model: model!); terminals = pool
         // The Mac's terminal backend: Claude agents run inside Ghostty surfaces.
         model?.terminals = pool
+        model?.agyHelper = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("ymux-agy")
         // Idle background agents hibernate on the Mac (#390); one whose terminal is in a window isn't idle.
         model?.hibernatesOnThisHost = true
         model?.viewedTerminals = { [weak pool] in Set((pool?.views ?? [:]).filter { $0.value.window != nil }.keys) }
@@ -155,7 +156,12 @@ enum AppVersion {
         // A check ask that failed while the network was gone goes out again once it's back (#412).
         networkPath = SystemPower.watchNetwork { [weak model] online in model?.noteNetwork(online: online) }
         // The goal manager page's reply box (`DiscussionComposer`'s draft): ymux doesn't prompt it while the user writes there (#393).
-        model?.managerComposerHasDraft = { !(UserDefaults.standard.string(forKey: "managerComposerDraft") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if let id = model?.view.topManager?.id, let legacy = UserDefaults.standard.string(forKey: "managerComposerDraft") {
+            let key = managerDraftKey(id)
+            if UserDefaults.standard.string(forKey: key) == nil { UserDefaults.standard.set(legacy, forKey: key) }
+            UserDefaults.standard.removeObject(forKey: "managerComposerDraft")
+        }
+        model?.managerComposerHasDraft = { id in !(UserDefaults.standard.string(forKey: managerDraftKey(id)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         model?.openLauncher = { NSWorkspace.shared.open($0) }
         // Before any window: views redraw on `viewRefresh`, which waits for pauses in typing (#121).
         KeystrokeMonitor.install(on: model!.viewRefresh)
@@ -544,13 +550,14 @@ struct NewSessionView: View {
             Picker("Workspace", selection: $workspace) {
                 if let p = workspaceView.projects.first(where: { $0.id == project }) { Text("Project notes: \(p.name)").tag(p.path); ForEach(p.workspaces, id: \.self) { Text($0).tag($0) } }
             }
-            ModelChoicePicker(model: model, selection: $modelSelection)
+            ModelChoicePicker(model: model, selection: $modelSelection, readOnly: readOnly)
             Toggle("Read-only workspace (optional)", isOn: $readOnly)
-            Text("Agents can edit files in their workspace by default. Enable read-only for an inspection-only session.").font(.caption).foregroundStyle(.secondary)
+            let rejectsAgy = readOnly && (modelSelection.isEmpty ? workspaceView.defaultModelChoice?.provider == .agy : modelSelection.hasPrefix("agy/"))
+            Text(rejectsAgy ? "Antigravity can't enforce read-only access. Choose another model or turn off read-only." : "Agents can edit files in their workspace by default. Enable read-only for an inspection-only session.").font(.caption).foregroundStyle(.secondary)
             HStack { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction); Spacer(); Button(creating ? "Creating…" : "Create") {
                 creating = true
                 model.ui.perform { defer { creating = false }; _ = try await model.createSession(projectID: project, title: title, workspace: workspace, manager: manager, readOnly: readOnly, parentID: parent.isEmpty ? nil : parent, modelChoice: model.view.availableModelChoices.first { $0.id == modelSelection }); dismiss() }
-            }.keyboardShortcut(.defaultAction).disabled(creating || model.view.discoveringProjects || !workspaceView.projects.contains(where: { $0.id == project }) || workspace.isEmpty || title.isEmpty || (!modelSelection.isEmpty && !model.view.availableModelChoices.contains { $0.id == modelSelection })) }
+            }.keyboardShortcut(.defaultAction).disabled(creating || rejectsAgy || model.view.discoveringProjects || !workspaceView.projects.contains(where: { $0.id == project }) || workspace.isEmpty || title.isEmpty || (!modelSelection.isEmpty && !model.view.availableModelChoices.contains { $0.id == modelSelection })) }
         }.padding(28).frame(width: 530)
         .onAppear { reconcileProject(); title = manager ? "Goal manager" : "Worker"; parent = workspaceView.topManager?.id ?? "" }
         .task { await model.discoverProjectsAsync() }
@@ -595,15 +602,23 @@ struct ProjectCatalogStatus: View {
 /// directory, without bringing ymux forward (#218).
 enum ControlCommand {
     static func messageManager(_ arguments: [String]) -> Int32 {
+        var arguments = arguments
+        var request: Object = ["command": "message-manager"]
+        if arguments.first == "--conversation" {
+            guard arguments.count >= 2 else { fputs("Missing conversation ID\n", stderr); return 64 }
+            request["conversationID"] = arguments[1]
+            arguments.removeFirst(2)
+        }
         var text = arguments.joined(separator: " ")
         if arguments.isEmpty || arguments == ["-"] {
             text = (String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            fputs("Usage: ymux --message-manager <text>   (or pipe the text in)\n", stderr); return 64
+            fputs("Usage: ymux --message-manager [--conversation ID] <text>   (or pipe the text in)\n", stderr); return 64
         }
         do {
-            let reply = try ControlSocket.request(["command": "message-manager", "text": text], directory: AppData.directory)
+            request["text"] = text
+            let reply = try ControlSocket.request(request, directory: AppData.directory)
             guard reply["ok"] as? Bool == true else { fputs((reply["error"] as? String ?? "ymux refused the message") + "\n", stderr); return 1 }
             print(reply["result"] as? String == "steered" ? "Sent to the goal manager while it works." : "Sent to the goal manager.")
             return 0
@@ -617,3 +632,5 @@ enum AppData {
     /// The channel's fixed data directory, which the installer also uses, regardless of YMUX_DATA_DIR.
     static var channelDirectory: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support").appendingPathComponent(Bundle.main.object(forInfoDictionaryKey: "YmuxDataDirectory") as? String ?? "ymux") }
 }
+
+func managerDraftKey(_ id: String) -> String { "managerComposerDraft." + id }

@@ -293,16 +293,6 @@ private let deniedCallLimit = 8000
     static func hasDeniedCalls(_ session: Session) -> Bool {
         offersDeniedCalls && (session.provider != .codex || (session.reviewToolRevision ?? 0) >= deniedCallsToolRevision)
     }
-    /// What to do when the permission system denies a call. `linked`: the lead has `denied_calls`.
-    static func deniedCallRules(lead: Bool, linked: Bool) -> String {
-        guard lead else {
-            return "If your permission system denies a call, don't work around it or have another agent do it: finish only what doesn't need it, then end your turn and report what was denied and why you need it. If the user then allows it in a message of their own, that covers only what it names, and only for you."
-        }
-        return "When the permission system denies a call of yours or of a worker, don't work around it or give it to another agent, and don't ask the user to run a ! command or change permission rules or settings. Ask them with a human_actions request, one sentence on what the agent wants to do and why, and end your turn; "
-            + (linked ? "name the denial in denied_calls with it. ymux adds the exact call and buttons that tell the denied agent the user's answer, so leave out the command and other options, and don't archive that worker. "
-                : "they can allow it by telling the denied agent in its own terminal, so don't archive that worker. ")
-            + "Neither your message nor the user's reply in the discussion gives another agent permission, and what the user allows covers only that call, for that agent."
-    }
     static func deniedCallInfo(_ call: DeniedCall, session: Session) -> Object {
         var info: Object = ["id": call.id, "session_id": session.id, "session": session.title, "call": call.summary(), "reason": call.reason, "denied_at": ISO8601DateFormatter().string(from: call.deniedAt)]
         if let allowed = call.allowedAt { info["allowed_at"] = ISO8601DateFormatter().string(from: allowed) }

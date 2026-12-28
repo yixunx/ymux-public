@@ -36,12 +36,13 @@ import YmuxCore
 }
 
 struct AppIconSettings: View {
-    @ObservedObject var model: Coordinator
+    let model: Coordinator
     var body: some View {
+        let current = model.view.state.settings.appIconDesign
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 ForEach(AppIconDesign.allCases) { design in
-                    let selected = model.state.settings.appIconDesign == design
+                    let selected = current == design
                     Button { AppIconController.select(design, model: model) } label: {
                         VStack(spacing: 6) {
                             if let image = AppIconController.image(for: design) {

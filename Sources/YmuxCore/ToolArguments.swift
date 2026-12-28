@@ -2,7 +2,7 @@ import Foundation
 
 /// #423: a ymux tool refuses arguments its schema doesn't have, rather than dropping them,
 /// so a caller that guessed a name (`description` for a goal's text) learns it at once.
-/// Only `executeTool`, the entry of every agent's tool call (Codex, Claude Code, Pi), checks
+/// Only `executeTool`, the entry of every agent's tool call (Codex, Claude Code, Pi, Antigravity), checks
 /// this. The host API (remote hosts, the iPhone) decodes with Codable and keeps ignoring
 /// fields it doesn't know, so older and newer clients keep working.
 extension Coordinator {

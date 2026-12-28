@@ -159,7 +159,9 @@ import XCTest
             while neverConnects { try await Task.sleep(nanoseconds: 5_000_000) }
             try await request(id, binding, "ready", ["features": ["quiesce", Coordinator.verbatimPromptFeature]])
             if losesReadyAnswer { while true { try await Task.sleep(nanoseconds: 5_000_000) } }
-            try await request(id, binding, "background", ["tasks": [String](), "taskIds": [String](), "schedules": [Object](), "unknown": [String]()])
+            if session(id).provider == .claude {
+                try await request(id, binding, "background", ["tasks": [String](), "taskIds": [String](), "schedules": [Object](), "unknown": [String]()])
+            }
             while !Task.isCancelled {
                 let command = object(try await request(id, binding, "poll", ["idle": true])["command"])
                 if !command.isEmpty { try await answer(id, binding, command) }
@@ -199,15 +201,19 @@ import XCTest
         try await request(id, binding, "event", ["kind": "started", "turnId": turn, "text": text, "row": row, "pending": 0])
         if let command { try await request(id, binding, "ack", ["id": command, "result": ["turn": ["id": turn]]]) }
         if turnTime > 0 { try await Task.sleep(nanoseconds: turnTime) }
-        writeTurn(id, row: row, text: text)
-        try await request(id, binding, "background", ["tasks": [String](), "taskIds": [String](), "schedules": [Object](), "unknown": [String]()])
+        if session(id).provider == .claude {
+            writeTurn(id, row: row, text: text)
+            try await request(id, binding, "background", ["tasks": [String](), "taskIds": [String](), "schedules": [Object](), "unknown": [String]()])
+        }
         switch turnEnd {
         case .answer: try await request(id, binding, "event", ["kind": "completed", "turnId": turn, "answer": "Done.", "reason": "answer", "model": "m"])
         case .apiError: try await request(id, binding, "event", ["kind": "completed", "turnId": turn, "answer": "", "reason": "error", "model": ""])
         case .refusal: try await request(id, binding, "event", ["kind": "completed", "turnId": turn, "answer": "", "reason": "refusal", "model": "m"])
         case .interrupted: try await request(id, binding, "event", ["kind": "completed", "turnId": turn, "answer": "", "aborted": true, "reason": "aborted", "model": "m"])
         }
-        try await request(id, binding, "poll", ["row": row + "-end", "permissionMode": "default", "permissionModeThread": session(id).threadID, "permissionModeAge": 1])
+        if session(id).provider == .claude {
+            try await request(id, binding, "poll", ["row": row + "-end", "permissionMode": "default", "permissionModeThread": session(id).threadID, "permissionModeAge": 1])
+        }
     }
     func transcript(_ id: String) -> URL { c.claudeProjectsDirectory.appendingPathComponent("p/\(session(id).threadID).jsonl") }
     private func writeTurn(_ id: String, row: String, text: String) {

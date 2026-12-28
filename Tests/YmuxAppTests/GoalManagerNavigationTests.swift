@@ -98,6 +98,31 @@ final class GoalManagerNavigationTests: XCTestCase {
         try openManager()
         await settle(.manager, .manager)
         XCTAssertFalse(commands.inbox.active)
+
+        // Create and switch through the menu. Repeated ⌘T reselects the existing blank row.
+        var first = ManagerDiscussion(sessionID: manager.id)
+        first.entries = [GoalLedgerEntry(author: "You", authorID: "human", kind: "reply", body: "First")]
+        model.state.managerDiscussion = first
+        let new = try XCTUnwrap(menu.item(withTitle: "New Goal Manager Conversation"))
+        XCTAssertEqual(new.keyEquivalent, "t")
+        XCTAssertEqual(new.keyEquivalentModifierMask, [.command])
+        XCTAssertTrue(app.validateMenuItem(new))
+        menu.performActionForItem(at: menu.index(of: new))
+        XCTAssertEqual(model.view.goalManagers.count, 2)
+        let id = try XCTUnwrap(model.view.goalManagers.last?.id)
+        model.projection.applyIfStale()
+        let second = Destination.managerConversation(id)
+        await settle(second, second)
+        menu.performActionForItem(at: menu.index(of: new))
+        XCTAssertEqual(model.view.goalManagers.count, 2)
+        commands.send(.openTarget(.init(kind: .page, targetID: NavigationTarget.quickChatPage, title: "Quick chat", subtitle: "")))
+        await settle(.quickChat, .quickChat)
+        try openManager()
+        await settle(second, second)
+        try await model.closeManagerConversation(id)
+        model.projection.applyIfStale()
+        await settle(.manager, .manager)
+        XCTAssertEqual(model.view.managerLabel(manager.id), "Goal manager")
     }
 
     @MainActor private func gKey(_ window: NSWindow, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {

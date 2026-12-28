@@ -168,8 +168,13 @@ final class SidebarCellTests: XCTestCase {
         }
         XCTAssertNotNil(try menu(cell.midX, rect.minY + 1, control: true)?.item(withTitle: "Rename…"))
         XCTAssertNotNil(try menu(cell.midX, outline.rect(ofRow: row + 1).midY)?.item(withTitle: "Show Goal"))
-        // The buttons and both discussion rows have no goal actions.
-        for index in 0...2 {
+        // Only the goal manager discussion row gets its own menu.
+        let managerMenu = try XCTUnwrap(menu(cell.midX, outline.rect(ofRow: 1).midY))
+        XCTAssertNotNil(managerMenu.item(withTitle: "New Conversation"))
+        XCTAssertNotNil(managerMenu.item(withTitle: "Clear Conversation"))
+        XCTAssertNil(managerMenu.item(withTitle: "Close Conversation"))
+        XCTAssertNil(managerMenu.item(withTitle: "Move to Background"))
+        for index in [0, 2] {
             XCTAssertNil(try menu(cell.midX, outline.rect(ofRow: index).midY))
         }
         // The menu from the margin must still act on this goal, even when

@@ -45,20 +45,22 @@ struct GoalManagerPanel: View {
     @LiveModel var model: any WorkspaceHost
     @ObservedObject var terminals: TerminalPool
     /// The Inbox item on the page, when there is one.
+    let conversationID: String
+    let select: (String) -> Void
     let about: GoalManagerAbout?
     let clear: () async throws -> Void
     @State private var includesAbout = true
     @Environment(\.workspaceTheme) private var theme
     var body: some View {
-        if let manager = model.view.topManager {
+        if let manager = model.view.goalManager(conversationID) {
             VStack(spacing: 0) {
-                NextAgentInspector(model: model, terminals: terminals, sessionID: manager.id)
+                NextAgentInspector(model: model, terminals: terminals, sessionID: manager.id, selectManager: select)
                 Divider()
-                DiscussionComposer(model: model, label: "Message the goal manager", draftKey: "managerComposerDraft", attachments: .goalManager,
+                DiscussionComposer(model: model, label: "Message the goal manager", draftKey: managerDraftKey(manager.id), attachments: .goalManager,
                                    working: manager.activeTurn != nil, canSend: model.view.canStartWork(provider: manager.provider), clear: clear,
                                    send: { text in
                                        let about = includesAbout ? about : nil
-                                       _ = try await model.messageGoalManager(about?.message(text) ?? text)
+                                       _ = try await model.messageGoalManager(about?.message(text) ?? text, conversationID: manager.id)
                                    }) { leading }
                     .padding(.horizontal, 12).padding(.vertical, 10)
             }
@@ -91,7 +93,7 @@ struct GoalManagerPanel: View {
             .help("The message starts with a link to this goal and its request")
             .accessibilityElement(children: .contain).accessibilityIdentifier("goal-manager-about")
         } else {
-            (Text("To: ").foregroundColor(.secondary) + Text("Goal manager")).help("Sent to the goal manager and recorded on its page")
+            (Text("To: ").foregroundColor(.secondary) + Text(model.view.managerLabel(conversationID))).lineLimit(1).help(model.view.managerLabel(conversationID))
         }
     }
 }

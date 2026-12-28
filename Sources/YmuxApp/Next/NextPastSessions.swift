@@ -101,13 +101,14 @@ struct NextPastSessions: View {
     @ObservedObject var browser: PastSessionsBrowser
     /// The restored conversation is the current one now: show it.
     let restored: () -> Void
+    var managerID: String? = nil
     @State private var revision = 0
     private struct Search: Equatable { let query: String, revision: Int }
 
     var body: some View {
         Group {
             if let reading = browser.reading {
-                PastSessionReader(model: model, browser: browser, reading: reading, restore: { restore(reading.session) }, delete: { browser.deleting = .init(sessions: [reading.session]) })
+                PastSessionReader(model: model, browser: browser, reading: reading, managerID: managerID, restore: { restore(reading.session) }, delete: { browser.deleting = .init(sessions: [reading.session]) })
                     .id(reading.session.id)
             } else {
                 PastSessionList(model: model, browser: browser, restore: restore, delete: { browser.deleting = .init(sessions: $0, before: $1) })
@@ -317,6 +318,7 @@ private struct PastSessionReader: View {
     @LiveModel var model: any WorkspaceHost
     @ObservedObject var browser: PastSessionsBrowser
     let reading: PastSessionsBrowser.Reading
+    let managerID: String?
     let restore: () -> Void, delete: () -> Void
     @Environment(\.workspaceTheme) private var theme
     @State private var entries: [GoalLedgerEntry]?
@@ -340,7 +342,7 @@ private struct PastSessionReader: View {
                                   entries: entries, identity: "past-" + session.id, brief: brief, showsModel: session.kind == .goalManager,
                                   attachments: session.kind, shown: $shown, focus: $focus, opening: reading.find,
                                   apps: InlineAppPage.session(model, surface: session.kind == .goalManager ? .manager : .quickChat, entries: entries,
-                                                              draftKey: session.kind == .goalManager ? "managerComposerDraft" : "quickChatComposerDraft",
+                                                              draftKey: session.kind == .goalManager ? managerDraftKey(managerID ?? session.sessionID) : "quickChatComposerDraft",
                                                               send: { _ in throw YmuxError.message("Restore this conversation to send to it.") }))
             } else if let error {
                 ContentUnavailableView { Label("Can't read this conversation", systemImage: "exclamationmark.triangle") } description: { Text(error) }

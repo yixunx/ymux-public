@@ -20,7 +20,7 @@ enum WorkspaceAction {
     case needsYou(forward: Bool)
     case toggleSidebar, toggleInspector
     case askAside
-    case goalManagerPage
+    case goalManagerPage, newManagerConversation, managerInPanel(String), renameManager(String)
     /// Shows the goal manager in the agent panel, beside the page (#398).
     case goalManagerPanel
     /// Enters or leaves Inbox mode (#376); snoozes its current goal.
@@ -419,7 +419,7 @@ struct NavigationPlace: Equatable {
         case .goal(let id): return "goal:" + id
         case .project(let id): return "project:" + id
         case .overview: return "page:" + NavigationTarget.overviewPage
-        case .manager: return "page:" + NavigationTarget.managerPage
+        case .manager, .managerConversation: return "page:" + NavigationTarget.managerPage
         case .quickChat: return "page:" + NavigationTarget.quickChatPage
         case .scheduledGoals: return "page:" + NavigationTarget.scheduledGoalsPage
         case .newGoal, .review, nil: return nil

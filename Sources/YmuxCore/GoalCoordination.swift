@@ -53,7 +53,7 @@ import Foundation
             guard createsSideGoal || string(args["goal_id"]) == goalID else { throw YmuxError.message("Use only your assigned goal_id") }
         }
         if let target = args["session_id"] as? String {
-            if name == "ymux_send_message", target == manager.parentID { return }
+            if name == "ymux_send_message", target == manager.parentID || view.session(target).map({ $0.manager && $0.parentID == nil && $0.coordinatorGoalID == nil }) == true { return }
             guard let session = sessionsVisibleTo(manager).first(where: { $0.id == target }), target != manager.id || name == "ymux_inspect_session" else {
                 let lead = name == "ymux_send_message" ? state.sessions.first(where: { $0.id == target && $0.coordinatorGoalID != nil && $0.coordinatorGoalID != goalID }) : nil
                 throw YmuxError.message("Choose a worker belonging to your assigned goal" + (lead.map { "; to reach another goal's lead, use ymux_message_goal with goal_id \($0.coordinatorGoalID!)" } ?? ""))
@@ -64,6 +64,7 @@ import Foundation
     /// Creation is persisted with a binding before any RPC. An uncertain candidate
     /// is reused/reconciled rather than creating a second coordinator on retry.
     public func delegateGoal(_ id: String, expectedRevision: Int, caller: String = "human", modelChoice: ModelChoice? = nil) async throws -> String {
+        if modelChoice?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.localOnly) }
         guard let goal = state.goals?.first(where: { $0.id == id }), caller == "human" || caller == goal.managerID || caller == goal.originManagerID else { throw YmuxError.message("Choose a goal you own or delegated") }
         if let assigned = state.sessions.first(where: { $0.id == goal.managerID && $0.coordinatorGoalID == id && !$0.archived }) {
             guard assigned.coordinatorGeneration == goal.coordinatorGeneration else { throw YmuxError.message("Coordinator generation needs reconciliation") }
@@ -117,7 +118,7 @@ import Foundation
         let limit = caller == "human" ? 32000 : agentLimit
         guard !message.isEmpty, message.count <= limit else { throw YmuxError.message("Goal messages must contain 1–\(limit) characters") }
         guard let goal = state.goals?.first(where: { $0.id == id }), goal.status != "done",
-              caller == "human" || caller == goal.managerID || caller == goal.originManagerID || topManager?.id == caller,
+              caller == "human" || caller == goal.managerID || caller == goal.originManagerID || view.goalManager(caller) != nil,
               goal.automaticOwner == true || state.sessions.contains(where: { $0.id == goal.managerID && !$0.archived }) else { throw YmuxError.message("Choose an active or snoozed goal you own or delegated") }
         let before = state
         let now = Date()
@@ -200,7 +201,7 @@ extension WorkspaceView {
     }
     public func visibleGoals(for managerID: String, status: String = "active", query: String = "") -> [Goal] {
         (state.goals ?? []).filter {
-            (topManager?.id == managerID || $0.managerID == managerID || $0.originManagerID == managerID) && (status == "all" || $0.status == status) &&
+            (goalManager(managerID) != nil || $0.managerID == managerID || $0.originManagerID == managerID) && (status == "all" || $0.status == status) &&
             (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
         }.sorted { $0.id < $1.id }
     }

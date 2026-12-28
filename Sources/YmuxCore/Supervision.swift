@@ -98,7 +98,7 @@ public enum Hierarchy {
               state.sessions[i].revision == expectedRevision else { throw YmuxError.message("Inspect the session's current revision before assigning it") }
         try Hierarchy.validateParent(childID: id, parentID: parentID, sessions: state.sessions)
         // Keep the top-level user conversation in place.
-        guard topManager?.id != id else { throw YmuxError.message("The top manager remains the root; assign its reports instead") }
+        guard !state.sessions[i].isGoalManager else { throw YmuxError.message("The top manager remains the root; assign its reports instead") }
         if let goalID = state.sessions[i].goalID, state.sessions[i].parentID != parentID {
             queueGoalReview(goalID, reason: "A report moved to another manager")
             state.sessions[i].goalID = nil; state.sessions[i].goalArchiveRevision = nil
@@ -318,6 +318,9 @@ public enum Hierarchy {
         maintenanceStep("deliver goal reviews")
         do { try await deliverGoalReviews() } catch { errorMessage = "Goal review needs attention: " + error.localizedDescription }
         releaseWaitsForGoalEvents()
+        for session in state.sessions where !session.archived && session.pendingClaudeInput != nil {
+            await deliverClaudeInput(session.id)
+        }
         maintenanceStep("deliver idle mail")
         await deliverIdleMail()
         maintenanceStep("")
@@ -372,5 +375,6 @@ public enum Hierarchy {
 
 extension WorkspaceView {
     /// A body that reads it redraws when the goal manager's session changes, not when any does.
-    public var topManager: Session? { derived("topManager") { $0.state.sessions.first { $0.manager && !$0.archived && $0.parentID == nil && $0.coordinatorGoalID == nil } } }
+    /// The default for legacy and targetless calls is always the oldest open root.
+    public var topManager: Session? { derived("topManager") { $0.state.sessions.first(where: \.isGoalManager) } }
 }

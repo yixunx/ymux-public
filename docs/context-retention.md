@@ -115,7 +115,7 @@ So compaction treats a final reply no better than an argument. Whether repetitio
 
 Haiku's runs vary widely (three runs with the old replies and two with short ones lost most values), so read its row as no loss found, not as a gain. Repeating *every* post word for word did help Haiku's summaries (427/466 against 238/364 over 6 runs each), but leads never did that: their replies restated a part. The discussion stays readable with `ymux_read_goal_ledger`, so the policy tells a lead to read it again when it no longer has a post's details. gpt-6-luna at low effort sometimes answered that it didn't know a value that only the argument held, although the argument was in its history: told to answer without tools, it gave 10 of 38, against 40 of 50 when the reply repeated the post. Asked normally there was no difference (42/50 against 36/47).
 
-`ownerFinalReply` in `GoalOwnerPolicy.swift` is the result. The last reply is never empty, because ymux recognizes a finished Claude turn and tells a compaction-only Codex turn apart by its text. Workers' final replies are their reports and stay complete.
+The paragraph "Say each thing once" in `prompts/sessions/goal-lead.md` is the result. The last reply is never empty, because ymux recognizes a finished Claude turn and tells a compaction-only Codex turn apart by its text. Workers' final replies are their reports and stay complete.
 
 ## Limits
 

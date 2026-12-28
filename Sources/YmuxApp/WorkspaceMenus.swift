@@ -8,7 +8,7 @@ import YmuxMac
 /// the current goal and agent in `validateCommand(_:)`.
 enum MenuCommand: String {
     case focusSidebar, focusDiscussion, focusCanvas, focusArtifacts, focusAgent, focusReply
-    case nextNeedsYou, previousNeedsYou, inboxToggle, inboxSnooze, back, forward, goTo, openGoalManager, newGoalOptions
+    case nextNeedsYou, previousNeedsYou, inboxToggle, inboxSnooze, back, forward, goTo, openGoalManager, newManagerConversation, newGoalOptions
     case toggleGoalDone, chooseReplyTarget, completeReplyTarget, askAside, requestUpdate, showLead
     case rename, toggleReviewHidden, snoozePreset, snoozeCustom, resume, projects, moveUnder, changeIcon, moveUp, moveDown, newGoalInProject, openGoalInObsidian
     case interrupt, previousTab, nextTab, details, inbox, changeModel, togglePin
@@ -179,6 +179,7 @@ extension AppDelegate {
             createGoal.keyEquivalent = "n"
             if active { nextGoal.keyEquivalent = "n" }
         }
+        workspace.addItem(item("New Goal Manager Conversation", .newManagerConversation, "t"))
         workspace.addItem(item("Open Goal manager", .openGoalManager, "g", [.command, .option]))
         for (title, action) in [("Show Goal manager in panel", #selector(showManager)), ("Reconnect Codex", #selector(reconnectCodex)), ("New manager…", #selector(newManager)), ("New worker…", #selector(newWorker))] {
             let item = workspace.addItem(withTitle: title, action: action, keyEquivalent: ""); item.target = self
@@ -232,6 +233,7 @@ extension AppDelegate {
         case .back: commands.send(.history(forward: false))
         case .forward: commands.send(.history(forward: true))
         case .goTo: showQuickSwitcher()
+        case .newManagerConversation: commands.send(.newManagerConversation)
         case .openGoalManager: commands.send(.goalManagerPage)
         case .newGoalOptions: NotificationCenter.default.post(name: .newGoalOptions, object: nil)
         case .toggleGoalDone:
@@ -324,13 +326,13 @@ extension AppDelegate {
         let keyboard = commands.keyboard
         switch command {
         case .focusSidebar, .focusAgent, .focusCanvas, .goTo: return true
-        case .openGoalManager: return model.view.topManager != nil
+        case .newManagerConversation, .openGoalManager: return model.view.topManager != nil
         case .newGoalOptions: return commands.destination == .newGoal
         case .focusDiscussion: return commands.destination != nil && commands.destination != .overview
         case .focusReply:
             if let goal { return goal.status != "done" }
             // Quick chat always has a composer, even before its first session (#345).
-            return commands.destination == .quickChat || (commands.destination == .manager && model.view.topManager != nil)
+            return commands.destination == .quickChat || (commands.destination?.isManager == true && model.view.topManager != nil)
         case .nextNeedsYou:
             item.title = commands.inbox.isPaused ? "Back to Inbox Item" : commands.inbox.active ? "Next Goal" : "Next Thing That Needs You"
             return commands.inbox.active || RemoteHosts.shared.hasNeedsYouItems(local: model.view)
@@ -393,10 +395,10 @@ extension AppDelegate {
         case .refresh: return agent.map { AgentActions.canRefresh(model, $0) } ?? false
         case .hibernate:
             // Why it can't be chosen, when it can't (#390).
-            let blocker = agent.flatMap { a in a.provider == .claude && !a.isHibernated ? model.hibernateNowBlocker(a.id) : nil }
+            let blocker = agent.flatMap { a in a.provider.supportsHibernation && !a.isHibernated ? model.hibernateNowBlocker(a.id) : nil }
             item.toolTip = blocker
             if #available(macOS 14.4, *) { item.subtitle = blocker }
-            return agent.map { $0.provider == .claude && !$0.isHibernated && blocker == nil } ?? false
+            return agent.map { $0.provider.supportsHibernation && !$0.isHibernated && blocker == nil } ?? false
         case .resumeAgent: return agent.map { AgentActions.canResume(model, $0) } ?? false
         case .detach: return agent.flatMap { a in terminals.map { AgentActions.canDetach($0, a) } } ?? false
         case .toggleArchive:
@@ -478,7 +480,7 @@ extension AppDelegate {
     private var panel: NSPanel?
     static let sections: [(String, [(String, String)])] = [
         ("Go", [("⌘1", "Sidebar (also brings the window forward)"), ("⌘2 · ⌥⌘1", "Discussion"), ("⌘3 · ⌥⌘2", "Canvas (Overview outside a goal)"), ("⌘4 · ⌥⌘3", "Artifacts"), ("⌥⌘4", "The goal's first review"), ("⌘5", "Agent terminal"), ("⌘R", "Reply box, answering the goal's first request"),
-                ("⌘J · ⇧⌘J", "Next / previous thing that needs you"), ("⌘[ · ⌘] · ⌘← · ⌘→", "Back / forward through goals, tabs, reviews and their steps (⌘← ⌘→ not while typing)"), ("⌘P", "Go to a goal, project, agent or page"), ("⌥⌘G", "Open the Goal manager page")]),
+                ("⌘J · ⇧⌘J", "Next / previous thing that needs you"), ("⌘[ · ⌘] · ⌘← · ⌘→", "Back / forward through goals, tabs, reviews and their steps (⌘← ⌘→ not while typing)"), ("⌘P", "Go to a goal, project, agent or page"), ("⌘T", "New Goal Manager Conversation"), ("⌥⌘G", "Open the most recently used Goal manager conversation")]),
         ("New goal", [("⌃Tab", "Between the title or context and the Project / Model / Next-action chips"), ("Tab · ⇧Tab · ← →", "Next / previous chip"),
                       ("↩ · Space · ↓", "Open the chip's picker or menu"), ("Esc", "Back to the text"), ("Tab · ⇧Tab", "From Next action into \"What do you need to do first?\" and back"), ("⌘↩", "Create")]),
         ("Goal", [("⇧⌘D", "Mark goal done / reopen"), ("⌘D", "Mark the reply's request done"), ("⇧⌘K", "Ask aside"), ("⌥⌘↑ · ⌥⌘↓", "Move goal up / down (sidebar focused)"), ("⌘N", "New goal outside Inbox")]),

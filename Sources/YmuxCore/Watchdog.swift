@@ -50,7 +50,6 @@ import Foundation
     /// What `watchdogWaits` needs that's the same for every session in one tick.
     @MainActor final class WatchdogContext {
         let now = Date()
-        let topManagerID: String?
         /// Owners of active goals with a review pending.
         let reviewsWaiting: Set<String>
         /// Recipients of messages that start a turn of an idle agent (`pushesToIdleRecipient`).
@@ -60,7 +59,6 @@ import Foundation
         init(_ model: Coordinator) {
             self.model = model
             let view = model.view
-            topManagerID = view.topManager?.id
             reviewsWaiting = Set((model.state.goals ?? []).lazy.filter { $0.reviewState == "pending" && view.goalIsEffectivelyActive($0) }.compactMap { view.goalOwner($0)?.id })
             mailWaiting = Set((model.state.supervisorUpdates ?? []).lazy.filter { $0.retiredAt == nil && model.pushesToIdleRecipient($0) }.map(\.managerID))
         }
@@ -85,7 +83,7 @@ import Foundation
         // A turn whose process went away mid-way is work too: the restart records how it ended and goes on.
         guard s.activeTurn != nil || context.reviewsWaiting.contains(id) || context.mailWaiting.contains(id) else { return false }
         // A goal manager or quick chat that isn't running isn't started for its mail (#393).
-        if (context.topManagerID == id || s.isStandalone), terminals?.isRunning(id) != true { return false }
+        if (s.isGoalManager || s.isStandalone), terminals?.isRunning(id) != true { return false }
         // What only the user can fix; the goal says what to do.
         if context.hasProblem(s.provider) || lostConversationIDs.contains(id) { return false }
         if ClaudeStartDialog.seen(on: terminals?.screenText(id)) != nil { return false }

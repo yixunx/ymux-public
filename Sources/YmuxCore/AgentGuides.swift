@@ -1,4 +1,5 @@
 import Foundation
+import YmuxPrompts
 import YmuxProtocol
 
 /// Details agents need only now and then, which their instructions point to instead of carrying
@@ -40,12 +41,18 @@ extension Coordinator {
     static func hasTriggerTools(_ session: Session) -> Bool {
         session.provider != .codex || (session.reviewToolRevision ?? 0) >= triggerToolRevision
     }
-    /// The one sentence a lead's instructions have about a request's fixed answers (#400); the
-    /// parameter's description has the rest.
-    static let actionChoicesPointer = "Use action_choices for a request with a few fixed answers (A/B/C, yes/no) so the user can send a reply immediately, with one tap or with Send when several answers belong together."
-    /// What the instructions keep about inline apps: when one fits, and where the details are.
-    static func inlineAppPointer(_ place: String) -> String {
-        "When the user must decide many items one by one (keep or archive, which findings to fix, approve a list, tune parameters), you can show a small interactive app in \(place) instead of asking for a typed list. Before writing one, read ymux_guide with topic inline_apps: it has the ymux-app block, the window.ymux API and the limits."
+    /// The conditions in the goal manager's and leads' prompts (prompts/README.md, "Conditions"): which
+    /// tools and guides the conversation has. All are on but for a Codex thread from before them.
+    static func promptToolConditions(_ session: Session) -> [String: PromptValue] {
+        func since(_ revision: Int) -> PromptValue { .flag(session.provider != .codex || (session.reviewToolRevision ?? 0) >= revision) }
+        return InlineAppFiles.guideValues.merging([
+            "guide_tool": .flag(hasGuideTool(session)), "guide_topics": .flag(hasGoalGuideTopics(session)), "action_choices": .flag(hasActionChoices(session)),
+            "triggers": .flag(hasTriggerTools(session)), "delete_reviews": .flag(hasDeleteReviewsTool(session)), "denied_calls": .flag(hasDeniedCalls(session)),
+            "reopen_goal": .flag(hasReopenGoalTool(session)), "forward_message": .flag(hasForwardTool(session)),
+            "schedule_tools": since(scheduledGoalToolRevision), "remote_host_tools": since(remoteHostToolRevision), "project_archive_tools": since(projectArchiveToolRevision),
+            // Where the instructions carry the inline app guide itself, it's for a final answer.
+            "answers_requests": false,
+        ]) { $1 }
     }
     /// Where the session puts an app's block, in the inline app guide's words.
     static func inlineAppPlace(_ session: Session) -> String {
@@ -57,16 +64,12 @@ extension Coordinator {
     static func guide(_ topic: String, for session: Session, routing: String = "") throws -> Object {
         switch topic {
         case inlineAppTopic: return ["topic": topic, "guide": InlineAppFiles.agentGuide(inlineAppPlace(session))]
-        case pullRequestTopic: return ["topic": topic, "guide": pullRequestReviewGuide]
-        case reviewCommentsTopic: return ["topic": topic, "guide": reviewCommentsGuide]
-        case backgroundTopic: return ["topic": topic, "guide": backgroundGoalGuide]
-        case routingTopic: return ["topic": topic, "guide": ownerRouting + "\n\n" + (routing.isEmpty ? "The user has no routing instructions." : leadRouting(routing))]
+        case pullRequestTopic: return ["topic": topic, "guide": Prompt.pullRequestGuide.text()]
+        case reviewCommentsTopic: return ["topic": topic, "guide": Prompt.reviewCommentsGuide.text()]
+        case backgroundTopic: return ["topic": topic, "guide": Prompt.backgroundGoalsGuide.text()]
+        case routingTopic: return ["topic": topic, "guide": Prompt.goalRoutingGuide.text(["routing_instructions": .text(routing)])]
         default: throw YmuxError.message("Unknown topic \(topic.debugDescription); use one of " + guideTopics.joined(separator: ", "))
         }
-    }
-    /// The user's routing instructions, for the lead that routes its goal.
-    static func leadRouting(_ routing: String) -> String {
-        "The user's goal routing instructions follow. Apply them when choosing this goal's project_ids and, when they name a provider, model or effort for this kind of work, pass that supported provider/model/effort with the project_ids update in ymux_update_goal: it chooses the lead that replaces you in the new project. Apply them to workers you start too. A specific request in the goal or the user's message takes precedence.\n<routing_instructions>\n\(routing)\n</routing_instructions>"
     }
 }
 

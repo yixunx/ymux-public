@@ -16,6 +16,16 @@ macOS privacy grants follow the code's designated requirement. The installer ver
 
 The certificate must be in the local login Keychain. `YMUX_SIGNING_IDENTITY` may select an exact certificate name or SHA-1 when multiple matching Developer IDs exist. There is no unsigned/ad-hoc fallback. Keep keys and passwords out of the repository. Routine builds use the existing xmux certificate and do not create new credential entries. Both builds use hardened runtime. Development omits a network timestamp; production uses a secure timestamp.
 
+## Agents' prompts
+
+What ymux tells agents is in `prompts/` as Markdown (#507): each role's instructions, the `ymux_guide` topics, the guided-review writing guide, and the notes for remote hosts and Pi. `prompts/README.md` says which session gets which file, and explains the markers for placeholders and conditions. Change the text there, not in Swift, then:
+
+```sh
+./scripts/render-prompts.sh   # writes prompts/rendered/, the complete text of each kind of session; commit it
+```
+
+`PromptFilesTests` fails while `prompts/rendered/` is out of date, also after a change to a tool's name, description or parameters, which `rendered/tools.md` shows. Tool descriptions and messages about one event stay in Swift. The files are compiled into the binary, so builds need no extra step and nothing is read from the checkout at run time.
+
 ## iPhone app
 
 The ymux iPhone app is in `ios/`; building, the fixture host and its tests are in docs/ios.md. Settings → Phone on the Mac (docs/host-api.md, "Phone access") is how it connects.
@@ -270,6 +280,8 @@ The bundle shares the Dev bundle ID, so set and delete any test defaults (for ex
 Fresh-lead menus (#335): add `--fresh-lead --no-reviews` to `ymux-probe --review-sidebar-fixture` to give its goals automatic leads and make the sidebar-sync and remote TLS goals background goals. Agents still cannot start. Launch signed Dev with the same isolated `YMUX_DATA_DIR`, `YMUX_CAPTURE_OUT`, `YMUX_RESTARTED_BY=probe` and `YMUX_CAPTURE_FRESH_LEAD=1`. For five minutes it selects the goal named by `<out>/select` (`local`, `background` or `remote`; default `local`) and writes its actual host choice (`explicit`, including null for the default, and `effective`) to `state.json`. An Accessibility driver can open the real toolbar Goal menu, read `AXMenuItemMarkChar`, click **Start a Fresh Lead When Idle**, and compare the checkmark with that file. Write `<out>/STOP` to finish sooner. Always address Dev by its launched PID: production and Dev both have process name `ymux`.
 
 ## Local pi harness probe (#339)
+
+The macOS `ymux-agy` Swift executable ships beside `ymux` in both signed app variants (#506). Build it independently with `swift build --product ymux-agy`. Run `scripts/run-tests.py --filter AgyHarnessTests` for temporary CLI, config and terminal fixtures. For a live check use signed background Dev with disposable data and an authorized signed-in account. Back up the two global JSON files and the CLI settings first. Verify disabled choices, the tools/list gate, a fresh conversation, a long tool call, steering, permission attention, Esc, context and restart with the same ID. Check the config diff afterwards.
 
 `ymux-probe --headless-pi --root <isolated-run-dir> --pi <absolute-pi-executable>` runs a real PTY worker on macOS or Linux, discovers pi models, calls a ymux tool and checks completion. Set `PI_CODING_AGENT_DIR` to an isolated folder and provide credentials through the login shell or pi auth. It uses `moonshotai/kimi-k2.6` with thinking off and an inert parent fixture; it does not prove an LLM manager started the worker. Run again with `--restart` and the same root/executable/state directory to check the same session and remembered answer. This probe is Mac-only; `ymuxd` pi execution is deliberately disabled. Neither the probe nor the app installs pi globally.
 

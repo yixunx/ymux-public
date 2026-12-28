@@ -167,10 +167,13 @@ extension Coordinator {
     @discardableResult
     public func messageGoalManager(_ text: String) async throws -> String { try await messageGoalManager(text, entryID: nil) }
     @discardableResult
-    public func messageGoalManager(_ text: String, entryID: String?) async throws -> String {
+    public func messageGoalManager(_ text: String, conversationID: String?) async throws -> String { try await messageGoalManager(text, entryID: nil, conversationID: conversationID) }
+    @discardableResult
+    public func messageGoalManager(_ text: String, entryID: String?, conversationID: String? = nil) async throws -> String {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw YmuxError.message("The message is empty") }
         guard text.count <= 32000 else { throw YmuxError.message("The message is too long: at most 32,000 characters") }
-        guard let manager = topManager else { throw YmuxError.message("There's no goal manager. Set one up in ymux first.") }
+        guard let selected = view.goalManager(conversationID) else { throw YmuxError.message("There's no goal manager. Set one up in ymux first.") }
+        let manager = try await startManagerIfNeeded(selected)
         guard canStartWork(provider: manager.provider) else { throw YmuxError.message("The goal manager can't take messages right now (\(connectionStatus))") }
         let entry = recordDiscussionUserMessage(manager.id, text: text, entryID: entryID)
         // The discussion keeps the user's text; the manager also gets its files' paths (#325).
@@ -187,7 +190,8 @@ extension Coordinator {
         switch request["command"] as? String {
         case "message-manager":
             guard let text = request["text"] as? String else { return ["ok": false, "error": "Missing text"] }
-            do { return ["ok": true, "result": try await messageGoalManager(text)] }
+            if let id = request["conversationID"], !(id is String) { return ["ok": false, "error": "Invalid conversationID"] }
+            do { return ["ok": true, "result": try await messageGoalManager(text, conversationID: request["conversationID"] as? String)] }
             catch { return ["ok": false, "error": error.localizedDescription] }
         case let other:
             return ["ok": false, "error": "Unknown command \(other ?? "(none)"); supported: message-manager"]

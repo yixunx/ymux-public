@@ -58,7 +58,7 @@ struct SentApplicationContext {
 
 @MainActor extension Coordinator {
     func observesApplicationContext(_ session: Session) -> Bool {
-        session.manager && !session.isStandalone && (session.coordinatorGoalID != nil || session.id == topManager?.id)
+        session.manager && !session.isStandalone && (session.coordinatorGoalID != nil || session.isGoalManager)
     }
 
     func applicationContextParts(_ session: Session) -> ApplicationContextParts {
@@ -137,9 +137,9 @@ struct SentApplicationContext {
             ledgerEntryChanged?(goalID, entryID)
             return true
         }
-        if session.id == topManager?.id, state.managerDiscussion?.sessionID == session.id,
-           var entries = state.managerDiscussion?.entries, annotate(&entries) != nil {
-            state.managerDiscussion?.entries = entries
+        if session.isGoalManager, let path = discussionPath(session.id), state[keyPath: path]?.sessionID == session.id,
+           var entries = state[keyPath: path]?.entries, annotate(&entries) != nil {
+            state[keyPath: path]?.entries = entries
             return true
         }
         return false

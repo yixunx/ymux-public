@@ -25,12 +25,17 @@ extension SessionDiscussionKind {
 
 @MainActor extension Coordinator {
     private func currentSession(_ kind: SessionDiscussionKind) -> Session? { kind == .goalManager ? topManager : view.quickChat }
-    /// The ID of the conversation that's on `kind`'s page now.
-    private func currentConversation(_ kind: SessionDiscussionKind) -> String? {
-        guard let discussion = state[keyPath: kind.discussion], discussion.sessionID == currentSession(kind)?.id else { return nil }
-        return discussion.conversation
+    private func openDiscussions(_ kind: SessionDiscussionKind) -> [ManagerDiscussion] {
+        if kind == .goalManager { return view.goalManagers.compactMap { view.discussionForManager($0.id) } }
+        guard let chat = view.quickChat, let discussion = state.quickChatDiscussion, discussion.sessionID == chat.id else { return [] }
+        return [discussion]
     }
-    private func pastSessionsChanged() { NotificationCenter.default.post(name: .pastSessionsChanged, object: self) }
+    private func replaceableSession(_ kind: SessionDiscussionKind) -> Session? {
+        if kind == .quickChat { return view.quickChat }
+        guard let manager = topManager, view.goalManagers.count == 1, view.managerIsEmpty(manager) else { return nil }
+        return manager
+    }
+    func pastSessionsChanged() { NotificationCenter.default.post(name: .pastSessionsChanged, object: self) }
 
     // MARK: Saving
 
@@ -44,6 +49,7 @@ extension SessionDiscussionKind {
         saved?.previousThreadIDs = nil
         var past = PastSession.describing(discussion.entries, id: id, kind: kind, session: session, sessionID: discussion.sessionID,
                                           projectName: projects.first { $0.id == session?.projectID }?.name)
+        if let name = discussion.name { past.title = name }
         past.bytes = attachmentBytes(discussion.entries, kind: kind)
         try pastSessions.save(past, binding: PastSessionBinding(session: saved, relabeledEntries: discussion.relabeledEntries), entries: discussion.entries)
         pastSessionsChanged()
@@ -52,7 +58,7 @@ extension SessionDiscussionKind {
     /// Saves the conversation that's about to be replaced. Called before the provider starts
     /// another one, so when it can't be saved, nothing is cleared.
     func keepCurrentConversation(_ sessionID: String) throws {
-        guard let kind = discussionKind(sessionID), let discussion = state[keyPath: kind.discussion], discussion.sessionID == sessionID else { return }
+        guard let kind = discussionKind(sessionID), let path = discussionPath(sessionID), let discussion = state[keyPath: path], discussion.sessionID == sessionID else { return }
         do { try keepConversation(discussion, kind: kind, session: state.sessions.first { $0.id == sessionID }) }
         catch { throw YmuxError.message("This conversation couldn't be saved to Past Sessions, so it wasn't replaced: \(error.localizedDescription)") }
     }
@@ -72,7 +78,7 @@ extension SessionDiscussionKind {
            let saved = try? pastSessions.session(earlier.id) {
             discussion.entries = saved.entries; discussion.conversationID = earlier.id; discussion.relabeledEntries = saved.binding.relabeledEntries
         }
-        state[keyPath: kind.discussion] = discussion
+        state[keyPath: discussionPath(sessionID) ?? kind.discussion] = discussion
         return discussion
     }
     private func attachmentBytes(_ entries: [GoalLedgerEntry], kind: SessionDiscussionKind) -> Int {
@@ -94,15 +100,15 @@ extension SessionDiscussionKind {
     public func pastSessions(_ kind: SessionDiscussionKind) async throws -> [PastSession] {
         keepReplacedConversation(kind)
         let all = try await pastSessions.background { try $0.sessions(kind) }
-        let current = currentConversation(kind)
-        return all.filter { $0.id != current }
+        let current = Set(openDiscussions(kind).compactMap(\.conversation))
+        return all.filter { !current.contains($0.id) }
     }
     public func searchPastSessions(_ kind: SessionDiscussionKind, query: String) async throws -> [PastSessionMatch] {
         let store = pastSessions
         let search = Task.detached(priority: .userInitiated) { try store.search(kind, query: query, isCancelled: { Task.isCancelled }) }
         let found = try await withTaskCancellationHandler { try await search.value } onCancel: { search.cancel() }
-        let current = currentConversation(kind)
-        return found.filter { $0.id != current }
+        let current = Set(openDiscussions(kind).compactMap(\.conversation))
+        return found.filter { !current.contains($0.id) }
     }
     /// Its messages, for reading. The apps in them can load while it's the last one read.
     public func pastSessionEntries(_ id: String) async throws -> [GoalLedgerEntry] {
@@ -116,6 +122,10 @@ extension SessionDiscussionKind {
     /// Why no conversation can be restored now, or nil: the rules of Clear. Without a quick chat
     /// one is made, so there's nothing to wait for.
     public func restoreBlocker(_ kind: SessionDiscussionKind) -> String? {
+        if kind == .goalManager {
+            guard topManager != nil else { return "There's no goal manager." }
+            if replaceableSession(kind)?.isNewManagerConversation != false { return nil }
+        }
         if kind == .quickChat, view.quickChat == nil { return nil }
         return clearBlocker(kind, before: "restoring")
     }
@@ -142,7 +152,8 @@ extension SessionDiscussionKind {
         let plan = try await restorePlan(saved)
         // Looking for the conversation took a moment: check again, and from here nothing else starts.
         if let blocker = restoreBlocker(kind) { throw YmuxError.message(blocker) }
-        let replaced = currentSession(kind)
+        let replaced = replaceableSession(kind)
+        if kind == .goalManager, let replaced, plan.target.id != replaced.id { throw YmuxError.message("The open conversations changed. Try again.") }
         let held = Set([replaced?.id, plan.target.id].compactMap { $0 })
         guard held.allSatisfy({ !switchingModels.contains($0) && !inFlight.contains($0) }) else { throw YmuxError.message("Wait for \(kind.name)'s pending action to finish.") }
         switchingModels.formUnion(held); held.forEach(beginWork)
@@ -164,15 +175,19 @@ extension SessionDiscussionKind {
                 target.reviewToolRevision = Self.reviewToolRevision
             } else { opened = try await resumeWithRecentTurns(target) }
             guard !target.threadID.isEmpty, string(object(opened?["thread"])["id"]) == target.threadID else { throw YmuxError.message("Codex opened a different conversation") }
-        } else if !sameConversation, plan.startsOver { target.threadID = UUID().uuidString.lowercased() }
+        } else if !sameConversation, plan.startsOver {
+            target.threadID = target.provider == .agy ? "agy-new-" + target.id : UUID().uuidString.lowercased()
+        }
 
         // Awaiting Codex let other work in; the current conversation must be the one that was saved.
-        guard currentSession(kind)?.id == replaced?.id, currentSession(kind)?.threadID == replaced?.threadID, currentSession(kind)?.activeTurn == nil else {
+        guard replaceableSession(kind)?.id == replaced?.id, replaceableSession(kind)?.threadID == replaced?.threadID,
+              replaceableSession(kind)?.activeTurn == nil, kind != .goalManager || topManager != nil else {
             if opened != nil { releaseThread(target.threadID) }
             throw YmuxError.message("\(kind == .goalManager ? "The goal manager" : "Quick chat") changed while the conversation was being restored. Try again.")
         }
-        let before = RestoreRollback(sessions: state.sessions.filter { held.contains($0.id) || $0.id == plan.holder }, targetID: target.id, kind: kind,
-                                     discussion: state[keyPath: kind.discussion], quickChatProjectID: state.settings.quickChatProjectID, archivedProjects: state.archivedProjects)
+        let destination: WritableKeyPath<Snapshot, ManagerDiscussion?> = kind == .goalManager && replaced == nil ? \.[additionalManager: target.id] : kind.discussion
+        let before = RestoreRollback(sessions: state.sessions.filter { held.contains($0.id) || $0.id == plan.holder }, targetID: target.id, path: destination,
+                                     discussion: state[keyPath: destination], quickChatProjectID: state.settings.quickChatProjectID, archivedProjects: state.archivedProjects)
         do {
             if let holder = plan.holder, let i = state.sessions.firstIndex(where: { $0.id == holder }) {
                 // An archived session had it. A conversation has one owner.
@@ -185,12 +200,14 @@ extension SessionDiscussionKind {
                 state.settings.quickChatProjectID = target.projectID
                 unarchiveProjects([target.projectID])
             }
+            if kind == .goalManager { target.managerLastUsedAt = Date() }
             if let i = state.sessions.firstIndex(where: { $0.id == target.id }) { state.sessions[i] = target } else { state.sessions.append(target) }
             var discussion = ManagerDiscussion(sessionID: target.id)
+            if kind == .goalManager { discussion.name = saved.session.title }
             discussion.conversationID = saved.session.id; discussion.entries = saved.entries; discussion.relabeledEntries = saved.binding.relabeledEntries
             discussion.clears = (before.discussion?.clears ?? 0) + 1; discussion.clearRequestIDs = before.discussion?.clearRequestIDs
             if let note = plan.note { discussion.entries.append(GoalLedgerEntry(author: "ymux", authorID: "ymux", kind: "status", body: note)) }
-            state[keyPath: kind.discussion] = discussion
+            state[keyPath: destination] = discussion
             discussionLastMessage[target.id] = nil
             try persist("past_session.restoring")
             if !sameConversation {
@@ -229,13 +246,16 @@ extension SessionDiscussionKind {
         var session: PastSession, binding: PastSessionBinding, entries: [GoalLedgerEntry]
     }
     private struct RestoreRollback {
-        var sessions: [Session], targetID: String, kind: SessionDiscussionKind
+        var sessions: [Session], targetID: String, path: WritableKeyPath<Snapshot, ManagerDiscussion?>
         var discussion: ManagerDiscussion?, quickChatProjectID: String?, archivedProjects: [String: Date]?
     }
 
     private func restorePlan(_ saved: SavedConversation) async throws -> RestorePlan {
         let past = saved.session
         guard let conversation = saved.binding.session, !past.threadID.isEmpty else { throw YmuxError.message("ymux has only its messages, not the conversation to continue.") }
+        if past.kind == .goalManager, openDiscussions(.goalManager).contains(where: { $0.conversation == past.id }) {
+            throw YmuxError.message("This conversation is already open.")
+        }
         let target = try restoreTarget(past, conversation)
         var plan = RestorePlan(target: target, conversation: conversation, choice: try restoreChoice(conversation, target: target))
         if let model = conversation.modelChoice?.model, !model.isEmpty, model != plan.choice.model { plan.note = "Restored on " + plan.choice.shortLabel }
@@ -257,7 +277,11 @@ extension SessionDiscussionKind {
             guard past.provider == .codex || manager.workspace == conversation.workspace else {
                 throw YmuxError.message("It ran in another project (\(past.projectName)) than the goal manager does now.")
             }
-            return manager
+            if let empty = replaceableSession(.goalManager) { return empty }
+            var target = blankManager(like: manager)
+            // Old transcripts may lack the effort. Keep the same restore fallback as a single row.
+            target.modelChoice = manager.modelChoice
+            return target
         }
         guard let project = projects.first(where: { $0.id == past.projectID }), FileManager.default.fileExists(atPath: conversation.workspace) else {
             throw YmuxError.message("Its project (\(past.projectName)) no longer exists.")
@@ -295,6 +319,10 @@ extension SessionDiscussionKind {
     private func conversationExists(_ past: PastSession, _ conversation: Session) async throws -> Bool {
         let thread = past.threadID, workspace = conversation.workspace
         switch past.provider {
+        case .agy:
+            guard agyHelper != nil else { throw YmuxError.message(AgyCatalog.localOnly) }
+            // The resumed TUI must report this exact UUID before input can be delivered.
+            return UUID(uuidString: thread) != nil
         case .claude:
             let projects = claudeProjectsDirectory
             return await Task.detached {
@@ -309,8 +337,9 @@ extension SessionDiscussionKind {
         }
     }
     /// Ends the agent's process and forgets what was connected to it, before it continues another conversation.
-    private func resetAgentProcess(_ id: String) {
+    func resetAgentProcess(_ id: String) {
         parkingTerminals.insert(id); terminals?.stop(id); parkingTerminals.remove(id)
+        agySessions[id] = nil; claudeAwaitingHeartbeat.remove(id)
         terminalRelays.removeValue(forKey: id)?.stop()
         claudeReady.remove(id); claudeHeartbeats[id] = nil; claudeCheckpoints[id] = nil
         claudePlugins[id] = nil; claudeCommands[id] = nil; claudeBackgroundTasks[id] = nil; claudeBackgroundTaskIDs[id] = nil; claudeQueued[id] = nil
@@ -323,7 +352,7 @@ extension SessionDiscussionKind {
         if stopping { resetAgentProcess(before.targetID) }
         for session in before.sessions { if let i = state.sessions.firstIndex(where: { $0.id == session.id }) { state.sessions[i] = session } }
         if !before.sessions.contains(where: { $0.id == before.targetID }) { state.sessions.removeAll { $0.id == before.targetID } }
-        state[keyPath: before.kind.discussion] = before.discussion
+        state[keyPath: before.path] = before.discussion
         state.settings.quickChatProjectID = before.quickChatProjectID; state.archivedProjects = before.archivedProjects
         do { try persist("past_session.restore_failed") } catch { errorMessage = error.localizedDescription }
     }
@@ -333,13 +362,14 @@ extension SessionDiscussionKind {
     /// Deletes saved conversations for good, with the files only they link. The provider's own
     /// history isn't touched.
     public func deletePastSessions(_ ids: [String], kind: SessionDiscussionKind) async throws {
-        guard !ids.contains(where: { $0 == restoringPastSession || $0 == currentConversation(kind) }) else { throw YmuxError.message("This conversation is in use.") }
+        let open = Set(openDiscussions(kind).compactMap(\.conversation))
+        guard !ids.contains(where: { $0 == restoringPastSession || open.contains($0) }) else { throw YmuxError.message("This conversation is in use.") }
         guard let directory = discussionAttachmentDirectory(kind) else { return }
         let deleted = try await pastSessions.background { try $0.delete(ids) }
         pastSessionsChanged()
         let saved = try await pastSessions.background { store in Set(try store.linkingBodies(kind).flatMap { Self.linkedFiles($0, directory: directory) }) }
         // Read after the wait: a conversation restored meanwhile may link them again.
-        let current = Set((state[keyPath: kind.discussion]?.entries ?? []).flatMap { Self.linkedFiles($0.body, directory: directory) })
+        let current = Set(openDiscussions(kind).flatMap(\.entries).flatMap { Self.linkedFiles($0.body, directory: directory) })
         Self.removeDiscussionFiles(deleted, directory: directory, keeping: saved.union(current))
     }
 }

@@ -34,6 +34,7 @@ struct NextSidebar: View, Equatable {
     @ObservedObject var memory: SidebarMemory
     let inbox: InboxController
     let enterInbox: () -> Void
+    let managerAction: (WorkspaceAction) -> Void
     nonisolated static func == (a: Self, b: Self) -> Bool { a.model === b.model && a.selected == b.selected && a.sidebarShown == b.sidebarShown }
     @AppStorage(SidebarGrouping.key) private var grouping = SidebarGrouping.status.rawValue
     @AppStorage("nextCollapsedSections") private var collapsedSections = ""
@@ -56,7 +57,7 @@ struct NextSidebar: View, Equatable {
                                            background: showBackground, closedRuns: showClosedRuns, doneLimit: doneLimit, closedLimit: closedLimit)
         SidebarOutline(model: model, remotes: remotes.hosts, destination: $destination, selected: selected, grouping: grouping, sections: sections,
                        memory: memory, theme: theme, inbox: inbox, enterInbox: enterInbox, drag: drag, reviewDrag: reviewDrag,
-                       setOpen: setOpen, showMore: { more in if more == .done { doneLimit += 50 } else { closedLimit += 50 } })
+                       setOpen: setOpen, showMore: { more in if more == .done { doneLimit += 50 } else { closedLimit += 50 } }, managerAction: managerAction)
             // A goal dropped below the rows leaves its group (#375).
             .overlay {
                 if grouping == SidebarGrouping.status.rawValue, let local = model as? Coordinator {
@@ -178,11 +179,23 @@ struct SidebarGoalRow: View {
 
 /// Each discussion observes its own marks, so a reply only redraws its row.
 struct ManagerNavRow: View {
-    let model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
+    let id: String?
+    let action: (WorkspaceAction) -> Void
     var body: some View {
-        let projection = model.projection
-        DiscussionNavRow(title: "Goal manager", symbol: "sparkles", running: projection.managerRunning,
-                         unseen: projection.managerUnseen, inboxCount: projection.managerInboxCount)
+        let view = model.view
+        if let manager = view.goalManager(id) {
+            let multiple = view.goalManagers.count > 1
+            DiscussionNavRow(title: "Goal manager", symbol: "sparkles", running: manager.activeTurn != nil || view.hasBackgroundWork(manager),
+                             unseen: view.discussionForManager(manager.id)?.unseenAt != nil, inboxCount: view.managerInboxMessages(for: id).count,
+                             description: multiple ? view.managerDescription(manager.id) : nil)
+                .contentShape(Rectangle())
+                .contextMenu {
+                    ManagerMenu(model: model, manager: manager, clearBlocker: model.goalManagerClearBlocker(conversationID: id), clear: {
+                        model.ui.perform { try await model.clearGoalManager(requestID: nil, conversationID: manager.id) }
+                    }, action: action, sidebar: true)
+                }
+        }
     }
 }
 
@@ -201,6 +214,8 @@ struct DiscussionNavRow: View {
     let running: Bool
     let unseen: Bool
     var inboxCount = 0
+    var description: String?
+    private var fullTitle: String { title + (description.map { " (" + $0 + ")" } ?? "") }
     var body: some View {
         HStack(spacing: 0) {
             // Fit wide symbols inside the icon box and start the title in the goal column.
@@ -209,14 +224,16 @@ struct DiscussionNavRow: View {
                 .frame(width: 20)
                 .foregroundStyle(running ? theme.workingColor : theme.secondaryTextColor)
                 .overlay(alignment: .topTrailing) {
-                    if running {
+                    if running && description == nil {
                         Image(systemName: "play.fill").font(.system(size: 7, weight: .bold))
                             .foregroundStyle(theme.workingColor).offset(x: 3, y: -4)
                     }
                 }
                 .frame(width: NextGoalRow.titleInset, alignment: .leading)
             HStack(spacing: 4) {
-                Text(title).fontWeight(unseen || inboxCount > 0 ? .semibold : nil)
+                (Text(title) + Text(description.map { " (" + $0 + ")" } ?? "").foregroundColor(theme.secondaryTextColor))
+                    .lineLimit(1).truncationMode(.tail).fontWeight(unseen || inboxCount > 0 ? .semibold : nil)
+                if running && description != nil { ProgressView().controlSize(.mini) }
                 Spacer(minLength: 4)
                 if inboxCount > 0 {
                     Text(inboxCount > 99 ? "99+" : String(inboxCount)).font(.caption).monospacedDigit()
@@ -229,9 +246,9 @@ struct DiscussionNavRow: View {
             }
         }
         .frame(minHeight: 22)
-        .help(running ? title + " is working" : "")
+        .help(description == nil ? (running ? title + " is working" : "") : fullTitle)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(title)
+        .accessibilityLabel(fullTitle)
         .accessibilityValue((inboxCount > 0 ? "\(inboxCount) inbox messages waiting, " : "") + (unseen ? "Unread, " : "") + (running ? "Working" : ""))
     }
 }

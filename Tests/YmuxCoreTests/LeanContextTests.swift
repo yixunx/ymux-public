@@ -79,6 +79,25 @@ import YmuxProtocol
         XCTAssertTrue(text.contains("Only the human can close a top-level goal") || text.contains("only the human can close a top-level goal"))
     }
 
+    /// #508: a manager started with ymux_start_manager isn't told to return after routing, or how to
+    /// reorder goals, which it can't. Both keep the rules for workers and goals, and one rule on waiting.
+    func testTheGoalManagerAndASubordinateManagerGetTheirOwnInstructions() {
+        let front = Coordinator.instructions(for: session(manager: true, model: claude), routing: "Use the notes project.")
+        let sub = Coordinator.instructions(for: session(manager: true, model: claude) { $0.parentID = "front-id" }, routing: "Use the notes project.")
+        for part in ["You are the on-demand goal manager", "Once you have recorded or routed the request", "ymux_reorder_goals", "Use the notes project."] {
+            XCTAssertTrue(front.contains(part), part); XCTAssertFalse(sub.contains(part), part)
+        }
+        XCTAssertTrue(sub.contains("Your reporting manager ID is front-id"))
+        for text in [front, sub] {
+            for rule in ["Permission approvals belong to the user", "not execution permission approvals", "Never retire running or unresolved workers", "Never override newer human instructions",
+                         "a worker may use its own subagents when the user or skill authorizes them", "Do not start duplicate workers after creating a goal", "ymux_update_scheduled_goal", "ymux_create_host_goal",
+                         "All of these also wake the lead while the goal waits on the user"] {
+                XCTAssertTrue(text.contains(rule), rule)
+            }
+            XCTAssertEqual(text.components(separatedBy: "poll").count - 1, 1, "said once")
+        }
+    }
+
     func testEveryRoleThatCanPostAnAppHasTheGuide() {
         for s in [session(manager: true, model: codex), session(manager: true, goal: "G1", model: claude), quickChat(claude), quickChat(codex)] {
             XCTAssertTrue(names(s).contains("ymux_guide"), "\(s.isQuickChat) \(s.coordinatorGoalID ?? "manager")")

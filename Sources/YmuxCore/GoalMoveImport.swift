@@ -79,6 +79,7 @@ import YmuxProtocol
             }
         }.value
         let manifest = try readManifest(moveID)
+        guard !manifest.goals.contains(where: \.usesAgy), !manifest.sessions.contains(where: \.hasAgyHistory) else { throw YmuxError.message(AgyCatalog.noMove) }
         guard manifest.format == GoalMoveManifest.format else { throw YmuxError.message("This package's format (\(manifest.format)) is newer than this host's ymux. Update it first.") }
         guard let root = manifest.goals.first(where: { $0.id == manifest.rootGoalID }) else { throw YmuxError.message("The package has no goal") }
 
@@ -202,7 +203,7 @@ import YmuxProtocol
             return paths
         }
         let projects = root.isEmpty ? [] : probe.projects.filter { FileManager.default.fileExists(atPath: URL(fileURLWithPath: root).appendingPathComponent($0).path) }
-        let providers = AgentProvider.allCases.filter { canStartWork(provider: $0) }.map(\.rawValue)
+        let providers = AgentProvider.allCases.filter { $0 != .agy && canStartWork(provider: $0) }.map(\.rawValue)
         return HostAPI.MoveProbeResult(repositories: repositories, projects: projects, providers: providers, clonePaths: clonePaths, repositoryFolders: roots)
     }
     /// `move.import` from a client: the import runs on its own, and `move.status` says when it's done.
@@ -380,6 +381,7 @@ import YmuxProtocol
             try fm.copyItem(at: source, to: destination)
         }
         switch transcript.provider {
+        case .agy: throw YmuxError.message(AgyCatalog.noMove)
         case .pi:
             guard transcript.threadID == session.threadID else { throw YmuxError.message("Pi transcript belongs to a different conversation") }
             guard let file = transcript.files.first, HostAPI.MoveFile.isSafePath(file), file.hasPrefix("transcripts/" + session.id + "/") else { throw YmuxError.message("No Pi session file") }

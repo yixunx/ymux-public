@@ -47,7 +47,7 @@ final class TerminalSessionTests: XCTestCase {
             XCTAssertEqual(c.goalLedger(goal.id), ledger)
             let sent = object(reset["observed"])
             XCTAssertTrue(string(sent["developerInstructions"]).contains(goal.id))
-            XCTAssertTrue(string(sent["developerInstructions"]).contains("goal-owning agent"))
+            XCTAssertTrue(string(sent["developerInstructions"]).contains("You are the lead of goal"))
             XCTAssertTrue((sent["dynamicTools"] as? [Object] ?? []).contains { string($0["name"]) == "ymux_read_goal_ledger" })
             // #400: a new Codex thread's ymux_update_goal has action_choices, and its instructions say when to use it.
             let update = (sent["dynamicTools"] as? [Object] ?? []).first { string($0["name"]) == "ymux_update_goal" }

@@ -160,7 +160,7 @@ public struct HumanActionCompletion: Codable, Identifiable, Equatable {
     /// The on-demand manager changes one complete sibling/priority group at a time.
     /// Snapshot comparison protects newer user ordering and group membership.
     func reorderGoals(managerID: String, args: Object) throws -> Object {
-        guard topManager?.id == managerID else { throw YmuxError.message("Only the top-level goal manager can reorder goals") }
+        guard view.goalManager(managerID) != nil else { throw YmuxError.message("Only the top-level goal manager can reorder goals") }
         guard let desired = args["goal_ids"] as? [String], let expected = args["expected_order"] as? [String],
               desired.count >= 2, Set(desired).count == desired.count,
               Set(expected).count == expected.count, Set(expected) == Set(desired),

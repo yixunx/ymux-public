@@ -91,6 +91,96 @@ import YmuxProtocol
         XCTAssertEqual(kept?.entries.map(\.markdown), ["Fresh start"]); XCTAssertEqual(kept?.clears, 1)
     }
 
+    func testConversationListSelectionDiscussionEventsAndClose() async throws {
+        let (c, service, oldest) = try await fixture()
+        defer { c.client.disconnect() }
+        c.state.settings.modelCatalog = ModelCapability.codex([
+            ["model": "fixture", "displayName": "Fixture", "supportedReasoningEfforts": [["reasoningEffort": "high"]], "defaultReasoningEffort": "high", "isDefault": true]
+        ])
+        c.recordDiscussionUserMessage(oldest, text: "First manager")
+        let phone = try await connected(service), otherPhone = try await connected(service)
+        try await phone.newManagerConversation()
+        let created = await phone.manager
+        let second = try XCTUnwrap(created?.sessionID)
+        XCTAssertNotEqual(second, oldest)
+        XCTAssertEqual(created?.description, "New conversation")
+        XCTAssertEqual(service.managerStates().map(\.sessionID), [oldest, second])
+        try await phone.newManagerConversation()
+        XCTAssertEqual(c.view.goalManagers.count, 2)
+        let request = UUID().uuidString
+        let png = Self.png()
+        let message = HostAPI.ManagerMessage(text: "Second manager", requestID: request, attachments: [.init(data: png)], conversationID: second)
+        await phone.send(.messageManager(message))
+        let result = try await outcome(phone, request)
+        guard case .done? = result else { return XCTFail("First message to a new conversation failed: " + String(describing: result)) }
+        try await until("targeted entry") { await phone.managerThread?.entries.first?.id == request }
+        try await until("updated list") { await otherPhone.managers.last?.total == 1 }
+        let entry = try XCTUnwrap(c.view.discussionForManager(second)?.entries.last)
+        let file = try XCTUnwrap(LedgerMarkdown.attachmentTargets(in: entry.body).first)
+        let bytes = try await phone.managerAttachment(path: file, conversationID: second)
+        XCTAssertEqual(bytes, png)
+        XCTAssertThrowsError(try service.managerAttachment(.init(path: file)))
+        XCTAssertEqual(try service.managerDiscussion(.init()).entries.map(\.markdown), ["First manager"])
+        XCTAssertEqual(try service.managerDiscussion(.init(conversationID: second)).entries.map(\.id), [request])
+        XCTAssertEqual(try service.managerResult(nil).manager?.sessionID, oldest)
+        let other = await otherPhone.managerThread
+        XCTAssertEqual(other?.entries.map(\.markdown), ["First manager"])
+        c.recordDiscussionUserMessage(oldest, text: "Only on first")
+        c.objectWillChange.send()
+        try await until("default changed") { await otherPhone.managerThread?.entries.count == 2 }
+        let selected = await phone.managerThread
+        XCTAssertEqual(selected?.entries.map(\.id), [request])
+        c.state.sessions[1].activeTurn = nil; c.state.sessions[1].activity = "Idle"
+        try await otherPhone.loadManager(conversationID: second)
+        try await phone.closeManagerConversation(second)
+        try await until("other phone closes") { await otherPhone.managerThread?.sessionID == oldest }
+        XCTAssertThrowsError(try service.managerDiscussion(.init(conversationID: second)))
+        XCTAssertEqual(service.managerStates().map(\.sessionID), [oldest])
+        let back = await phone.managerThread
+        XCTAssertEqual(back?.entries.map(\.markdown), ["Only on first", "First manager"])
+    }
+
+    func testOldPhoneRetryDoesNotReachAnotherOpenManagerOrTheNextDefault() async throws {
+        let (c, service, first) = try await fixture()
+        defer { c.client.disconnect() }
+        let message = HostAPI.ManagerMessage(text: "Only once", requestID: UUID().uuidString)
+        let sent = try await service.messageManager(message)
+        XCTAssertFalse(sent.duplicate)
+        c.client.onNotification?("turn/completed", ["threadId": "manager-thread", "turn": ["id": "fixture-turn", "status": "completed", "items": []]])
+        let second = try c.newManagerConversation()
+        let addressed = try await service.messageManager(.init(text: message.text, requestID: message.requestID, conversationID: second))
+        XCTAssertTrue(addressed.duplicate)
+        XCTAssertTrue(c.view.discussionForManager(second)?.entries.isEmpty == true)
+        try await c.closeManagerConversation(first)
+        let retry = try await service.messageManager(message)
+        XCTAssertTrue(retry.duplicate)
+        XCTAssertEqual(retry.entryID, sent.entryID)
+        XCTAssertEqual(c.topManager?.id, second)
+        XCTAssertTrue(c.managerDiscussion.isEmpty)
+        let database = c.directory.appendingPathComponent("retry.sqlite")
+        try Store(url: database).save(c.state)
+        c.state = try Store(url: database).load()
+        let afterRestart = try await service.messageManager(message)
+        XCTAssertTrue(afterRestart.duplicate)
+        XCTAssertTrue(c.managerDiscussion.isEmpty)
+        XCTAssertEqual(c.state.receipts.filter { $0.operation == "turn/start" }.count, 1)
+    }
+
+    func testRepeatedTargetlessCloseDoesNotCloseTheSuccessor() async throws {
+        let (c, service, first) = try await fixture()
+        defer { c.client.disconnect() }
+        c.recordDiscussionUserMessage(first, text: "First")
+        let second = try c.newManagerConversation()
+        c.recordDiscussionUserMessage(second, text: "Second")
+        let third = try c.newManagerConversation()
+        let p = HostAPI.ManagerMutation(requestID: UUID().uuidString)
+        let once = try await service.managerMutation(p, close: true)
+        let again = try await service.managerMutation(p, close: true)
+        XCTAssertEqual(once, again)
+        XCTAssertEqual(service.managerStates().map(\.sessionID), [second, third])
+        XCTAssertEqual(try service.managerDiscussion(.init()).entries.first?.markdown, "Second")
+    }
+
     /// A PNG header with the given size; the host checks only the header.
     private static func png(width: UInt32 = 2, height: UInt32 = 3, tail: String = "rest of a picture") -> Data {
         var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13]) + Data("IHDR".utf8)

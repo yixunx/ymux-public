@@ -62,7 +62,7 @@ extension HostService {
     func restartRole(_ s: Session) -> String {
         let goals = model.state.goals ?? []
         func title(_ id: String?) -> String? { id.flatMap { id in goals.first { $0.id == id }?.title } }
-        if model.topManager?.id == s.id { return "Goal manager" }
+        if s.isGoalManager { return "Goal manager" }
         if let goal = title(s.coordinatorGoalID) { return "Lead of “\(goal)”" }
         if let goal = title(s.sideChatGoalID) { return "Side chat on “\(goal)”" }
         if let goal = title(s.goalID) { return "Worker on “\(goal)”" }

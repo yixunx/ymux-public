@@ -300,7 +300,13 @@ final class GoalLedgerTests: XCTestCase {
         let (c, root, manager, goal) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
         let foreign = Session(projectID: "foreign", title: "Other", workspace: root.path, manager: true)
         c.state.sessions.append(foreign)
-        XCTAssertThrowsError(try c.goalLedgerPage(goal.id, managerID: foreign.id))
+        // All open root conversations see the same goals. A subordinate manager
+        // outside this goal still cannot read its ledger.
+        XCTAssertNoThrow(try c.goalLedgerPage(goal.id, managerID: foreign.id))
+        var subordinate = Session(projectID: "foreign", title: "Subordinate", workspace: root.path, manager: true)
+        subordinate.parentID = foreign.id
+        c.state.sessions.append(subordinate)
+        XCTAssertThrowsError(try c.goalLedgerPage(goal.id, managerID: subordinate.id))
         for n in 0..<12 { try c.sendGoalMessage(goal.id, text: "Message \(n)") }
         // No cursor: the newest page, oldest first within it (#237).
         func bodies(_ page: Object) -> [String] { (page["entries"] as? [Object] ?? []).map { string($0["markdown"]) } }

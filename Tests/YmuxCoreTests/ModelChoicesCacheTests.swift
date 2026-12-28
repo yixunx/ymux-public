@@ -8,7 +8,7 @@ final class ModelChoicesCacheTests: XCTestCase {
     private func previousResult(_ settings: Settings) -> [ModelChoice] {
         var choices = (settings.modelCatalog ?? []).flatMap(\.choices)
         if let disabled = settings.clientModels?.disabled { choices.removeAll { disabled.contains($0) } }
-        guard let allowed = settings.allowedModels else { return choices.filter { $0.provider != .pi } }
+        guard let allowed = settings.allowedModels else { return choices.filter { $0.provider != .pi && $0.provider != .agy } }
         return choices.filter { allowed.contains($0) }
     }
 

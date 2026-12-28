@@ -30,6 +30,7 @@ struct SidebarOutline: NSViewRepresentable {
     let setOpen: (SidebarSection, Bool) -> Void
     /// Done's and Closed runs' Show more.
     let showMore: (SidebarMore) -> Void
+    var managerAction: (WorkspaceAction) -> Void = { _ in }
 
     func makeCoordinator() -> SidebarOutlineController { SidebarOutlineController() }
     func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
@@ -69,7 +70,7 @@ struct SidebarSectionState: Equatable {
 enum SidebarRow: Equatable {
     /// The top buttons, in one row of their own (#489).
     case navigation(SidebarNavSpec)
-    case manager, quickChat
+    case manager, managerConversation(String), quickChat
     /// A question from an agent outside any goal.
     case question(Session.Ref)
     case header(SidebarHeader)
@@ -82,6 +83,7 @@ enum SidebarRow: Equatable {
     var destination: Destination? {
         switch self {
         case .manager: return .manager
+        case .managerConversation(let id): return .managerConversation(id)
         case .quickChat: return .quickChat
         case .goal(let goal): return .goal(goal.id)
         case .review(let review): return .review(goal: review.goalID, guide: review.review.id)
@@ -210,7 +212,9 @@ struct SidebarSpec {
     func specs() -> [SidebarSpec] {
         let projection = model.projection
         var specs = [SidebarSpec(id: "navigation", row: .navigation(SidebarNavSpec(selected: selected)))]
-        if projection.hasTopManager { specs.append(SidebarSpec(id: "nav:manager", row: .manager)) }
+        for (index, id) in projection.managerIDs.enumerated() {
+            specs.append(SidebarSpec(id: "nav:manager:" + id, row: index == 0 ? .manager : .managerConversation(id)))
+        }
         specs.append(SidebarSpec(id: "nav:quickChat", row: .quickChat))
         if !projection.unfiledInputSessions.isEmpty {
             specs.append(header(.questions, nil, .collapsible("questions"),
@@ -739,7 +743,7 @@ struct SidebarSpec {
         guard let item = item as? SidebarOutlineItem else { return Self.minimumRowHeight }
         switch item.row {
         case .header: return Self.headerHeight
-        case .manager, .quickChat: return 30
+        case .manager, .managerConversation, .quickChat: return 30
         case .review, .emptyGroup, .showMore: return Self.minimumRowHeight
         case .goal, .question, .navigation: return measure(item)
         }
@@ -853,8 +857,9 @@ struct SidebarSpec {
         case .navigation(let spec):
             guard let grid = navigationGrid(spec) else { return AnyView(EmptyView()) }
             body = AnyView(grid)
-        case .manager:
-            body = AnyView(ManagerNavRow(model: inputs.model).sidebarCaptureID("dest:manager"))
+        case .manager, .managerConversation:
+            let id = item.row.destination?.managerID ?? inputs.model.view.topManager?.id
+            body = AnyView(ManagerNavRow(model: inputs.model, id: id, action: inputs.managerAction).sidebarCaptureID("dest:manager"))
         case .quickChat:
             body = AnyView(QuickChatNavRow(model: inputs.model).sidebarCaptureID("dest:quickChat")
                 .help("A goal-free agent for quick questions"))

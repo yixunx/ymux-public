@@ -52,7 +52,9 @@ import YmuxProtocol
     var reviewLinkNotice: String?
     @ObservationIgnored private var reviewLinkRequest: Task<Void, Never>?
     /// The Mac's goal manager and its discussion (feature `managerDiscussion`, #280).
+    private(set) var managers: [HostAPI.ManagerState] = []
     private(set) var manager: HostAPI.ManagerState?
+    var managerConversationID: String? { supports(.managerConversations) ? manager?.sessionID : nil }
     private(set) var managerThread: HostClient.ManagerThread?
     /// The ymux version the Mac runs, as it last said hello.
     private(set) var macVersion: String?
@@ -152,6 +154,8 @@ import YmuxProtocol
         if let hello = s.hello, Set(hello.features ?? []) != features { features = Set(hello.features ?? []) }
         if s.hello != nil, !knowsFeatures { knowsFeatures = true }
         if s.scheduledGoals != scheduledGoals { scheduledGoals = s.scheduledGoals }
+        let conversations = s.managers ?? s.manager.map { [$0] } ?? []
+        if managers != conversations { managers = conversations }
         if s.manager != manager { manager = s.manager }
         if s.managerThread != managerThread { managerThread = s.managerThread }
         if !s.projects.isEmpty { projects = s.projects }
@@ -186,7 +190,7 @@ import YmuxProtocol
             let old = client; Task { await old.disconnect() }
             client = HostClient(); watchClient(); images.clear()
             goals = []; goalMentions = GoalMentionIndex(); groups = nil; details = [:]; discussions = [:]; queue = []; outcomes = [:]; sent = [:]; updatedAt = nil; hostName = new.name
-            scheduledGoals = nil; scheduleRuns = [:]; features = []; knowsFeatures = false; manager = nil; managerThread = nil
+            scheduledGoals = nil; scheduleRuns = [:]; features = []; knowsFeatures = false; managers = []; manager = nil; managerThread = nil
             restart = nil; macVersion = nil; inlineAppWrites = [:]; triggers = nil; triggerMarks = nil
         }
         connection = .offline(nil)
@@ -197,7 +201,7 @@ import YmuxProtocol
         keychain.delete(); store.delete(); images.clear()
         pairing = nil; client = HostClient(); watchClient()
         goals = []; goalMentions = GoalMentionIndex(); groups = nil; details = [:]; discussions = [:]; queue = []; outcomes = [:]; sent = [:]; updatedAt = nil; hostName = nil
-        scheduledGoals = nil; scheduleRuns = [:]; features = []; knowsFeatures = false; manager = nil; managerThread = nil
+        scheduledGoals = nil; scheduleRuns = [:]; features = []; knowsFeatures = false; managers = []; manager = nil; managerThread = nil
         restart = nil; macVersion = nil; restartWatch?.cancel(); inlineAppWrites = [:]; triggers = nil; triggerMarks = nil
         connection = .unpaired
     }
@@ -337,7 +341,10 @@ import YmuxProtocol
     }
     private func fetch(goalID: String, path: String) -> @Sendable () async throws -> Data {
         let client = self.client
-        if goalID == AttachmentImages.manager { return { try await client.managerAttachment(path: path) } }
+        if goalID == AttachmentImages.manager {
+            let id = managerConversationID
+            return { try await client.managerAttachment(path: path, conversationID: id) }
+        }
         return { try await client.attachment(goalID: goalID, path: path) }
     }
     /// Move to Background or out of it (#279), as the Mac's goal menu.
@@ -518,7 +525,18 @@ import YmuxProtocol
 
     /// Reads the goal manager and its newest posts again (the Manager tab appearing).
     func loadManager() async {
-        if connection == .connected { try? await client.loadManager() }
+        if connection == .connected { try? await client.loadManager(conversationID: managerConversationID) }
+        await pull()
+    }
+    enum ConversationAction { case open(String), new, close(String) }
+
+    func changeConversation(_ action: ConversationAction) async throws {
+        guard connection == .connected else { throw HostAPI.Failure(.rejected, "Connect to your Mac to change conversations.") }
+        switch action {
+        case .new: try await client.newManagerConversation()
+        case .open(let id): try await client.loadManager(conversationID: id)
+        case .close(let id): try await client.closeManagerConversation(id)
+        }
         await pull()
     }
     func loadOlderManagerEntries() async {
@@ -535,7 +553,7 @@ import YmuxProtocol
     struct ComposerInsert: Equatable { let target: String; let text: String; let id = UUID() }
     func inlineAppSnapshot(_ ref: InlineApp.Ref, snapshot: String) async throws -> Data {
         let client = self.client
-        if ref.surface == .manager { return try await client.managerAttachment(path: snapshot) }
+        if ref.surface == .manager { return try await client.managerAttachment(path: snapshot, conversationID: managerConversationID) }
         return try await client.attachment(goalID: ref.surface.goalID, path: snapshot)
     }
     /// The card reads only whether state exists. It never interprets the app's JSON.
@@ -575,13 +593,24 @@ import YmuxProtocol
     /// A message to the goal manager: a new turn, or steering while it works. Queued offline.
     /// `images` are PNG bytes (feature `manager.attachments`, #325); the Mac stores them in the
     /// goal manager's folder and links them under the text, as for a goal reply.
-    func messageManager(_ text: String, images: [Data] = []) async {
-        await send(.messageManager(HostAPI.ManagerMessage(text: text, requestID: UUID().uuidString, attachments: Self.attachments(images))))
+    func messageManager(_ text: String, images: [Data] = [], conversationID: String? = nil) async {
+        await send(.messageManager(HostAPI.ManagerMessage(text: text, requestID: UUID().uuidString, attachments: Self.attachments(images), conversationID: conversationID ?? managerConversationID)))
     }
-    private var startingManagerClear = false
+    private var startingManagerClears: Set<String> = []
+    func showsManagerCommand(_ command: HostClient.Command) -> Bool {
+        let id: String?
+        switch command {
+        case .messageManager(let p): id = p.conversationID
+        case .clearManager(let p): id = p.conversationID
+        default: return false
+        }
+        // Keep a refused message visible after its conversation was closed on the Mac.
+        if let id, managers.contains(where: { $0.sessionID == id }) { return id == manager?.sessionID }
+        return manager?.sessionID == managers.first?.sessionID
+    }
     var managerClearPending: Bool {
-        startingManagerClear || queue.contains { command in
-            if case .clearManager = command { return true }
+        startingManagerClears.contains(managerConversationID ?? "") || queue.contains { command in
+            if case .clearManager = command { return showsManagerCommand(command) }
             return false
         }
     }
@@ -599,17 +628,18 @@ import YmuxProtocol
     func clearManager() throws -> String {
         if let blocker = managerClearBlocker { throw HostAPI.Failure(.rejected, blocker) }
         let id = UUID().uuidString
-        startingManagerClear = true
+        let target = managerConversationID
+        startingManagerClears.insert(target ?? "")
         Task {
-            defer { startingManagerClear = false }
-            await send(.clearManager(HostAPI.ManagerClear(requestID: id)))
+            defer { startingManagerClears.remove(target ?? "") }
+            await send(.clearManager(HostAPI.ManagerClear(requestID: id, conversationID: target)))
         }
         return id
     }
     /// Goal manager commands the Mac refused, so their text isn't lost.
     var refusedManagerCommands: [(HostClient.Command, String)] {
         sent.values.compactMap { command in
-            guard command.isManager, case .failed(let failure)? = outcomes[command.requestID] else { return nil }
+            guard showsManagerCommand(command), case .failed(let failure)? = outcomes[command.requestID] else { return nil }
             return (command, failure.message)
         }
     }

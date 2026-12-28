@@ -43,7 +43,7 @@ final class ClaudeCheckpointTests: XCTestCase {
             XCTAssertEqual(c.goalLedger(goal.id), ledger)
             XCTAssertEqual(c.state.goals?[0].humanActions, ["Review the result"])
             XCTAssertTrue(string(response["context"]).contains(goal.id))
-            XCTAssertTrue(string(response["context"]).contains("goal-owning agent"))
+            XCTAssertTrue(string(response["context"]).contains("You are the lead of goal"))
         }
         let restored = try Coordinator(directory: dir)
         let owner = try XCTUnwrap(restored.state.sessions.first { $0.id == sessionID })

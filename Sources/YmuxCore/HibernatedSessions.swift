@@ -107,6 +107,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
         if s.isSideChat { role = .other("Side chats stay running.") }
         else if s.isQuickChat || s.isStandalone { role = .other("Quick chats and standalone agents stay running.") }
         else if s.id == topManager?.id { role = .other("The goal manager stays running.") }
+        else if s.isGoalManager { role = .manager }
         else if let goal, s.coordinatorGoalID == goal.id, view.isGoalOwner(s, of: goal), goal.automaticOwner == true { role = .lead }
         else if !s.manager, s.coordinatorGoalID == nil, goal != nil { role = .worker }
         else { role = .other("It's neither a goal's lead nor a worker of one.") }
@@ -121,20 +122,22 @@ struct CannotWake: LocalizedError, NothingDelivered {
         let input = terminalInputs[id].flatMap { input in started.map { $0 <= input } ?? true ? input : nil }
         let receipt = state.receipts.last { $0.sessionID == id }?.time
         let used = [s.updatedAt, started, input, receipt, turnStartedAt[id]].compactMap { $0 }.max() ?? now
+        let agy = agySessions[id]
         return HibernationFacts(
             now: now, turnedOn: state.settings.hibernatesIdleAgents, thisHostHibernates: hibernatesOnThisHost, provider: s.provider,
             live: !s.archived && !s.isHistoryOnly && !s.threadID.isEmpty, role: role, goal: goal.map { hibernationFacts($0) },
             moving: movingMark(ofSession: id) != nil || goal?.move != nil,
             connected: claudeReady.contains(id) && now.timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10,
             canHold: claudePluginFeatures[id]?.contains("quiesce") == true,
-            idle: s.activity == "Idle" && s.activeTurn == nil && !claudeStartingTurns.contains(id),
+            idle: s.activity == "Idle" && s.activeTurn == nil && !claudeStartingTurns.contains(id)
+                && (s.provider != .agy || (agy?.idle == true && agy?.approval == false && UUID(uuidString: s.threadID) != nil)),
             lastTurn: s.reportedTurnID == nil ? .none : ["completed": .completed, "failed": .failed][s.reportedTurnStatus ?? ""] ?? .unfinished,
-            work: claudeSessionWork(id, now: now), canListSchedules: claudePluginFeatures[id]?.contains("cronList") == true,
+            work: s.provider == .agy ? .none : claudeSessionWork(id, now: now), canListSchedules: claudePluginFeatures[id]?.contains("cronList") == true,
             permissionMode: { if case .known = knownClaudePermissionMode(s) { return knownClaudePermissionMode(s) }; return .toRead }(),
             question: attention.contains { $0.sessionID == id }, dispatching: dispatching,
             waitingForInbox: inboxWaits[id] != nil || waitingSessionIDs.contains(id),
-            toolsRunning: (executingTools[id] ?? 0) > 0 || claudeToolTasks.contains { $0.hasPrefix("claude:\(s.threadID):") },
-            commandsPending: claudeCommands[id]?.isEmpty == false || claudeCheckpoints[id] != nil,
+            toolsRunning: (executingTools[id] ?? 0) > 0 || claudeToolTasks.contains { $0.hasPrefix("\(s.provider.rawValue):\(s.threadID):") },
+            commandsPending: claudeCommands[id]?.isEmpty == false || claudeCheckpoints[id] != nil || agy?.pendingSteer != nil || agy?.pendingPaste != nil,
             externalTerminal: externalTerminalIsOpen(id) || s.terminalPID != nil, restoring: restoringSessionIDs.contains(id),
             undelivered: undelivered, restarting: restartingAgents.contains(id), queued: claudeQueued[id] != nil, lastUsed: used, lastViewed: hibernation.lastViewed[id], lastInput: input, lastTurnStart: turnStartedAt[id],
             viewed: viewedTerminals.map { $0().contains(id) } ?? true)
@@ -157,7 +160,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
     }
     /// For `ymux_inspect_session`.
     func hibernationInfo(_ s: Session) -> Any {
-        guard s.provider == .claude else { return NSNull() }
+        guard s.provider.supportsHibernation else { return NSNull() }
         if s.isHibernated, let since = s.hibernatedAt {
             var info: Object = ["since": ISO8601DateFormatter().string(from: since), "note": "Its process is stopped to free memory. It's resumed for a message, an instruction or its goal's next update, and those aren't lost."]
             if let problem = hibernation.failures[s.id]?.reason { info["resume_problem"] = problem }
@@ -182,7 +185,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
         for (id, refused) in hibernation.refused where refused.history?.changed ?? false { hibernationRecheck(id) }
         guard hibernatesOnThisHost, state.settings.hibernatesIdleAgents, hibernation.stopping.isEmpty, hibernation.exiting.isEmpty, lingeringProcesses().isEmpty else { return }
         var candidates: [(id: String, lastActive: Date)] = []
-        for s in state.sessions where s.provider == .claude && !s.archived && !s.isHibernated {
+        for s in state.sessions where s.provider.supportsHibernation && !s.archived && !s.isHibernated {
             let facts = hibernationFacts(s, now: now), blockers = HibernationPolicy.blockers(facts)
             if let first = blockers.first {
                 // Only what keeps one of the agents this is for from being hibernated is worth a line.
@@ -227,6 +230,22 @@ struct CannotWake: LocalizedError, NothingDelivered {
         }
         guard let before = state.sessions.first(where: { $0.id == id }) else { return blocker() }
         if let blocker = blocker() { return blocker }
+        if before.provider == .agy {
+            // No plugin quiesce operation. Check the idle status, queues and
+            // editor in the same main-actor turn as saving and hanging up.
+            guard let screen = terminals?.activeScreenText(id), AgyInput.hasDraft(screen) == false else {
+                return HibernationBlocker(.draft, "Antigravity's input box may contain a draft.")
+            }
+            guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { return blocker() }
+            state.sessions[i].hibernatedAt = Date()
+            do { try persist("session.hibernated") }
+            catch {
+                state.sessions[i] = before
+                return HibernationBlocker(.stopping, "ymux couldn't save that: " + error.localizedDescription)
+            }
+            hangUpHibernatingAgent(before)
+            return nil
+        }
         let (files, history, stamp) = await hibernationFiles(before)
         hibernation.read[id] = stamp
         if let blocker = files ?? blocker() { return blocker }
@@ -257,11 +276,15 @@ struct CannotWake: LocalizedError, NothingDelivered {
             try? await releaseClaudeQuiesce(id)
             return refusal
         }
+        hangUpHibernatingAgent(current)
+        return nil
+    }
+    private func hangUpHibernatingAgent(_ current: Session) {
+        let id = current.id
         hibernation.exiting[id] = Set(runningAgentProcesses(current))
         // Its exit is expected, so it stays Idle (as when a finished goal's terminals close).
         parkingTerminals.insert(id); terminals?.hangUp(id); parkingTerminals.remove(id)
         hibernation.loggedBlocker[id] = nil
-        return nil
     }
     /// What `Stop` said the mode is, while it holds.
     private func stopMode(_ s: Session) -> String? { if case .known(let mode) = knownClaudePermissionMode(s) { return mode }; return nil }
@@ -288,7 +311,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
     }
     /// After a SIGHUP exit Claude Code's last row is the mode it ended in; that's the one it's woken in.
     private func noteModeAtExit(_ id: String) async {
-        guard let s = state.sessions.first(where: { $0.id == id }), s.isHibernated else { return }
+        guard let s = state.sessions.first(where: { $0.id == id }), s.provider == .claude, s.isHibernated else { return }
         let thread = s.threadID, workspace = s.workspace, projects = claudeProjectsDirectory
         let reading = await Task.detached(priority: .utility) { Self.claudeTranscriptURL(threadID: thread, workspace: workspace, projects: projects).flatMap { ClaudeModeHistory.last(in: $0, thread: thread) } }.value
         guard let reading, !reading.changing, let i = state.sessions.firstIndex(where: { $0.id == id }), state.sessions[i].isHibernated,
@@ -459,7 +482,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
             try await waitForFullWake(id)
             try ensureSessionNotMoving(id)
             guard let s = state.sessions.first(where: { $0.id == id }), s.isHibernated else { return }
-            guard claudeNativeTranscript(s.threadID) != nil else { throw CannotWake(message: goneMessage(s)) }
+            guard s.provider != .claude || claudeNativeTranscript(s.threadID) != nil else { throw CannotWake(message: goneMessage(s)) }
             // Its earlier start's process runs and never connected: waiting for it again can't help (#405).
             if claudeNotConnected.contains(id) { throw ClaudeNotConnected(message: claudeStartProblems[id] ?? Self.notConnectedMessage(s)) }
             try await ensureTerminalCLI(id)
@@ -518,7 +541,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
     /// it. Nothing is asked of the agent, which hibernates again later. One at a time.
     private func keepHibernatedConversations(now: Date) {
         guard hibernation.wakes.isEmpty else { return }
-        let old = state.sessions.filter { $0.isHibernated && !isOnFinishedGoal($0) && now.timeIntervalSince($0.hibernatedAt ?? now) > HibernationPolicy.keepAlive && movingMark(ofSession: $0.id) == nil }
+        let old = state.sessions.filter { $0.provider == .claude && $0.isHibernated && !isOnFinishedGoal($0) && now.timeIntervalSince($0.hibernatedAt ?? now) > HibernationPolicy.keepAlive && movingMark(ofSession: $0.id) == nil }
         if let next = old.first(where: { wakeProblem($0.id, now: now) == nil }) { requestWake(next.id, for: .keepAlive, now: now) }
     }
 

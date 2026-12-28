@@ -2,6 +2,7 @@
 import CryptoKit
 #endif
 import Foundation
+import YmuxPrompts
 
 /// Claude never connected, so nothing queued for it was delivered.
 struct ClaudeNotConnected: LocalizedError, NothingDelivered {
@@ -52,7 +53,8 @@ extension Coordinator {
             if claudeTransport == nil { claudeTransport = transport } else { transport.stop() }
         }
         if claudePlugins[session.id] == nil {
-            if session.provider == .pi {
+            if session.provider == .agy { try await prepareAgy(session) }
+            else if session.provider == .pi {
                 if let problem = providerProblem(.pi) { throw YmuxError.message(problem) }
                 let executable = piExecutable, environment = await loadTerminalEnvironment()
                 _ = try await Task.detached { try PiCatalog.version(executable: executable, environment: environment) }.value
@@ -150,15 +152,17 @@ extension Coordinator {
         let start = Date(), deadline = start.addingTimeInterval(timeout)
         while Date() < deadline {
             if claudeReady.contains(id), Date().timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10 { claudeStartProblems[id] = nil; claudeNotConnected.remove(id); return }
+            if let failure = agySessions[id]?.failure { claudeStartProblems[id] = failure; throw ClaudeNotConnected(message: failure) }
             if let failure = claudeLaunchFailures.removeValue(forKey: id) { claudeStartProblems[id] = nil; throw ClaudeNotConnected(message: failure, exited: true) }
             // Normally it connects within a few seconds. Login or workspace trust is named only once its
             // terminal shows that dialog (#405): a guess sent people to the wrong fix.
-            if Date().timeIntervalSince(start) > 8, let dialog = ClaudeStartDialog.seen(on: terminals.screenText(id)) {
+            if s.provider != .agy, Date().timeIntervalSince(start) > 8, let dialog = ClaudeStartDialog.seen(on: terminals.screenText(id)) {
                 let message = dialog.message(s)
                 if claudeStartProblems[id] != message { claudeStartProblems[id] = message }
             }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
+        if s.provider == .agy { throw ClaudeNotConnected(message: "Antigravity didn’t report an idle conversation and connected ymux tools in time. Check the session terminal and run agy login in a terminal if signed out.") }
         if let dialog = ClaudeStartDialog.seen(on: terminals.screenText(id)) { claudeStartProblems[id] = dialog.message(s); throw ClaudeNotConnected(message: dialog.message(s)) }
         // Its process runs on and nothing reaches it: only a restart helps (#405), which the watchdog
         // does by itself (#406), so the goal asks nothing of the user.
@@ -202,7 +206,8 @@ extension Coordinator {
         // The handoff is set before the conversation's first prompt (a model change, or a goal's move to
         // this host, which starts with no record of what the conversation holds), so it doesn't change here.
         let text = currentInstructions(session)
-            + (session.provider == .pi ? "\n\nPi has no native background-task reporting to ymux. Keep commands in the current turn; do not invent background tasks or expect a task completion to wake a later turn." : "")
+            + (session.provider == .pi ? "\n\n" + Prompt.pi.text() : "")
+            + (session.provider == .agy ? "\n\n" + Prompt.agy.text() : "")
             + (session.handoffContext.map { "\n\n" + $0 } ?? "")
         return (text, observesApplicationContext(session) ? applicationContextParts(session) : nil)
     }
@@ -214,7 +219,8 @@ extension Coordinator {
             fields["contextParts"] = String(decoding: data, as: UTF8.self)
         }
         // Goes with this prompt only; what the conversation holds stays the same (#464).
-        if let inbox = managerInboxPrompt(session) { fields["promptContext"] = inbox }
+        let notes = [managerInboxPrompt(session), otherManagerContext(session)].compactMap { $0 }
+        if !notes.isEmpty { fields["promptContext"] = notes.joined(separator: "\n\n") }
         return fields
     }
     func piToolCatalog(_ session: Session, reported: String?) -> Object {
@@ -243,10 +249,15 @@ extension Coordinator {
               case let current = state.sessions[index], !current.archived, current.provider == before.provider, current.threadID == before.threadID else {
             throw YmuxError.message("This terminal CLI connection is no longer active")
         }
+        if ["poll", "next-step-mail", "result"].contains(operation), confirmClaudeInput(index, body) {
+            do { try persist("claude.input_received") }
+            catch { state.sessions[index] = current; throw error }
+        }
         var session = state.sessions[index]
         claudeHeartbeats[id] = Date()
         if body["starting"] as? Bool == true { noteClaudeTurnStarting(id) }
         switch operation {
+        case "agy-tools", "agy-linked", "agy-status", "agy-hook": return try await agyRequest(index, operation: operation, body: body)
         case "ready":
             if session.provider == .pi, string(body["threadId"]) != session.threadID,
                ["new", "resume", "fork"].contains(string(body["reason"])), !string(body["threadId"]).isEmpty {
@@ -364,7 +375,7 @@ extension Coordinator {
             if let output = body["output"] as? String, session.activeTurn != nil, !output.isEmpty { streamOutput(index, output) }
             var response: Object = ["configuration": claudeConfiguration(session)]
             if session.provider == .pi { response.merge(piToolCatalog(state.sessions[index], reported: body["toolRevision"] as? String)) { _, new in new } }
-            if let command = claudeCommands[id]?.first { response["command"] = command }
+            if session.provider != .agy, let command = claudeCommands[id]?.first { response["command"] = command }
             return response
         case "ack":
             let commandID = string(body["id"])
@@ -508,6 +519,7 @@ extension Coordinator {
             }
             return [:]
         case "next-step-mail":
+            if session.isGoalManager || session.isQuickChat || session.isSideChat { return offerClaudeInput(id, body) }
             guard string(body["threadId"]) == session.threadID, let text = claudeNextStepMail(session) else { return [:] }
             return ["text": text]
         case "denied-call", "denied-call-ran": return claudeDeniedCall(session, operation: operation, body: body)
@@ -516,6 +528,13 @@ extension Coordinator {
             if attention.contains(where: { $0.id == key }) { attention.removeAll { $0.id == key }; saveUI() }
             return [:]
         case "tool":
+            if session.provider == .agy {
+                let name = string(body["name"])
+                guard agySessions[id]?.tools.contains(where: { string($0["name"]) == name }) == true,
+                      Self.dynamicTools(for: session, localTasks: offersLocalTasks).contains(where: { string($0["name"]) == name }) else {
+                    throw YmuxError.message("This tool is not available to this Antigravity session.")
+                }
+            }
             let callID = string(body["id"])
             guard !callID.isEmpty else { throw YmuxError.message("Claude tool call has no identity") }
             let key = "\(session.provider.rawValue):\(session.threadID):\(callID)"
@@ -533,17 +552,24 @@ extension Coordinator {
             }
             return [:]
         case "tool-abort":
-            guard session.provider == .pi else { throw YmuxError.message("Unsupported operation") }
-            finishInboxWait(id, reason: "Pi aborted this tool call")
+            guard [.pi, .agy].contains(session.provider) else { throw YmuxError.message("Unsupported operation") }
+            finishInboxWait(id, reason: "\(session.provider.title) aborted this tool call")
             return [:]
         case "result":
             // Long poll: the plugin's hook budget excludes requests in flight (#125).
             let key = "\(session.provider.rawValue):\(session.threadID):\(string(body["id"]))"
             let deadline = Date().addingTimeInterval(claudeResultWait)
+            func reply(_ value: Any) -> Object {
+                // Human steering belongs to this delivery only, never to the cached
+                // tool result. A subagent or an old plugin omits the turn ID.
+                var response = offerClaudeInput(id, body)
+                response["result"] = value
+                return response
+            }
             while true {
-                if let result = state.toolResults[key], result != "pending", let data = result.data(using: .utf8), let value = try? JSONSerialization.jsonObject(with: data) { return ["result": value] }
+                if let result = state.toolResults[key], result != "pending", let data = result.data(using: .utf8), let value = try? JSONSerialization.jsonObject(with: data) { return reply(value) }
                 // A call ymux is no longer running (for example, across a restart) never finishes.
-                guard claudeToolTasks.contains(key) else { return ["result": Self.toolFailure("ymux has no record of this tool call finishing, so its outcome is unknown. Inspect the affected sessions before retrying.")] }
+                guard claudeToolTasks.contains(key) else { return reply(Self.toolFailure("ymux has no record of this tool call finishing, so its outcome is unknown. Inspect the affected sessions before retrying.")) }
                 guard Date() < deadline else { return [:] }
                 try await Task.sleep(nanoseconds: 50_000_000)
             }
@@ -563,6 +589,8 @@ extension Coordinator {
         guard body["threadId"] == nil || string(body["threadId"]) == session.threadID else { return false }
         guard !turn.isEmpty, session.reportedTurnID != turn,
               session.activeTurn == nil || session.activeTurn == turn else { return false }
+        confirmClaudeInput(index, body)
+        state.sessions[index].claudeInputOffer = nil
         attention.removeAll { $0.sessionID == id }
         state.sessions[index].lastModelUsed = string(body["model"])
         let reason = string(body["reason"])
@@ -588,7 +616,7 @@ extension Coordinator {
         observe("turn/completed", ["threadId": session.threadID, "turn": completed])
         // A message still queued starts the next turn.
         if body["starting"] as? Bool == true { noteClaudeTurnStarting(id) }
-        if session.provider == .pi { setContext(index, tokens: body["tokens"] as? Int) } else { measureClaudeContext(id) }
+        if [.agy, .pi].contains(session.provider) { setContext(index, tokens: body["tokens"] as? Int) } else { measureClaudeContext(id) }
         return true
     }
     /// The plugin said Claude Code is about to start a turn by itself, for a queued
@@ -623,7 +651,7 @@ extension Coordinator {
         let connected = claudeReady.contains(id)
         // A relaunched terminal must not receive commands the lost process may
         // already have applied. Waiters retain an unknown outcome, never replay.
-        claudeCommands[id] = nil
+        claudeCommands[id] = nil; agySessions[id] = nil
         claudeReady.remove(id); claudeHeartbeats[id] = nil; claudePlugins[id] = nil; claudeCheckpoints[id] = nil; claudeBackgroundTasks[id] = nil; claudeBackgroundTaskIDs[id] = nil; claudeQueued[id] = nil; claudeSkippedHooks[id] = nil; claudeWorkReports[id] = nil; claudePluginFeatures[id] = nil; clearClaudeTurnStarting(id)
         claudeAwaitingHeartbeat.remove(id)
         // A process that never connected is gone: what its problem said no longer holds (#405).
@@ -646,7 +674,7 @@ extension Coordinator {
         var outcome = "\(provider == .claude ? "Claude" : provider.title) terminal disconnected; refresh to resume and reconcile before dispatch"
         if let exited, !connected {
             outcome = Self.claudeLaunchFailure(status: exited.status, output: exited.output)
-            if state.sessions.first(where: { $0.id == id })?.provider == .pi { outcome = outcome.replacingOccurrences(of: "Claude Code", with: "Pi") }
+            if provider != .claude { outcome = outcome.replacingOccurrences(of: "Claude Code", with: provider.title) }
             claudeLaunchFailures[id] = outcome
         }
         if let i = state.sessions.firstIndex(where: { $0.id == id && $0.provider.terminalHosted }), !switchingModels.contains(id) {
@@ -664,7 +692,12 @@ extension Coordinator {
         if command["threadId"] == nil { command["threadId"] = state.sessions.first { $0.id == id }?.threadID ?? "" }
         claudeCommands[id, default: []].append(command)
         let deadline = Date().addingTimeInterval(timeout)
-        defer { claudeAcknowledgements[key] = nil; claudeCommands[id]?.removeAll { string($0["id"]) == key } }
+        defer {
+            claudeAcknowledgements[key] = nil
+            claudeCommands[id]?.removeAll { string($0["id"]) == key }
+            if agySessions[id]?.pendingSteer == key { agySessions[id]?.pendingSteer = nil }
+        }
+        if agySessions[id] != nil { try startAgyCommand(id, command: command) }
         while Date() < deadline {
             if let response = claudeAcknowledgements.removeValue(forKey: key) {
                 if response["unknown"] as? Bool == true { throw YmuxError.message("The agent already claimed this command; its outcome is unknown. Inspect the conversation before retrying.") }

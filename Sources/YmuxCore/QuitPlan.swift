@@ -50,12 +50,12 @@ public struct QuitPlan: Equatable, Sendable {
             question = Question(title: "\(Self.sessions(total)) on this Mac \(total == 1 ? "is" : "are") still working",
                                 text: "Keep ymux open, or interrupt \(total == 1 ? "it" : "them") and quit. Conversations remain resumable." + notes,
                                 confirm: "Interrupt and quit")
-        } else if claude + pi == 0 {
+        } else if codex == total {
             question = Question(title: "\(Self.sessions(total)) on this Mac may still be working",
                                 text: "Codex is disconnected, so ymux can't interrupt \(total == 1 ? "this session or confirm it stops" : "these sessions or confirm they stop"). \(service)" + notes,
                                 confirm: "Quit anyway")
         } else {
-            let terminalSessions = pi > 0
+            let terminalSessions = working.contains(.agy) ? "the non-Codex sessions" : pi > 0
                 ? (claude > 0 ? "the \(claude) Claude Code and \(pi) Pi sessions" : pi == 1 ? "the Pi session" : "the \(pi) Pi sessions")
                 : (claude == 1 ? "the Claude Code session" : "the \(claude) Claude Code sessions")
             question = Question(title: "\(Self.sessions(total)) on this Mac may still be working",

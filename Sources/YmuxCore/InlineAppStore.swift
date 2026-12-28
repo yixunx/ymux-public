@@ -1,4 +1,5 @@
 import Foundation
+import YmuxPrompts
 import YmuxProtocol
 
 /// The owning host's side of inline apps (#356; `InlineApp` in YmuxProtocol has the format).
@@ -176,18 +177,21 @@ public enum InlineAppFiles {
 extension InlineAppFiles {
     /// What an agent needs to show an app (#356; docs/inline-apps.md), which `ymux_guide` returns
     /// for topic inline_apps (#394). `place` is where the block goes: "ledger_message" for a goal's
-    /// lead, "your final answer" for quick chat. The limits and the API come from `InlineApp`, so
-    /// this can't drift from what ymux accepts and what the page gets.
+    /// lead, "your final answer" for quick chat.
     public static func agentGuide(_ place: String) -> String {
+        // An app in a goal's `ledger_message` can answer a request there (#484).
+        Prompt.inlineAppsGuide.text(guideValues.merging(["place": .text(place), "answers_requests": .flag(place.contains("ledger_message"))]) { $1 })
+    }
+    /// The guide's limits and API, which come from `InlineApp`, so it can't drift from what ymux
+    /// accepts and what the page gets.
+    static let guideValues: [String: PromptValue] = {
         let grouped = NumberFormatter(); grouped.numberStyle = .decimal; grouped.locale = Locale(identifier: "en_US")
         let characters = grouped.string(from: InlineApp.maximumMessageCharacters as NSNumber) ?? String(InlineApp.maximumMessageCharacters)
-        let language = InlineApp.language, heights = InlineApp.heights
-        return """
-        Interactive apps: when the user must decide many items one by one (keep or archive, which findings to fix, approve or reject, pick between options, order a list, tune parameters), you can show a small app instead of asking for a typed list. Write one self-contained .html file (inline <script> and <style> only), then put a fenced block in \(place) whose info string is \(language) and whose content is JSON: ```\(language)\n{"path":"/absolute/path/app.html","title":"Short title","height":\(InlineApp.defaultHeight)}\n```. Use the file's real absolute path on this machine, with no symbolic link in it (on macOS /private/tmp, not /tmp). title and height are optional; height is the app's height on the Mac in points, \(heights.lowerBound)–\(heights.upperBound), default \(InlineApp.defaultHeight). ymux copies the file when it saves the message (later changes to the file show only after the user's Reload) and shows the app inline on the Mac and the iPhone, with the rest of your Markdown around it. The page sees `window.ymux`: `ymux.state` (the JSON the app last saved for this message, or null), `ymux.setState(value)` (saves JSON up to \(InlineApp.maximumStateBytes / 1024) KiB, kept with the message across reopen and restart; call it on every change), `ymux.theme` and CSS variables (\(InlineApp.themeVariables.joined(separator: ", ")); `ymux.onThemeChange(callback)`), `ymux.sendMessage({text, data, title})` (ymux asks the user, who can send it, put it in the reply box or cancel; resolves to "sent", "composer" or "cancelled"), `ymux.openLink(url)` (http, https or mailto; asks the user first), `ymux.ready` (already resolved when the app's scripts run), `ymux.title` (the block's title) and `ymux.version`. A sent message arrives as the user's own reply: the text, then the data as a ```\(InlineApp.resultLanguage) JSON block; together at most \(characters) characters. The app runs sandboxed: no network of any kind (fetch, images, fonts, scripts and stylesheets from URLs all fail), no navigation, iframes, workers, eval, alert/confirm/prompt or file access; put data, images (as data: URLs) and code in the file itself. Limits: \(InlineApp.maximumHTMLBytes / 1024 / 1024) MiB per file, \(InlineApp.maximumAppsPerEntry) apps per message. Don't use an app for a question one line of text answers.\(place.contains("ledger_message") ? " " + requestGuide : "")
-        """
-    }
-    /// For a block in a goal's `ledger_message` (#484).
-    static let requestGuide = "When a request in human_actions asks the user to answer in the app, add \"action\" to the block: the request's 0-based index in the same call's human_actions (or in the current list when the call has none). The app's sent message is then the reply to that request and closes it, like a typed reply; once the request is answered, reworded or removed, a Send is an ordinary reply."
+        return ["app_block": .text(InlineApp.language), "result_block": .text(InlineApp.resultLanguage), "theme_variables": .text(InlineApp.themeVariables.joined(separator: ", ")),
+                "default_height": "\(InlineApp.defaultHeight)", "minimum_height": "\(InlineApp.heights.lowerBound)", "maximum_height": "\(InlineApp.heights.upperBound)",
+                "state_kib": "\(InlineApp.maximumStateBytes / 1024)", "message_characters": .text(characters),
+                "file_mib": "\(InlineApp.maximumHTMLBytes / 1024 / 1024)", "apps_per_message": "\(InlineApp.maximumAppsPerEntry)"]
+    }()
 }
 
 extension LedgerMarkdown {
@@ -234,7 +238,7 @@ extension LedgerMarkdown {
         let entries: [GoalLedgerEntry]
         switch ref.surface {
         case .goal(let id): entries = goalLedger(id)
-        case .manager: entries = managerDiscussion
+        case .manager: entries = view.goalManagers.lazy.compactMap { self.view.discussionForManager($0.id)?.entries }.first { list in list.contains { $0.id == ref.entryID } } ?? []
         case .quickChat: entries = quickChatDiscussion
         }
         // The past conversation being read (#479) shows its apps too.
@@ -294,7 +298,8 @@ extension LedgerMarkdown {
             do { try persist("goal.app_reloaded") } catch { state.goals = before; InlineAppFiles.removeSnapshot(fresh, directory: app.directory); throw error }
             ledgerEntryChanged?(goalID, entry.id)
         case .manager, .quickChat:
-            let path: WritableKeyPath<Snapshot, ManagerDiscussion?> = ref.surface == .manager ? \.managerDiscussion : \.quickChatDiscussion
+            let managerID = view.goalManagers.first { view.discussionForManager($0.id)?.entries.contains { $0.id == entry.id } == true }?.id
+            let path: WritableKeyPath<Snapshot, ManagerDiscussion?> = ref.surface == .manager ? (managerID.flatMap(discussionPath) ?? \.managerDiscussion) : \.quickChatDiscussion
             guard var discussion = state[keyPath: path], let j = discussion.entries.firstIndex(where: { $0.id == entry.id }) else { throw InlineAppError("This app is no longer in the discussion") }
             entry.revision = (entry.revision ?? 0) + 1
             discussion.entries[j] = entry

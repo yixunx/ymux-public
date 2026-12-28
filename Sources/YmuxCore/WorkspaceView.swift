@@ -30,6 +30,7 @@ public struct WorkspaceView {
         let _goalGroups: [GoalGroup]?
         let _goalPinnedSessionIDs: [String: String]?
         let _scheduledGoals: [ScheduledGoal]?
+        let _additionalManagerDiscussions: [String: ManagerDiscussion]?
         let _managerDiscussion: ManagerDiscussion?
         let _quickChatDiscussion: ManagerDiscussion?
         let _projectIcons: [String: String]?
@@ -41,6 +42,7 @@ public struct WorkspaceView {
         public init(_ snapshot: Snapshot, tracking: ViewTracking? = nil) {
             _settings = snapshot.settings; _sessions = snapshot.sessions; _goals = snapshot.goals; _goalOrder = snapshot.goalOrder; _goalGroups = snapshot.goalGroups
             _goalPinnedSessionIDs = snapshot.goalPinnedSessionIDs; _scheduledGoals = snapshot.scheduledGoals
+            _additionalManagerDiscussions = snapshot.additionalManagerDiscussions
             _managerDiscussion = snapshot.managerDiscussion; _quickChatDiscussion = snapshot.quickChatDiscussion
             _projectIcons = snapshot.projectIcons; _archivedProjects = snapshot.archivedProjects; _supervisorUpdates = snapshot.supervisorUpdates; _workspaceBindings = snapshot.workspaceBindings
             self.tracking = tracking
@@ -53,6 +55,7 @@ public struct WorkspaceView {
         public var goalGroups: [GoalGroup]? { track(.goalGroups); return _goalGroups }
         public var goalPinnedSessionIDs: [String: String]? { track(.goalPinnedSessionIDs); return _goalPinnedSessionIDs }
         public var scheduledGoals: [ScheduledGoal]? { track(.scheduledGoals); return _scheduledGoals }
+        var additionalManagerDiscussions: [String: ManagerDiscussion]? { track(.managerDiscussion); return _additionalManagerDiscussions }
         public var managerDiscussion: ManagerDiscussion? { track(.managerDiscussion); return _managerDiscussion }
         public var quickChatDiscussion: ManagerDiscussion? { track(.quickChatDiscussion); return _quickChatDiscussion }
         public var projectIcons: [String: String]? { track(.projectIcons); return _projectIcons }
@@ -68,6 +71,7 @@ public struct WorkspaceView {
         public var codexConnected: Bool
         /// Whether the Claude Code CLI is there to start Claude agents.
         public var piInstalled: Bool
+        package var agyProblem: String? = AgyCatalog.localOnly
         public var claudeInstalled: Bool
         public init(codexInstanceID: String? = nil, codexVersion: String? = nil, codexConnected: Bool = false, claudeInstalled: Bool = false, piInstalled: Bool = false) {
             self.codexInstanceID = codexInstanceID; self.codexVersion = codexVersion; self.codexConnected = codexConnected; self.claudeInstalled = claudeInstalled; self.piInstalled = piInstalled
@@ -209,6 +213,7 @@ public struct WorkspaceView {
     /// Pull request checks being polled right now.
     public var pullRequestPollsRunning: Set<String> { track(.pullRequestPollsRunning); return storage.pullRequestPollsRunning }
     public var host: Host { track(.hostInfo); return storage.host }
+    package var agyExecutable: String { state.settings.agyExecutable ?? AgyCatalog.executable }
     /// The host's own error (`Coordinator.errorMessage`), which the window shows.
     public var hostError: String? { track(.hostError); return storage.hostError }
     /// A remote host's workspace (`RemoteHost`): no local files, no terminals yet (step 6c).
@@ -267,6 +272,7 @@ public struct WorkspaceView {
         switch provider {
         case .codex: return canStartWork
         case .claude: return !busy && host.claudeInstalled
+        case .agy: return !isRemote && !busy && host.agyProblem == nil
         case .pi: return !isRemote && !busy && host.piInstalled
         }
     }
@@ -306,7 +312,7 @@ final class StateCaches {
         let allowed = settings.allowedModels.map { Set($0) }
         let enabledPi = settings.clientModels?.enabledPi.map { Set($0) }
         let choices = (settings.modelCatalog ?? []).flatMap(\.choices).filter { choice in
-            !disabled.contains(choice) && (choice.provider == .pi && enabledPi != nil ? enabledPi!.contains(choice) : (allowed?.contains(choice) ?? (choice.provider != .pi)))
+            !disabled.contains(choice) && (choice.provider == .pi && enabledPi != nil ? enabledPi!.contains(choice) : (allowed?.contains(choice) ?? (choice.provider != .pi && choice.provider != .agy)))
         }
         modelChoices = choices
         return choices
@@ -351,6 +357,14 @@ final class StateCaches {
         return installed
     }
 
+    func agyInstallationProblem(now: Date = Date()) -> String? {
+        let setting = state.settings.agyExecutable
+        if let cached = agyProblemCache, cached.setting == setting, now.timeIntervalSince(cached.checked) < 1 { return cached.problem }
+        let problem = providerProblem(.agy)
+        agyProblemCache = (setting, problem, now)
+        return problem
+    }
+
     func piInstalled(now: Date = Date()) -> Bool {
         let setting = state.settings.piExecutable
         if let cached = piInstalledCache, cached.setting == setting, now.timeIntervalSince(cached.checked) < 1 { return cached.installed }
@@ -374,6 +388,7 @@ final class StateCaches {
         storage.hostError = errorMessage
         storage.host = WorkspaceView.Host(codexInstanceID: host.record?.instanceID, codexVersion: host.record?.version, codexConnected: client.connected,
                                           claudeInstalled: claudeInstalled(), piInstalled: piInstalled())
+        storage.host.agyProblem = agyInstallationProblem()
         let view = WorkspaceView(storage: storage)
         viewCache = view
         return view

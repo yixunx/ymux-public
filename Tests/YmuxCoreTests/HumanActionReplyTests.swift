@@ -31,7 +31,9 @@ final class HumanActionReplyTests: XCTestCase {
         XCTAssertEqual(payload["goal_title"] as? String, "Renamed launch"); XCTAssertEqual(message.createdAt, now)
         XCTAssertEqual(current.reviewState, "pending"); XCTAssertEqual(c.state.goals![1].revision, other.revision)
         XCTAssertNil(c.goalInfo(current)["pending_reply_count"])
-        XCTAssertThrowsError(try c.goalTool("ymux_read_goal", managerID: b, args: ["goal_id": goal.id]))
+        XCTAssertNoThrow(try c.goalTool("ymux_read_goal", managerID: b, args: ["goal_id": goal.id]))
+        XCTAssertEqual(message.managerID, a)
+        XCTAssertTrue(c.view.managerInboxMessages(for: b).isEmpty)
         XCTAssertThrowsError(try c.updateGoal(managerID: a, args: ["goal_id": goal.id, "expected_revision": goal.revision, "human_actions": []]))
         XCTAssertTrue(c.state.receipts.isEmpty)
     }

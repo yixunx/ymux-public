@@ -1,11 +1,14 @@
 import SwiftUI
+import Combine
 import AppKit
 import YmuxCore
 import YmuxMac
 
 /// A standard Settings window: one concern per tab, applied when the window closes.
 struct NextSettingsView: View {
-    @ObservedObject var model: Coordinator
+    // AppKit keeps visited tabs alive. Read through WorkspaceView so a session
+    // update doesn't invalidate the tab layout or any of those pages (#510).
+    let model: Coordinator
     /// The open tab, which `NextSettingsWindow.show(model:tab:)` can choose (#290).
     @ObservedObject var selection: SettingsSelection
     @State private var tidyingProjects = false
@@ -13,7 +16,7 @@ struct NextSettingsView: View {
     var body: some View {
         TabView(selection: $selection.tab) {
             general.frame(maxWidth: 640).tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
-            ModelSettingsTab(model: model, refreshing: $selection.refreshingModels, provider: $selection.modelProvider).tabItem { Label("Models", systemImage: "cpu") }.tag(SettingsTab.models)
+            ModelSettings(model: model, refreshing: $selection.refreshingModels, provider: $selection.modelProvider).padding(20).tabItem { Label("Models", systemImage: "cpu") }.tag(SettingsTab.models)
             Form {
                 Section("App icon") { AppIconSettings(model: model) }
                 Section("Keyboard navigation") {
@@ -30,28 +33,31 @@ struct NextSettingsView: View {
         .frame(minWidth: 640, maxWidth: .infinity, minHeight: 520, maxHeight: .infinity)
         .onDisappear { model.saveUI(); Task { await model.discoverProjectsAsync() } }
     }
+    private var view: WorkspaceView { model.view }
     private var general: some View {
         Form {
             Section {
                 LabeledContent("Projects folder") {
                     HStack {
-                        Text(model.state.settings.projectRoot).lineLimit(1).truncationMode(.head).foregroundStyle(.secondary).textSelection(.enabled)
+                        Text(view.state.settings.projectRoot).lineLimit(1).truncationMode(.head).foregroundStyle(.secondary).textSelection(.enabled)
                         Button("Choose…") { chooseProjectRoot(model) }
                     }
                 }
                 LabeledContent("Found") {
-                    Text(model.discoveringProjects ? "Looking…" : model.projectDiscoveryError ?? Self.found(model.projects.count, archived: model.view.archivedCatalogProjects.count)).foregroundStyle(model.projectDiscoveryError == nil ? .secondary : Color.red)
+                    Text(view.discoveringProjects ? "Looking…" : view.projectDiscoveryError ?? Self.found(view.projects.count, archived: view.archivedCatalogProjects.count)).foregroundStyle(view.projectDiscoveryError == nil ? .secondary : Color.red)
                 }
                 LabeledContent("Old projects") {
-                    Button("Tidy Up Projects…") { tidyingProjects = true }.disabled(model.projects.isEmpty).accessibilityIdentifier("tidyUpProjects")
+                    Button("Tidy Up Projects…") { tidyingProjects = true }.disabled(view.projects.isEmpty).accessibilityIdentifier("tidyUpProjects")
                 }
             } footer: { Text("Each immediate subfolder is a project. An empty folder works; agents create projects in it. Archived projects stay in the folder; ymux leaves them out of New goal and quick chat.").frame(maxWidth: .infinity, alignment: .leading) }
             RepositoryFoldersSettings(model: model)
             Section {
-                LabeledContent("Goal manager's home") { ProjectChoiceButton(model: model, selection: $model.state.settings.metaProject, noneTitle: "None") }
+                LabeledContent("Goal manager's home") {
+                    ProjectChoiceButton(model: model, selection: Binding(get: { view.state.settings.metaProject }, set: { model.state.settings.metaProject = $0 }), noneTitle: "None")
+                }
             } footer: { Text("The project the goal manager works from. It can still reach every project.").frame(maxWidth: .infinity, alignment: .leading) }
             Section {
-                FreshLeadThresholdPicker(selection: Binding(get: { model.state.settings.newBackgroundGoalThreshold }, set: { tokens in
+                FreshLeadThresholdPicker(selection: Binding(get: { view.state.settings.newBackgroundGoalThreshold }, set: { tokens in
                     do { try model.setBackgroundFreshLeadThreshold(tokens) }
                     catch { model.ui.errorMessage = error.localizedDescription }
                 }))
@@ -60,9 +66,9 @@ struct NextSettingsView: View {
                     .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             }
             Section {
-                Toggle("Goal notifications", isOn: Binding(get: { model.state.settings.notifiesAgentPosts }, set: { model.state.settings.notifyAgentPosts = $0; model.saveUI() }))
-                Toggle("Only notify me about requests and problems", isOn: Binding(get: { model.state.settings.notifiesOnlyRequests }, set: { model.state.settings.notifyOnlyRequests = $0; model.saveUI() }))
-                    .disabled(!model.state.settings.notifiesAgentPosts)
+                Toggle("Goal notifications", isOn: Binding(get: { view.state.settings.notifiesAgentPosts }, set: { model.state.settings.notifyAgentPosts = $0; model.saveUI() }))
+                Toggle("Only notify me about requests and problems", isOn: Binding(get: { view.state.settings.notifiesOnlyRequests }, set: { model.state.settings.notifyOnlyRequests = $0; model.saveUI() }))
+                    .disabled(!view.state.settings.notifiesAgentPosts)
             } header: { Text("Notifications") } footer: { Text("Not shown while you're reading that goal's discussion. Banners and sounds follow System Settings › Notifications › \(AppVersion.name).").frame(maxWidth: .infinity, alignment: .leading) }
             Section {
                 GlobalHotkeySettings(model: model)
@@ -77,17 +83,18 @@ struct NextSettingsView: View {
     private var advanced: some View {
         Form {
             Section("Tools") {
-                ToolPathField(title: "Codex", path: $model.state.settings.executable, model: model)
-                ToolPathField(title: "Claude Code", path: Binding(get: { model.state.settings.claudeExecutable ?? model.claudeExecutable }, set: { model.state.settings.claudeExecutable = $0 }), model: model)
-                ToolPathField(title: "Pi", path: Binding(get: { model.state.settings.piExecutable ?? model.piExecutable }, set: { model.state.settings.piExecutable = $0 }), model: model)
+                ToolPathField(title: "Codex", path: Binding(get: { view.state.settings.executable }, set: { model.state.settings.executable = $0 }), model: model)
+                ToolPathField(title: "Claude Code", path: Binding(get: { view.state.settings.claudeExecutable ?? model.claudeExecutable }, set: { model.state.settings.claudeExecutable = $0 }), model: model)
+                ToolPathField(title: "Antigravity", path: Binding(get: { view.agyExecutable }, set: { model.state.settings.agyExecutable = $0 }), model: model)
+                ToolPathField(title: "Pi", path: Binding(get: { view.state.settings.piExecutable ?? model.piExecutable }, set: { model.state.settings.piExecutable = $0 }), model: model)
             }
             CodexClientIdentitySettings(model: model)
             Section {
-                Toggle("Hibernate idle agents", isOn: Binding(get: { model.state.settings.hibernatesIdleAgents }, set: { model.state.settings.hibernateIdleAgents = $0; model.saveUI() }))
+                Toggle("Hibernate idle agents", isOn: Binding(get: { view.state.settings.hibernatesIdleAgents }, set: { model.state.settings.hibernateIdleAgents = $0; model.saveUI() }))
                     .accessibilityIdentifier("hibernateIdleAgents")
-            } header: { Text("Memory") } footer: { Text("Ends the process of a Claude agent that has been idle for 15 minutes while its goal waits for a check or for you, or runs in the background. It resumes with its conversation when there's work, when you reply, or when you choose Resume.").multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading) }
+            } header: { Text("Memory") } footer: { Text("Ends the process of a Claude Code or Antigravity agent that has been idle for 15 minutes while its goal waits for a check or for you, or runs in the background. It resumes with its conversation when there's work, when you reply, or when you choose Resume.").multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading) }
             Section {
-                Button("Restart Codex with the installed version") { model.ui.perform { try await model.restartHost() } }.disabled(!model.client.connected)
+                Button("Restart Codex with the installed version") { model.ui.perform { try await model.restartHost() } }.disabled(!view.host.codexConnected)
             } footer: { Text("Agents must be idle and terminals detached. Only ymux's own Codex service restarts.").frame(maxWidth: .infinity, alignment: .leading) }
         }.formStyle(.grouped)
     }
@@ -96,11 +103,12 @@ struct NextSettingsView: View {
 private struct CodexClientIdentitySettings: View {
     private enum Choice: Hashable { case codexDefault, ymux, custom }
 
-    @ObservedObject var model: Coordinator
+    let model: Coordinator
     @State private var choosingCustom = false
+    @State private var needsRestart = false
     @State private var draft = ""
 
-    private var identity: CodexClientIdentity { model.state.settings.codexClientIdentity ?? .codexDefault }
+    private var identity: CodexClientIdentity { model.view.state.settings.codexClientIdentity ?? .codexDefault }
     private var choice: Choice {
         if choosingCustom { return .custom }
         switch identity {
@@ -136,7 +144,7 @@ private struct CodexClientIdentitySettings: View {
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Restart Codex below to apply this identity on this Mac. It applies only to new threads. Resumed threads keep their saved originator.")
-                if model.codexClientIdentityNeedsRestart {
+                if needsRestart {
                     Text("The running Codex service reports a different identity.").foregroundStyle(Color.orange)
                 }
             }
@@ -146,6 +154,13 @@ private struct CodexClientIdentitySettings: View {
         .onAppear {
             if case .custom(let name) = identity { draft = name }
         }
+        // The running service can report a different identity on thread/start.
+        // That flag lives outside WorkspaceView. Read it after each change,
+        // and update the warning only when the result changes.
+        .onReceive(model.objectWillChange.receive(on: RunLoop.main)
+            .map { model.codexClientIdentityNeedsRestart }
+            .prepend(model.codexClientIdentityNeedsRestart)
+            .removeDuplicates()) { needsRestart = $0 }
     }
 
     private func select(_ choice: Choice) {
@@ -170,8 +185,8 @@ private struct CodexClientIdentitySettings: View {
 }
 
 private struct RepositoryFoldersSettings: View {
-    @ObservedObject var model: Coordinator
-    private var folders: [String] { model.state.settings.repositoryFolders ?? [] }
+    let model: Coordinator
+    private var folders: [String] { model.view.state.settings.repositoryFolders ?? [] }
 
     var body: some View {
         Section {
@@ -210,13 +225,13 @@ private struct RepositoryFoldersSettings: View {
 
 /// Settings › General › Dictation (#428): a dictation app's paste goes to the reply box's target.
 struct DictationSettings: View {
-    @ObservedObject var model: Coordinator
+    let model: Coordinator
     @State private var typed = ""
-    private var apps: [String] { model.state.settings.dictationAppIDs }
+    private var apps: [String] { model.view.state.settings.dictationAppIDs }
 
     var body: some View {
         Section {
-            Toggle("Send dictated text", isOn: Binding(get: { model.state.settings.sendsDictatedText }, set: { model.state.settings.sendDictatedText = $0; model.saveUI() }))
+            Toggle("Send dictated text", isOn: Binding(get: { model.view.state.settings.sendsDictatedText }, set: { model.state.settings.sendDictatedText = $0; model.saveUI() }))
                 .accessibilityIdentifier("sendDictatedText")
             ForEach(apps, id: \.self) { id in
                 HStack {
@@ -279,7 +294,7 @@ private struct DictationAppLabel: View {
 private struct ToolPathField: View {
     let title: String
     @Binding var path: String
-    @ObservedObject var model: Coordinator
+    let model: Coordinator
     @FocusState private var focused: Bool
     var body: some View {
         TextField(title, text: $path)
@@ -293,13 +308,6 @@ private struct ToolPathField: View {
         guard trimmed != path else { return }
         path = trimmed; model.saveUI()
     }
-}
-
-private struct ModelSettingsTab: View {
-    @ObservedObject var model: Coordinator
-    @Binding var refreshing: Bool
-    @Binding var provider: AgentProvider
-    var body: some View { ModelSettings(model: model, refreshing: $refreshing, provider: $provider).padding(20) }
 }
 
 /// `pane` is a tab that an optional part of the app adds, by its `SettingsPane.id`.

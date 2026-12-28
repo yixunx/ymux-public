@@ -2,12 +2,13 @@ import SwiftUI
 import YmuxCore
 
 struct ThemeSettings: View {
-    @ObservedObject var model: Coordinator
+    let model: Coordinator
+    @State private var files: ThemeFiles?
     @State private var editing: WorkspaceTheme?
     @State private var deleting = false
     /// The choice until it's applied (#496), so the next arrow key moves on from it.
     @State private var choice: String?
-    private var theme: WorkspaceTheme { model.state.settings.workspaceTheme }
+    private var theme: WorkspaceTheme { model.view.state.settings.workspaceTheme }
     var body: some View {
         HStack {
             Text("Theme")
@@ -17,13 +18,14 @@ struct ThemeSettings: View {
             Button("Edit…") { editing = theme }.disabled(!theme.isCustom)
             Button("Delete…", role: .destructive) { deleting = true }.disabled(!theme.isCustom)
         }
-        ThemeGalleryView(themes: model.state.settings.workspaceThemes, selected: choice ?? theme.id) { id in
+        ThemeGalleryView(themes: model.view.state.settings.workspaceThemes, selected: choice ?? theme.id) { id in
             choice = id
             ThemeChange.choose(id, model: model)
         }
         .onChange(of: theme.id) { _, _ in choice = nil }
         Text("Applies to the workspace, discussion and terminals. Click a theme, or use the arrow keys, to switch. Duplicate a theme to customize its colors.").font(.caption).foregroundStyle(.secondary)
-        ThemeFilesInfo(files: model.themeFiles)
+        ThemeFilesInfo(files: files ?? model.themeFiles)
+            .onReceive(model.$themeFiles) { files = $0 }
             .sheet(item: $editing) { theme in ThemeEditor(model: model, theme: theme) }
             .alert("Delete \(theme.title)?", isPresented: $deleting) {
                 Button("Cancel", role: .cancel) {}
@@ -35,7 +37,7 @@ struct ThemeSettings: View {
 }
 
 private struct ThemeEditor: View {
-    @ObservedObject var model: Coordinator
+    let model: Coordinator
     @Environment(\.dismiss) var dismiss
     @State private var draft: WorkspaceTheme
     @State private var error: String?
@@ -298,21 +300,21 @@ private struct ThemeColorPicker: View {
 }
 
 struct FontSizeSettings: View {
-    @ObservedObject var model: Coordinator
+    let model: Coordinator
     var body: some View {
         Group {
-            Stepper("Discussion font size: \(Int(model.state.settings.discussionTextSize))", value: Binding(get: { model.state.settings.discussionTextSize }, set: { model.state.settings.discussionFontSize = $0 }), in: 10...28, step: 1)
-            Stepper("Terminal font size: \(Int(model.state.settings.terminalTextSize))", value: Binding(get: { model.state.settings.terminalTextSize }, set: { model.state.settings.terminalFontSize = $0 }), in: 10...28, step: 1)
+            Stepper("Discussion font size: \(Int(model.view.state.settings.discussionTextSize))", value: Binding(get: { model.view.state.settings.discussionTextSize }, set: { model.state.settings.discussionFontSize = $0 }), in: 10...28, step: 1)
+            Stepper("Terminal font size: \(Int(model.view.state.settings.terminalTextSize))", value: Binding(get: { model.view.state.settings.terminalTextSize }, set: { model.state.settings.terminalFontSize = $0 }), in: 10...28, step: 1)
             Text("Font sizes apply immediately to discussions, editors and open terminals.").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
 
 struct DiscussionWidthSettings: View {
-    @ObservedObject var model: Coordinator
+    let model: Coordinator
     var body: some View {
         Group {
-            Stepper("Discussion maximum width: \(Int(model.state.settings.discussionWidth))", value: Binding(get: { model.state.settings.discussionWidth }, set: { model.state.settings.discussionMaxWidth = $0 }), in: 480...1600, step: 20)
+            Stepper("Discussion maximum width: \(Int(model.view.state.settings.discussionWidth))", value: Binding(get: { model.view.state.settings.discussionWidth }, set: { model.state.settings.discussionMaxWidth = $0 }), in: 480...1600, step: 20)
             Text("Goal discussions stay centered and shrink to fit narrower panels. Default: 860 points.").font(.caption).foregroundStyle(.secondary)
         }
     }

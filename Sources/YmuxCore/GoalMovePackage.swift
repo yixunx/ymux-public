@@ -170,6 +170,7 @@ public enum GoalMovePackage {
         // Native conversations of the sessions that run.
         for session in manifest.sessions where manifest.liveSessionIDs.contains(session.id) && !session.threadID.isEmpty {
             switch session.provider {
+            case .agy: throw YmuxError.message(AgyCatalog.noMove)
             case .pi:
                 guard let native = PiNativeSession.find(session.threadID, cwd: session.workspace, location: input.piSessions, reported: session.piSessionFile) else { continue }
                 let path = "transcripts/\(session.id)/" + native.lastPathComponent

@@ -111,6 +111,7 @@ extension WorkspaceView {
     /// Why the tree can't move now, in the user's words.
     func moveBlockers(_ goals: [Goal], _ sessions: [Session]) -> [String] {
         var blockers: [String] = []
+        if goals.contains(where: \.usesAgy) || sessions.contains(where: \.hasAgyHistory) { blockers.append(AgyCatalog.noMove) }
         if let mark = goals.first?.move { blockers.append(mark.stage == .moved ? "This goal already moved to \(mark.peerName)." : "This goal is already moving.") }
         let ids = Set(sessions.map(\.id))
         for goal in goals where !goal.managerID.isEmpty {
@@ -119,7 +120,7 @@ extension WorkspaceView {
                 blockers.append("“\(goal.title)” is led by the goal manager, not a lead of its own. Give it its own lead first (⋯ → Give this goal its own lead agent).")
             }
         }
-        if sessions.contains(where: { $0.id == topManager?.id }) { blockers.append("The goal manager can't move with a goal.") }
+        if sessions.contains(where: { $0.isGoalManager }) { blockers.append("The goal manager can't move with a goal.") }
         // A local task a Mac is working on stays with the goal's host until its result is in (#313).
         blockers += localTaskMoveBlockers(goals)
         return blockers

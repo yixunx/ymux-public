@@ -185,7 +185,7 @@ import YmuxCanvas
     static func interrupt(_ model: any WorkspaceHost, _ s: Session) { let id = s.id; model.ui.perform { try await model.interrupt(id) } }
     static func canChangeModel(_ s: Session) -> Bool { !s.archived }
     static func managers(_ model: any WorkspaceHost, _ s: Session) -> [Session] {
-        guard model.view.topManager?.id != s.id, !s.archived, !s.isStandalone else { return [] }
+        guard !s.isGoalManager, !s.archived, !s.isStandalone else { return [] }
         let sessions = model.view.state.sessions, parents = Hierarchy.parents(sessions)
         return sessions.filter { $0.manager && !$0.archived && $0.id != s.id && !Hierarchy.isDescendant($0.id, of: s.id, parents: parents) }
     }

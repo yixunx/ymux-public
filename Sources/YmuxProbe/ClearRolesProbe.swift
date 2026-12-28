@@ -53,7 +53,7 @@ extension Probe {
             let result = c.state.sessions.first { $0.id == sid }!.latestOutput
             guard result.contains(checkpoint), result.contains(sid),
                   (role == "manager" ? result.localizedCaseInsensitiveContains("goal manager") :
-                    (result.localizedCaseInsensitiveContains("goal-owning") || result.localizedCaseInsensitiveContains("goal owner"))),
+                    (result.localizedCaseInsensitiveContains("lead of goal") || result.localizedCaseInsensitiveContains("goal lead") || result.localizedCaseInsensitiveContains("goal's lead"))),
                   calls.contains(where: { string($0["thread"]) == tid && string($0["tool"]) == "ymux_read_goal_ledger" }) else {
                 throw YmuxError.message("Fresh \(role) did not recover role/session/discussion checkpoint: \(result)")
             }

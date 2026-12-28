@@ -12,6 +12,7 @@ struct NextAgentInspector: View {
     @ObservedObject var terminals: TerminalPool
     /// Shows this session instead of the window's selection (the goal manager beside a page, #398).
     var sessionID: String? = nil
+    var selectManager: ((String) -> Void)? = nil
     private var shownID: String? { sessionID ?? workspace.selectedID(model) }
     private var shown: Session? { shownID.flatMap { id in workspaceView.session(id) } }
     /// Shared so the menu bar's Agent menu opens the same sheets.
@@ -77,7 +78,10 @@ struct NextAgentInspector: View {
                     .popover(isPresented: Binding(get: { sheets.details == s.id }, set: { if !$0 { sheets.details = nil } }), arrowEdge: .bottom) { details(s) }
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
-            .safeAreaInset(edge: .bottom, spacing: 0) { if let goalID = workspace.selectedGoalID(model) { agentTabs(goalID, current: s) } }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if s.isGoalManager { managerTabs(s) }
+                else if let goalID = workspace.selectedGoalID(model) { agentTabs(goalID, current: s) }
+            }
             // A side chat looks different from the goal's own agents so it's clear who you're talking to.
             .background(s.isSideChat ? theme.selectionColor.opacity(0.5) : .clear)
             Divider()
@@ -104,7 +108,9 @@ struct NextAgentInspector: View {
         }.padding(8)
     }
     @ViewBuilder private func terminal(_ s: Session) -> some View {
-        if s.isHistoryOnly {
+        if s.isNewManagerConversation {
+            placeholder("New conversation", "The terminal starts when you send the first message.") { EmptyView() }
+        } else if s.isHistoryOnly {
             placeholder("Saved history", "This conversation is kept for reference and can't be resumed.") {
                 Button("Open saved history") { do { NSWorkspace.shared.open(try model.savedHistoryDirectory(s.id)) } catch { model.ui.errorMessage = error.localizedDescription } }
             }
@@ -192,8 +198,38 @@ struct NextAgentInspector: View {
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     private func name(_ s: Session) -> String {
+        if s.isGoalManager { return workspaceView.managerLabel(s.id) }
         if s.isSideChat { return s.title + " · " + (workspaceView.sideChatGoal(s)?.title ?? "goal") }
         return s.coordinatorGoalID == nil ? s.title : workspaceView.agentName(s)
+    }
+    @ViewBuilder private func managerTabs(_ current: Session) -> some View {
+        let managers = workspaceView.goalManagers
+        if managers.count > 1, let selectManager {
+            HStack(spacing: 6) {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(managers) { manager in
+                                let selected = manager.id == current.id
+                                Button { selectManager(manager.id) } label: {
+                                    Text(workspaceView.managerDescription(manager.id))
+                                        .font(.callout.weight(selected ? .semibold : .regular))
+                                        .lineLimit(1).frame(maxWidth: 160).padding(.horizontal, 9).padding(.vertical, 4)
+                                        .background(selected ? theme.selectionColor : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                }.buttonStyle(.plain).help(workspaceView.managerLabel(manager.id)).id(manager.id)
+                            }
+                        }.padding(.leading, 14)
+                    }.onChange(of: current.id, initial: true) { _, id in proxy.scrollTo(id) }
+                }
+                Menu {
+                    ForEach(managers) { manager in
+                        Button(workspaceView.managerDescription(manager.id)) { selectManager(manager.id) }
+                    }
+                } label: { Image(systemName: "chevron.down.circle") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().padding(.trailing, 14)
+                    .help("All conversations").accessibilityLabel("All conversations")
+            }.padding(.bottom, 8)
+        }
     }
     /// One click to any of the goal's agents or side chats; shown when there's more than one.
     @ViewBuilder private func agentTabs(_ goalID: String, current: Session) -> some View {
@@ -252,7 +288,7 @@ struct NextAgentInspector: View {
     }
     private func role(_ s: Session) -> String {
         if s.isSideChat { return "Side chat · " + (model.view.project(for: s)?.name ?? "") }
-        if s.id == workspaceView.topManager?.id { return "Goal manager" }
+        if s.isGoalManager { return "Goal manager" }
         if let id = s.coordinatorGoalID, let goal = workspaceView.goal(id) { return "Leads “\(goal.title)”" }
         if s.isStandalone { return "Standalone · " + (model.view.project(for: s)?.name ?? "") }
         if let parent = s.parentID.flatMap({ workspaceView.session($0) }) { return "Helps " + workspaceView.agentName(parent).lowercased() }
@@ -265,7 +301,7 @@ struct NextAgentInspector: View {
         Divider()
         Button("Change model…") { sheets.changingModel = s.id }.disabled(!AgentActions.canChangeModel(s))
         let managers = AgentActions.managers(model, s)
-        if workspaceView.topManager?.id != s.id, !s.archived, !s.isStandalone {
+        if !s.isGoalManager, !s.archived, !s.isStandalone {
             Menu("Reports to") {
                 ForEach(managers) { manager in
                     Button { AgentActions.assign(model, s, to: manager) } label: {

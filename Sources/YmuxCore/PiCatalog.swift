@@ -33,7 +33,7 @@ enum PiCatalog {
     }
     /// A bounded, noninteractive CLI query. stderr is deliberately not returned: extensions
     /// and auth commands can log sensitive configuration there.
-    static func query(executable: String, arguments: [String], input: String? = nil, environment: [String: String], until: ((String) -> Bool)? = nil) throws -> String {
+    static func query(executable: String, arguments: [String], input: String? = nil, environment: [String: String], cli: String = "pi", until: ((String) -> Bool)? = nil) throws -> String {
         let process = Process(), output = Pipe(), stdin = Pipe()
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
         process.environment = environment; process.currentDirectoryURL = FileManager.default.temporaryDirectory
@@ -49,7 +49,7 @@ enum PiCatalog {
                 let chunk = output.fileHandleForReading.availableData
                 if chunk.isEmpty { return String(decoding: bytes, as: UTF8.self) }
                 bytes.append(chunk)
-                guard bytes.count < 8_000_000 else { throw YmuxError.message("pi model response is too large") }
+                guard bytes.count < 8_000_000 else { throw YmuxError.message("\(cli) model response is too large") }
                 let text = String(decoding: bytes, as: UTF8.self)
                 if until?(text) == true { return text }
             } else if !process.isRunning {
@@ -59,7 +59,7 @@ enum PiCatalog {
                 if poll(&fd, 1, 0) <= 0 { return String(decoding: bytes, as: UTF8.self) }
             }
         }
-        throw YmuxError.message("pi's capability query timed out. Check pi's CLI and login in a terminal.")
+        throw YmuxError.message("\(cli)'s capability query timed out. Check \(cli)'s CLI and login in a terminal.")
     }
     static func load(executable: String, environment: [String: String]) throws -> [ModelCapability] {
         _ = try version(executable: executable, environment: environment)

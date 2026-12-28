@@ -8,6 +8,12 @@ import YmuxProtocol
 struct ManagerView: View {
     let model: AppModel
     @State private var draft = ""
+    @State private var drafts: [String: String] = [:]
+    @State private var photos: [String: [PendingImage]] = [:]
+    @State private var changingConversation = false
+    @State private var pageWidth: CGFloat = 390
+    private var multiple: Bool { model.managers.count > 1 }
+    private var title: String { multiple ? manager?.description ?? "Goal manager" : "Goal manager" }
     /// Photos for the goal manager (#325), when the Mac lists `manager.attachments`.
     @State private var images: [PendingImage] = []
     @State private var imageError: String?
@@ -21,7 +27,7 @@ struct ManagerView: View {
 
     private var manager: HostAPI.ManagerState? { model.manager }
     private var thread: HostClient.ManagerThread? { model.managerThread.flatMap { $0.sessionID == model.manager?.sessionID ? $0 : nil } }
-    private var queued: [HostClient.Command] { model.queue.filter(\.isManager) }
+    private var queued: [HostClient.Command] { model.queue.filter(model.showsManagerCommand) }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -68,13 +74,21 @@ struct ManagerView: View {
                 .onChange(of: manager?.running) { proxy.scrollTo("bottom") }
             }
             .safeAreaInset(edge: .bottom) { if manager != nil { composer } }
-            .navigationTitle("Goal manager")
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: String.self) { GoalView(model: model, goalID: $0).toolbar(.hidden, for: .tabBar) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { ConnectionButton(model: model) }
-                if manager != nil {
+                if let manager {
+                    if multiple {
+                        ToolbarItem(placement: .principal) { conversationMenu(manager) }
+                    }
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        if model.supports(.managerConversations) {
+                            Button { change(.new) } label: { Label("New Conversation", systemImage: "plus") }
+                                .accessibilityIdentifier("managerNew").disabled(!canChange)
+                        }
                         Button(action: clearConversation) { Label("Clear conversation", systemImage: "eraser") }
                             .labelStyle(.iconOnly)
                             .accessibilityIdentifier("managerClear")
@@ -89,6 +103,18 @@ struct ManagerView: View {
                 }
             }
             .task(id: model.connection == .connected) { await model.loadManager() }
+            .onChange(of: manager?.sessionID) { old, new in
+                if let old, model.managers.contains(where: { $0.sessionID == old }) {
+                    drafts[old] = draft
+                    photos[old] = images
+                }
+                draft = new.flatMap { drafts.removeValue(forKey: $0) } ?? ""
+                images = new.flatMap { photos.removeValue(forKey: $0) } ?? []
+                clearError = nil
+                clearAttempt = nil
+                imageError = nil
+                shown = DiscussionWindow.page
+            }
             .onChange(of: manager?.clears) { shown = DiscussionWindow.page }
             .onChange(of: clearOutcome, initial: true) { _, outcome in
                 guard let outcome, let attempt = clearAttempt else { return }
@@ -116,6 +142,46 @@ struct ManagerView: View {
             }
         }
         .opensGoals(model) { if path.last != $0 { path.append($0) } }
+    }
+
+    private var canChange: Bool { model.connection == .connected && !changingConversation }
+
+    private func change(_ action: AppModel.ConversationAction) {
+        guard canChange else { return }
+        changingConversation = true
+        Task {
+            defer { changingConversation = false }
+            do {
+                try await model.changeConversation(action)
+                if case .new = action { composing = true }
+            } catch { clearError = error.localizedDescription }
+        }
+    }
+
+    private func conversationMenu(_ current: HostAPI.ManagerState) -> some View {
+        Menu {
+            ForEach(model.managers, id: \.sessionID) { item in
+                Button { change(.open(item.sessionID)) } label: {
+                    let name = item.description ?? item.title
+                    if item.sessionID == current.sessionID { Label(name, systemImage: "checkmark") }
+                    else if item.running { Label(name, systemImage: "progress.indicator") }
+                    else { Text(name) }
+                    if item.running { Text("Working") }
+                }
+            }
+            Divider()
+            Button { change(.new) } label: { Label("New Conversation", systemImage: "plus") }
+            Button("Close This Conversation", role: .destructive) { change(.close(current.sessionID)) }
+                .accessibilityIdentifier("managerClose")
+        } label: {
+            HStack(spacing: 4) {
+                Text(title).font(.headline).lineLimit(1)
+                Image(systemName: "chevron.down.circle.fill").font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
+            // UIKit centres a principal item's intrinsic size behind adjacent toolbar
+            // controls. Reserve those controls and truncate only the description.
+            .frame(maxWidth: max(74, min(300, pageWidth - 266))).foregroundStyle(.primary)
+        }.disabled(!canChange).accessibilityLabel(title).accessibilityIdentifier("managerSwitch")
     }
 
     private var clearBlocker: String? { model.managerClearBlocker }
@@ -170,7 +236,8 @@ struct ManagerView: View {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 if attaches { AttachPhotoButton(images: $images, error: $imageError).padding(.bottom, 4) }
-                TextField(manager?.running == true ? "Steer the goal manager" : "Message the goal manager", text: $draft, axis: .vertical)
+                let placeholder = multiple ? "Message “" + title + "”…" : manager?.running == true ? "Steer the goal manager" : "Message the goal manager"
+                TextField(placeholder, text: $draft, axis: .vertical)
                     .lineLimit(1...8).textFieldStyle(.roundedBorder).focused($composing)
                     .accessibilityIdentifier("managerComposer")
                 Button {
@@ -185,7 +252,8 @@ struct ManagerView: View {
                     draft = ""; images = []; imageError = nil
                     // Sent: the keyboard goes, so the answer and the tab bar are in view (#283).
                     composing = false
-                    Task { await model.messageManager(text, images: sending) }
+                    let id = model.managerConversationID
+                    Task { await model.messageManager(text, images: sending, conversationID: id) }
                 } label: { Image(systemName: "arrow.up.circle.fill").font(.title) }
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (images.isEmpty || !attaches))
                 .accessibilityLabel("Send").accessibilityIdentifier("managerSend")

@@ -147,6 +147,7 @@ public struct ScheduledGoal: Codable, Identifiable, Equatable {
         }
         try item.schedule.validate()
         item.projectIDs = try validatedGoalProjects(item.projectIDs)
+        if item.modelChoice?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.localOnly) }
         if let choice = item.modelChoice { item.modelChoice = try resolveModel(choice) }
         var list = scheduledGoals
         let index = list.firstIndex { $0.id == item.id }

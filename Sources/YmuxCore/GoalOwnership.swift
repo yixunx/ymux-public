@@ -53,6 +53,7 @@ public enum GoalWorkState: String, CaseIterable {
     }
     /// Shared creation for the composer, host API, scheduled runs and side goals.
     @discardableResult func createGoal(title: String, detail: String, projectIDs: [String], workState: GoalWorkState = .agent, humanAction: String = "", modelChoice: ModelChoice? = nil, newProject: Bool = false, consumingDraft: NewGoalDraft? = nil, id: String? = nil, background: Bool, spunOffFrom: String? = nil) throws -> Goal {
+        if (modelChoice ?? state.settings.defaultModel)?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.localOnly) }
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, title.count <= 200, detail.count <= 8000, humanAction.count <= 2000 else { throw YmuxError.message("Use a title of 1–200 characters and context up to 8000 characters, and an action up to 2000 characters") }
         let projects = try validatedGoalProjects(projectIDs)
@@ -68,7 +69,7 @@ public enum GoalWorkState: String, CaseIterable {
         if let modelChoice { goal.ownerModelChoice = try resolveModel(modelChoice) }
         goal.detail = LedgerMarkdown.linkingLocalPaths(detail); goal.projectIDs = projects; goal.parentLinkSource = "explicit"
         if newProject && projects.isEmpty { goal.newProjectRequested = true }
-        goal.automaticOwner = true; goal.originManagerID = topManager?.id; goal.requiresHumanCompletion = true
+        goal.automaticOwner = true; goal.originManagerID = origin?.originManagerID.flatMap { view.goalManager($0)?.id } ?? topManager?.id; goal.requiresHumanCompletion = true
         if background {
             goal.background = true
             goal.freshLeadThreshold = state.settings.newBackgroundGoalThreshold
@@ -244,7 +245,7 @@ public enum GoalWorkState: String, CaseIterable {
         if let candidate { sid = candidate.id }
         else {
             sid = try await createSession(projectID: project.id, title: String(("Goal · " + goal.title).prefix(200)), workspace: project.path,
-                manager: true, readOnly: oldOwner?.readOnly ?? false, parentID: oldOwner?.parentID.flatMap { old in state.sessions.first { $0.id == old && !$0.archived }?.id } ?? topManager?.id, select: false,
+                manager: true, readOnly: oldOwner?.readOnly ?? false, parentID: goal.originManagerID.flatMap { view.goalManager($0)?.id } ?? oldOwner?.parentID.flatMap { old in state.sessions.first { $0.id == old && !$0.archived }?.id } ?? topManager?.id, select: false,
                 coordinatorGoalID: id, coordinatorGeneration: generation, modelChoice: choice)
         }
         guard !Task.isCancelled, let i = state.goals?.firstIndex(where: { $0.id == id }), let current = state.goals?[i],
@@ -300,6 +301,7 @@ public enum GoalWorkState: String, CaseIterable {
         let oldOwner = state.sessions.first { $0.id == goal.managerID }
         let replacing = oldOwner?.coordinatorGoalID == goal.id
         let wanted = replacing ? goal.ownerReplacementModelChoice ?? oldOwner?.modelChoice ?? goal.ownerModelChoice : goal.ownerModelChoice
+        if wanted?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.localOnly) }
         // Before the provider's models are known (a first launch), there's nothing to judge it by.
         guard let wanted, !availableModelChoices.contains(wanted),
               (state.settings.modelCatalog ?? []).contains(where: { $0.provider == wanted.provider }) else { return (wanted, nil) }
@@ -323,8 +325,9 @@ public enum GoalWorkState: String, CaseIterable {
     /// (or `modelChoice`), moves its reports and inbox, and archives it. Work state,
     /// human actions and the discussion are unchanged.
     public func replaceGoalOwner(_ id: String, expectedRevision: Int, caller: String = "human", modelChoice: ModelChoice? = nil) throws {
+        if modelChoice?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.localOnly) }
         guard let i = state.goals?.firstIndex(where: { $0.id == id }), let goal = state.goals?[i],
-              caller == "human" || caller == goal.originManagerID || caller == topManager?.id else { throw YmuxError.message("Choose a goal you own or delegated") }
+              caller == "human" || caller == goal.originManagerID || view.goalManager(caller) != nil else { throw YmuxError.message("Choose a goal you own or delegated") }
         guard goal.automaticOwner == true, goalIsEffectivelyActive(goal) else { throw YmuxError.message("Only an active goal with an automatic lead can have its lead replaced") }
         guard goal.revision == expectedRevision else { throw YmuxError.message("Goal changed; read it and use its current revision (\(goal.revision))") }
         guard let owner = goalOwner(goal) else {

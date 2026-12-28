@@ -67,7 +67,7 @@ final class SharedInteractionTests: XCTestCase {
         manager.threadID = "saved-thread"
         let params = Coordinator.resumeParameters(manager)
         XCTAssertEqual(params["threadId"] as? String, "saved-thread")
-        XCTAssertTrue((params["developerInstructions"] as? String)?.contains(Coordinator.managerInstructions(topics: false, guide: Coordinator.hasGuideTool(manager))) == true)
+        XCTAssertTrue((params["developerInstructions"] as? String)?.contains("Human and manager share worker sessions: direct human terminal interaction never requires takeover or handback") == true)
         XCTAssertTrue((params["developerInstructions"] as? String)?.contains(manager.id) == true)
         let worker = Session(projectID: "beta", title: "Worker", workspace: "/tmp")
         XCTAssertTrue(string(Coordinator.resumeParameters(worker)["developerInstructions"]).contains("ymux worker"))

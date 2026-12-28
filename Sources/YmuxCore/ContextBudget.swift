@@ -1,4 +1,5 @@
 import Foundation
+import YmuxPrompts
 
 /// ymux's own share of an agent's context (#118). A long goal's lead re-reads
 /// the same goal, discussion and inbox after every trigger, and each read used
@@ -128,6 +129,7 @@ import Foundation
         var params = Self.withSessionPolicy(params, session: session, includePolicy: sends, routing: routingInstructions(for: session))
         var context = object(params["additionalContext"])
         if let note = managerInboxPrompt(session) { Self.addContext(note, prefix: "ymux.manager-inbox", to: &context) }
+        if let note = otherManagerContext(session) { Self.addContext(note, prefix: "ymux.other-managers", to: &context) }
         if let routing = olderLeadRouting(session) { Self.addContext(routing, prefix: "ymux.routing", to: &context) }
         if !context.isEmpty { params["additionalContext"] = context }
         return (params, sends && !session.isStandalone)
@@ -136,6 +138,6 @@ import Foundation
     /// guide (#464): with each prompt while it routes the goal, so its policy stays the same.
     func olderLeadRouting(_ session: Session) -> String? {
         guard !Self.hasGoalGuideTopics(session), isRoutingLead(session), !userRouting.isEmpty else { return nil }
-        return "Your goal has no project yet, so you route it. " + Self.leadRouting(userRouting)
+        return Prompt.olderCodexRouting.text(["routing_instructions": .text(userRouting)])
     }
 }

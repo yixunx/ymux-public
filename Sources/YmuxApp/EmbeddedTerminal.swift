@@ -303,11 +303,25 @@ final class EmbeddedTerminalView: NSView, NSTextInputClient {
     /// At quit: stop reporting, but keep the surface. Process exit closes the
     /// pty, and the kernel hangs it up so the child gets SIGHUP (#208).
     func abandonForQuit() { ended = true; onExit = nil }
-    /// The terminal's scrollback and screen as text.
-    func screenText() -> String {
+    func writeAgyInput(_ text: String) throws {
+        guard !ended, let surface else { throw YmuxError.message("Antigravity's terminal is closed.") }
+        // Ghostty text: sends literal bytes to this PTY, bypassing the clipboard,
+        // keyboard focus, and the extra bracketed-paste wrapping in surface_text.
+        let encoded = text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\u{1b}", with: "\\x1b")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\t", with: "\\t")
+        let action = "text:" + encoded
+        guard action.withCString({ ghostty_surface_binding_action(surface, $0, UInt(action.utf8.count)) }) else {
+            throw YmuxError.message("Ghostty couldn't send the Antigravity input.")
+        }
+    }
+    /// The active grid only for draft checks, otherwise the screen including scrollback.
+    func screenText(active: Bool = false) -> String {
         guard let surface else { return "" }
-        let start = ghostty_point_s(tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0)
-        let end = ghostty_point_s(tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0)
+        let start = ghostty_point_s(tag: active ? GHOSTTY_POINT_ACTIVE : GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0)
+        let end = ghostty_point_s(tag: active ? GHOSTTY_POINT_ACTIVE : GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0)
         var text = ghostty_text_s()
         guard ghostty_surface_read_text(surface, ghostty_selection_s(top_left: start, bottom_right: end, rectangle: false), &text) else { return "" }
         defer { ghostty_surface_free_text(surface, &text) }
@@ -582,6 +596,11 @@ final class EmbeddedTerminalView: NSView, NSTextInputClient {
     func launch(_ session: Session, plan: @escaping @MainActor () async throws -> LaunchPlan) async throws { try await attachAndWait(session, plan: plan) }
     func isRunning(_ id: String) -> Bool { views[id].map { !$0.ended } ?? false || attaching[id] != nil }
     func screenText(_ id: String) -> String? { views[id]?.screenText() }
+    func activeScreenText(_ id: String) -> String? { views[id]?.screenText(active: true) }
+    func writeAgyInput(_ id: String, text: String) throws {
+        guard let view = views[id] else { throw YmuxError.message("Antigravity's terminal isn't attached.") }
+        try view.writeAgyInput(text)
+    }
     func stop(_ id: String) { detach(id) }
     func stopAll() { detachAll() }
     /// `plan` is the core's when it launches Claude; otherwise (showing a Claude terminal)

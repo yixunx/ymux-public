@@ -213,7 +213,7 @@ enum HostWorkspaceMapping {
             restoringSessionIDs: live ? Set(host.restoringSessionIDs) : [], connection: offline ?? host.connection, connectionDetail: offline == nil ? host.connectionDetail : "",
             sessionRestoration: nil, hostDraining: host.draining, busy: host.busy,
             host: WorkspaceView.Host(codexConnected: live && host.codexConnected, claudeInstalled: live && host.claudeInstalled, piInstalled: live && host.piInstalled == true))
-        view.storage.modelChoices = w.models.compactMap { m in AgentProvider(rawValue: m.provider).map { ModelChoice(provider: $0, model: m.model, effort: m.effort) } }
+        view.storage.modelChoices = w.models.filter { $0.provider != "agy" }.compactMap { m in AgentProvider(rawValue: m.provider).map { ModelChoice(provider: $0, model: m.model, effort: m.effort) } }
         view.storage.claudeStartingTurns = Set(host.claudeStartingTurns ?? [])
         view.storage.remote = true
         return view

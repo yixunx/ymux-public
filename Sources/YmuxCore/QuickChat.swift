@@ -1,4 +1,5 @@
 import Foundation
+import YmuxPrompts
 
 /// The sidebar's quick chat: one goal-free standalone session in a configured
 /// project. It keeps its model choice across recreation and can hand a
@@ -72,6 +73,7 @@ import Foundation
     /// carries the conversation over), and later quick chats start with it. Without a quick
     /// chat it's only remembered.
     public func setQuickChatModel(_ choice: ModelChoice) async throws {
+        if choice.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.localOnly) }
         guard availableModelChoices.contains(choice) else { throw YmuxError.message("Choose an enabled model") }
         if let chat = quickChat {
             try await changeModel(chat.id, to: choice)
@@ -94,11 +96,12 @@ import Foundation
     /// a new turn when idle, or steering input when it is already working.
     func handOffQuickChat(_ id: String, title: String, summary: String) async throws -> Object {
         guard let session = state.sessions.first(where: { $0.id == id }), session.isQuickChat else { throw YmuxError.message("Only quick chat can hand off to the goal manager") }
-        guard let manager = topManager else { throw YmuxError.message("No goal manager is set up. Tell the user to set one up from the sidebar, then try again.") }
+        guard let selected = view.recentManager else { throw YmuxError.message("No goal manager is set up. Tell the user to set one up from the sidebar, then try again.") }
         let summary = summary.trimmingCharacters(in: .whitespacesAndNewlines), title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !summary.isEmpty, summary.count <= 16000 else { throw YmuxError.message("The summary must contain 1–16000 characters") }
         guard title.count <= 200 else { throw YmuxError.message("The title must be at most 200 characters") }
         let project = projects.first { $0.id == session.projectID }?.name ?? session.projectID
+        let manager = try await startManagerIfNeeded(selected)
         let text = Self.quickChatHandoffMessage(title: title, summary: summary, project: project, sessionID: session.id)
         // The goal manager's discussion shows the handoff as the user's message (#280).
         let entry = recordDiscussionUserMessage(manager.id, text: summary, note: "Handed off from quick chat" + (title.isEmpty ? "" : ": " + title))
@@ -123,15 +126,9 @@ import Foundation
                  "description": "Hand this discussion to the ymux goal manager so it can create a goal from it. Use only when the user asks you to hand off, create a goal, or pass the discussion on. The manager cannot read this conversation, so the summary must stand alone.",
                  "inputSchema": ["type": "object", "properties": ["title": text, "summary": text], "required": ["summary"], "additionalProperties": false]]] + guideTools([inlineAppTopic])
     }
-    static var quickChatInstructions: String { quickChatInstructions(guide: true) }
+    /// `guide`: the conversation has `ymux_guide` (`hasGuideTool`).
     static func quickChatInstructions(guide: Bool) -> String {
-        """
-    You are the user's ymux quick chat, used for quick questions that don't belong to any goal. Answer directly. The user may clear this conversation at any time; nothing here needs to be preserved.
-
-    When the user asks you to hand off the discussion, make it a goal, or pass it to the goal manager, call ymux_hand_off_to_manager. Give a short suggested title and a self-contained summary (1–16000 characters): what the user wants done, the relevant context and findings from this chat, decisions already made, constraints, and open questions. Quote the user's own words for the request where it matters. Do not start the work yourself after handing off. Tell the user it was handed off; the goal manager will create or route the goal.
-
-    \(guide ? inlineAppPointer("your final answer") : InlineAppFiles.agentGuide("your final answer"))
-    """
+        Prompt.quickChat.text(InlineAppFiles.guideValues.merging(["guide_tool": .flag(guide), "answers_requests": false]) { $1 })
     }
 }
 

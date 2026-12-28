@@ -216,7 +216,7 @@ extension WorkspaceView {
     /// "Lead agent" for a goal's owner; otherwise the session's own title.
     public func agentName(_ session: Session) -> String {
         if session.coordinatorGoalID != nil { return "Lead agent" }
-        if session.id == topManager?.id { return "Goal manager" }
+        if session.isGoalManager { return "Goal manager" }
         return session.title
     }
 }

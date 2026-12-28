@@ -14,6 +14,40 @@ final class ManagerTabUITests: FixtureUITestCase {
         app.buttons["managerSend"].tap()
     }
 
+    func testNewSwitchAndCloseConversation() throws {
+        let first = "Plan a weekend trip to Kyoto"
+        XCTAssertTrue(text(containing: first).waitForExistence(timeout: 20))
+        let new = app.buttons["managerNew"], picker = app.buttons["managerSwitch"]
+        XCTAssertTrue(new.waitForExistence(timeout: 5))
+        XCTAssertFalse(picker.exists)
+        shot("09_one")
+        new.tap()
+        XCTAssertTrue(element("managerEmpty").waitForExistence(timeout: 12))
+        XCTAssertTrue(picker.waitForExistence(timeout: 8))
+        XCTAssertFalse(text(containing: first).exists)
+        let second = "Compare two train routes"
+        send(second)
+        XCTAssertTrue(text(containing: "Got it: “" + second).waitForExistence(timeout: 20))
+        XCTAssertTrue(call("/manager", ["text": second]).hasPrefix("0 "))
+        shot("09_second")
+        picker.tap()
+        let original = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", first)).firstMatch
+        XCTAssertTrue(original.waitForExistence(timeout: 5))
+        shot("09_menu")
+        original.tap()
+        XCTAssertTrue(text(containing: first).waitForExistence(timeout: 8))
+        XCTAssertFalse(text(containing: second).exists)
+        picker.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", second)).firstMatch.tap()
+        XCTAssertTrue(text(containing: "Got it: “" + second).waitForExistence(timeout: 8))
+        picker.tap()
+        app.buttons["managerClose"].tap()
+        XCTAssertTrue(text(containing: first).waitForExistence(timeout: 8))
+        XCTAssertFalse(picker.exists)
+        XCTAssertTrue(app.navigationBars["Goal manager"].exists)
+        shot("09_back")
+    }
+
     func testManagerTabSendsAndClears() throws {
         // First in the tab bar, and where a new install opens.
         XCTAssertTrue(app.navigationBars["Goal manager"].waitForExistence(timeout: 20), "opens on the Manager tab")

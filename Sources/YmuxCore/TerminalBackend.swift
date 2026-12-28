@@ -2,8 +2,8 @@ import Foundation
 
 /// Where sessions' terminal processes run (docs/architecture.md, "Terminal ownership").
 ///
-/// A terminal-hosted agent's process *is* its terminal: Claude Code and pi run interactively and talks
-/// to ymux through its plugin. So the host, not the UI, decides when that process
+/// A terminal-hosted agent's process *is* its terminal: Claude Code, Pi and Antigravity
+/// run interactively and talk to ymux over loopback HTTP. So the host, not the UI, decides when that process
 /// starts and stops, through this interface. The Mac app's backend is `TerminalPool`
 /// (each process inside a Ghostty surface, as before); a headless host uses
 /// `PTYTerminalBackend`. A Codex terminal is only an optional TUI client of the Codex
@@ -33,10 +33,14 @@ import Foundation
     func stopAll()
     /// What the session's terminal shows now, as text; nil when that isn't known (#405).
     func screenText(_ id: String) -> String?
+    func activeScreenText(_ id: String) -> String?
+    func writeAgyInput(_ id: String, text: String) throws
 }
 public extension TerminalBackend {
     func hangUp(_ id: String) { stop(id) }
     func screenText(_ id: String) -> String? { nil }
+    func activeScreenText(_ id: String) -> String? { nil }
+    func writeAgyInput(_ id: String, text: String) throws { throw YmuxError.message(AgyCatalog.localOnly) }
 }
 
 /// How an agent's process starts: the command, its folder and its environment.
@@ -80,7 +84,12 @@ public struct LaunchPlan: Equatable, Sendable {
         let export = "export " + setting.map { "\($0.name)=\($0.value)" }.joined(separator: " ")
         // `exec` keeps the PID, so the record is the agent's own.
         let record = processRecord.map { "{ : > \(CodexHost.quote($0))$$ } 2>/dev/null" }
-        let exec = "exec " + arguments.map(CodexHost.quote).joined(separator: " ")
+        var quoted = arguments.map(CodexHost.quote)
+        // agy's per-process workspace trust and statusLine must stay in memory.
+        if let settings = environment["YMUX_AGY_SETTINGS"], arguments.last == settings, arguments.dropLast().last == "--settings" {
+            quoted[quoted.count - 1] = #""${YMUX_AGY_SETTINGS:?}""#
+        }
+        let exec = "exec " + quoted.joined(separator: " ")
         return ["#!/bin/zsh -f", cd, unset, export, record, exec].compactMap { $0 }.joined(separator: "\n") + "\n"
     }
 }
@@ -126,7 +135,13 @@ extension Coordinator {
         guard let session = state.sessions.first(where: { $0.id == id }) else { throw YmuxError.message("Choose an active Claude session") }
         trustManagedFolder(session)
         let arguments = try terminalCLIArguments(session, history: history?.thread == session.threadID ? history?.reading : nil)
-        let environment = await loadTerminalEnvironment()
+        var environment = await loadTerminalEnvironment()
+        if session.provider == .agy {
+            guard let agyHelper, let root = claudePlugins[id] else { throw YmuxError.message(AgyCatalog.localOnly) }
+            environment["YMUX_AGY_SETTINGS"] = arguments.last
+            environment["YMUX_AGY_HELPER"] = agyHelper.path
+            environment["YMUX_AGY_CONNECTION"] = root.appendingPathComponent("connection.json").path
+        }
         return LaunchPlan(arguments: arguments, workingDirectory: session.workspace, environment: environment,
                           unsetting: Self.inheritedClaudeSessionVariables, setting: [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")],
                           processRecord: prepareAgentProcessRecord(session))

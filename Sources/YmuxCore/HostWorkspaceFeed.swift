@@ -45,7 +45,7 @@ import Combine
                           goals: (model.state.goals ?? []).map(HostWorkspaceMapping.goal), sessions: model.state.sessions.map(HostWorkspaceMapping.session),
                           goalOrder: SidebarOrder.localIDs(model.state.goalOrder ?? []), pinnedSessions: model.state.goalPinnedSessionIDs ?? [:], projects: HostWorkspaceMapping.projects(model),
                           projectIcons: model.state.projectIcons ?? [:], attention: model.attention.map(HostWorkspaceMapping.attention),
-                          models: model.availableModelChoices.filter { includePi() || $0.provider != .pi }.map(HostWorkspaceMapping.model), piCatalog: allPi())
+                          models: model.availableModelChoices.filter { $0.provider != .agy && (includePi() || $0.provider != .pi) }.map(HostWorkspaceMapping.model), piCatalog: allPi())
     }
 
     // MARK: Commands
@@ -101,7 +101,7 @@ import Combine
         Current(goals: model.state.goals ?? [], sessions: model.state.sessions.map(HostWorkspaceMapping.session), host: HostWorkspaceMapping.hostStatus(model),
                 settings: HostWorkspaceMapping.settings(model), goalOrder: SidebarOrder.localIDs(model.state.goalOrder ?? []), pinned: model.state.goalPinnedSessionIDs ?? [:],
                 projects: HostWorkspaceMapping.projects(model), icons: model.state.projectIcons ?? [:], attention: model.attention.map(HostWorkspaceMapping.attention),
-                models: model.availableModelChoices.filter { includePi() || $0.provider != .pi }.map(HostWorkspaceMapping.model), piCatalog: allPi())
+                models: model.availableModelChoices.filter { $0.provider != .agy && (includePi() || $0.provider != .pi) }.map(HostWorkspaceMapping.model), piCatalog: allPi())
     }
     private func record(_ c: Current) {
         goals = Dictionary(c.goals.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })

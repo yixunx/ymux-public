@@ -53,6 +53,7 @@ import YmuxProtocol
         let newProject = args["new_project"] as? Bool ?? false
         if newProject && !projectIDs.isEmpty { throw YmuxError.message("Pass new_project only without project_ids") }
         var choice: ModelChoice?
+        if string(args["provider"]) == "agy" { throw YmuxError.message(AgyCatalog.localOnly) }
         if args["provider"] != nil || args["model"] != nil || args["effort"] != nil {
             choice = view.availableModelChoices.first { $0.provider.rawValue == string(args["provider"]) && $0.model == string(args["model"]) && $0.effort == string(args["effort"]) }
             guard choice != nil else { throw YmuxError.message("\(name) doesn't offer that provider/model/effort; choose one of its models from ymux_list_hosts, or omit them for its default") }
@@ -154,18 +155,5 @@ import YmuxProtocol
         result["goals"] = matching.prefix(100).map(summary)
         if matching.count > 100 { result["not_listed"] = matching.count - 100 }
         return result
-    }
-}
-
-extension Coordinator {
-    /// A Codex goal manager whose conversation started before #282 keeps its old tool list.
-    static func remoteHostToolNote(_ session: Session) -> String {
-        guard session.provider == .codex, (session.reviewToolRevision ?? 0) < remoteHostToolRevision else { return "" }
-        return "\n\nThis conversation started before ymux could create goals on remote hosts, so ymux_list_hosts, ymux_create_host_goal and ymux_read_host_goals aren't available to you. If the user asks for a goal on a remote host, don't create it on this Mac instead: tell them they can create it in New goal by choosing the host, or type /clear in this conversation's terminal to start a fresh conversation that has the tools, and then ask again."
-    }
-    /// The same for a Codex goal manager from before #298's project archive.
-    static func projectArchiveToolNote(_ session: Session) -> String {
-        guard session.provider == .codex, (session.reviewToolRevision ?? 0) < projectArchiveToolRevision else { return "" }
-        return "\n\nThis conversation started before ymux could archive projects, so ymux_set_project_archived and ymux_list_projects' include_archived aren't available to you. If the user asks to archive or unarchive a project, tell them they can do it on the project's page, or type /clear in this conversation's terminal to start a fresh conversation that has the tools."
     }
 }
