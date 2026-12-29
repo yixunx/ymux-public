@@ -115,7 +115,7 @@ public struct Session: Codable, Identifiable, Equatable {
     public var sideChatOrientation: String?
     /// A discussion note the side chat drafted, waiting for the user to post or discard.
     public var sideChatDraft: String?
-    public var canAttachTerminal: Bool { !isHistoryOnly && !threadID.isEmpty && (provider.terminalHosted || isStandalone || handoffContext != nil || activeTurn != nil || !lastOutcome.isEmpty || !latestOutput.isEmpty) }
+    public var canAttachTerminal: Bool { !isHistoryOnly && !threadID.isEmpty && !provider.usesNativeFeed && (provider.terminalHosted || isStandalone || handoffContext != nil || activeTurn != nil || !lastOutcome.isEmpty || !latestOutput.isEmpty) }
     public var goalID: String?
     public var coordinatorGoalID: String?
     public var coordinatorGeneration: Int?
@@ -167,7 +167,7 @@ public struct Settings: Codable, Equatable {
     public var projectRoot = ""
     /// No longer used. It stays in saved data so an older build can still open it.
     public var gitRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("git").path
-    /// Host-local folders searched for clones when a goal moves here (#363).
+    /// Host-local Git clone search roots for goal moves and extra Antigravity workspaces.
     public var repositoryFolders: [String]?
     public var executable = CodexHost.defaultExecutable()
     /// The Codex path to run. See `toolPath`.
@@ -201,6 +201,8 @@ public struct Settings: Codable, Equatable {
     public var piExecutable: String?
     public var agyExecutable: String?
     public var claudeExecutable: String?
+    /// Persistent Antigravity ACP auto-approval rules (instant hot-apply + optional settings.json sync).
+    public var agyApprovalRules: [AgyApprovalRule]?
     /// Remote hosts this Mac shows beside its own goals (`RemoteHost`). Host-local: they're
     /// this Mac's connections, not workspace data.
     public var remoteHosts: [RemoteHostConfig]?
@@ -234,6 +236,8 @@ public struct Settings: Codable, Equatable {
     /// The system-wide shortcut that brings ymux forward (#139). Off unless turned on.
     public var globalHotkey: GlobalHotkey?
     public var hotkey: GlobalHotkey { globalHotkey ?? .default }
+    /// The keyboard shortcuts the user changed (#519); nil keeps every default. Read `shortcuts`.
+    public var keyboardShortcuts: ShortcutOverrides?
     /// A dictation app's paste is sent from the reply box (#428). On unless turned off; off,
     /// the text only goes in the box.
     public var sendDictatedText: Bool?
@@ -303,9 +307,11 @@ public struct Attention: Identifiable {
     public var params: Object
     public var sessionID: String
     public var generation: Int
-    /// When ymux received the request; ⌘J visits requests oldest first.
+    /// When ymux received the request; ⇧⌘J visits requests oldest first.
     public var receivedAt = Date()
     public var title: String {
+        if method == "agy/connectionFailed" { return "Antigravity disconnected" }
+        if method == "agy/requestPermission" { return "Approval needed" }
         if method.contains("requestUserInput") { return "Question" }
         if method.contains("Approval") { return "Approval needed" }
         return "Input needed"

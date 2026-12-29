@@ -386,7 +386,7 @@ struct SessionTurnRunning: Error {}
             while true {
                 // Claude Code holds the message behind a running turn itself. Codex would add it to the
                 // turn, so it waits here; if the request goes away meanwhile, nothing is sent.
-                while let session = state.sessions.first(where: { $0.id == sessionID }), !session.provider.terminalHosted, session.activeTurn != nil || inFlight.contains(sessionID) {
+                while let session = state.sessions.first(where: { $0.id == sessionID }), session.provider == .codex, session.activeTurn != nil || inFlight.contains(sessionID) {
                     try await Task.sleep(nanoseconds: deniedCallPoll)
                     guard openDeniedCall(goalID, call)?.request.link.delivery == .waiting else { throw Self.requestChanged }
                 }

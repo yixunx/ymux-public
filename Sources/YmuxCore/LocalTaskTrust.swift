@@ -20,7 +20,7 @@ public struct TrustedLocalTaskGoal: Codable, Equatable, Identifiable, Sendable {
     }
     public var hostID: String
     public var goalID: String
-    /// For Settings → Remote hosts, while the host is offline.
+    /// For Settings → Remote Hosts, while the host is offline.
     public var goalTitle: String
     public var trustedAt: Date
     /// Requests of the goal that go to the user anyway, by task ID.

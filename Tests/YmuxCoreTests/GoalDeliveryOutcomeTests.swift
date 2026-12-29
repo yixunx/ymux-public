@@ -254,6 +254,54 @@ final class GoalDeliveryOutcomeTests: XCTestCase {
         try await dispatch.value
         XCTAssertEqual(c.state.sessions.first { $0.id == lead.id }!.activity, "Unknown")
     }
+    @MainActor func testReviewOverflowKeepsRetryUntilAcknowledged() throws {
+        let (c, root, goal, lead) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var feedback = SupervisorUpdate(sourceID: "human", managerID: lead.id, kind: "Review comment", detail: "<review_comment>")
+        feedback.goalID = goal.id
+        let handled = try c.updateGoal(managerID: lead.id, args: ["goal_id": goal.id, "expected_revision": goal.revision,
+                                                                  "completion_evidence": "Ready for review"])
+        XCTAssertEqual(handled.reviewState, "none")
+        // The review prompt fit only part of the feedback. The next
+        // delivery can carry the rest without a new review event.
+        c.state.supervisorUpdates = [feedback]
+        c.updateRetry[lead.id] = (3, .distantFuture, "refused")
+        try c.reconcileGoals()
+        XCTAssertNotNil(c.updateNotSentNote(handled))
+        try c.acknowledgeInbox(lead.id, ids: [feedback.id])
+        XCTAssertNil(c.updateNotSentNote(handled))
+        XCTAssertNil(c.updateRetry[lead.id])
+    }
+
+    @MainActor func testConsumedReviewClearsRetryOnlyAfterManagersLastPendingGoal() throws {
+        let (c, root, _, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = c.state.sessions[0].id
+        func pending(_ title: String) throws -> Goal {
+            let g = try c.updateGoal(managerID: manager, args: ["title": title, "project_ids": [root.path]])
+            c.queueGoalReview(g.id, reason: "Check", tracked: true)
+            return try c.ownedGoal(g.id, managerID: manager)
+        }
+        func consume(_ g: Goal) throws -> Goal {
+            try c.updateGoal(managerID: manager, args: ["goal_id": g.id, "expected_revision": g.revision, "ledger_message": "Checked"])
+        }
+        let first = try pending("First"), second = try pending("Second")
+        for _ in 0..<3 { c.noteUpdateNotSent(manager, error: YmuxError.message("Refused")) }
+        XCTAssertNotNil(c.updateNotSentNote(first))
+        let handled = try consume(first)
+        XCTAssertEqual(handled.reviewState, "none")
+        XCTAssertNil(c.updateNotSentNote(handled))
+        XCTAssertNotNil(c.updateNotSentNote(second))
+        XCTAssertEqual(c.updateRetry[manager]?.attempts, 3)
+        let done = try consume(second)
+        XCTAssertNil(c.updateNotSentNote(done))
+        XCTAssertNil(c.updateRetry[manager])
+        c.updateRetry[manager] = (3, .distantFuture, "stale")
+        XCTAssertNil(c.updateNotSentNote(done))
+        try c.reconcileGoals()
+        XCTAssertNil(c.updateRetry[manager])
+    }
+
     @MainActor func testRefusedUpdatesWaitThenGoOutAndExplainThemselvesIfItContinues() async throws {
         let (c, root, _, lead) = try fixture(); defer { c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
         let peer = try WebSocketFixture(refusesTurns: 3); defer { withExtendedLifetime(peer) {} }

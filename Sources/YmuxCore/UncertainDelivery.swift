@@ -90,10 +90,11 @@ import Foundation
     /// Ends an agent's process and starts it again on the same conversation, as the goal page's Restart
     /// lead and the watchdog do. Whatever is open in its terminal closes.
     public func restartTerminalAgent(_ id: String) async throws {
-        guard let s = state.sessions.first(where: { $0.id == id }), s.provider.terminalHosted, !s.archived, !s.isHistoryOnly else { throw YmuxError.message("Choose an active Claude Code or pi session") }
-        // One that isn't connected (its plugin polls several times a second, in a turn too) has no turn
-        // ymux can see, whatever it was doing when it went or stopped.
-        let connected = claudeReady.contains(id) && Date().timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10
+        guard let s = state.sessions.first(where: { $0.id == id }), s.provider != .codex, !s.archived, !s.isHistoryOnly else { throw YmuxError.message("Choose an active Claude Code, Pi, or Antigravity session") }
+        // One that isn't connected has no turn ymux can see, whatever it was doing when it stopped.
+        let connected = s.provider == .agy
+            ? (agyACPSessions[id]?.connected == true && agyACPSessions[id]?.client.isRunning == true)
+            : (claudeReady.contains(id) && Date().timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10)
         guard s.activeTurn == nil || !connected, !inFlight.contains(id), !switchingModels.contains(id) else { throw YmuxError.message("\(s.title) is working; interrupt it before restarting") }
         guard !restartingAgents.contains(id) else { return }
         restartingAgents.insert(id); defer { restartingAgents.remove(id) }
@@ -108,7 +109,7 @@ import Foundation
                 return
             }
         }
-        terminals?.stop(id)
+        if s.provider == .agy { closeAgyACP(id, preserveFeed: true) } else { terminals?.stop(id) }
         _ = try await refresh(id)
         for goal in goals(for: id) { scheduleGoalWork(goal.id) }
     }

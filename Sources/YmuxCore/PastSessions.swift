@@ -213,6 +213,7 @@ extension SessionDiscussionKind {
             if !sameConversation {
                 resetAgentProcess(target.id)
                 if let opened, plan.choice.provider == .codex { applyThread(object(opened["thread"]), sessionID: target.id); deferredThreads.remove(target.id) }
+                else if plan.choice.provider == .agy { _ = try await ensureAgyACP(target.id) }
                 else { try await ensureTerminalCLI(target.id) }
             }
         } catch {
@@ -320,8 +321,7 @@ extension SessionDiscussionKind {
         let thread = past.threadID, workspace = conversation.workspace
         switch past.provider {
         case .agy:
-            guard agyHelper != nil else { throw YmuxError.message(AgyCatalog.helperUnavailable) }
-            // The resumed TUI must report this exact UUID before input can be delivered.
+            // ACP `session/load` opens the saved conversation by its UUID.
             return UUID(uuidString: thread) != nil
         case .claude:
             let projects = claudeProjectsDirectory
@@ -339,7 +339,7 @@ extension SessionDiscussionKind {
     /// Ends the agent's process and forgets what was connected to it, before it continues another conversation.
     func resetAgentProcess(_ id: String) {
         parkingTerminals.insert(id); terminals?.stop(id); parkingTerminals.remove(id)
-        agySessions[id] = nil; claudeAwaitingHeartbeat.remove(id)
+        closeAgyACP(id); agySessionRules[id] = nil; claudeAwaitingHeartbeat.remove(id)
         terminalRelays.removeValue(forKey: id)?.stop()
         claudeReady.remove(id); claudeHeartbeats[id] = nil; claudeCheckpoints[id] = nil
         claudePlugins[id] = nil; claudeCommands[id] = nil; claudeBackgroundTasks[id] = nil; claudeBackgroundTaskIDs[id] = nil; claudeQueued[id] = nil

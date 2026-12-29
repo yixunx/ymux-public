@@ -48,7 +48,7 @@ import YmuxMac
             draft.id = id; draft.posting = posting
             if keep { draft.keep = true }
             let html = ReviewPage.composer(draft, .init())
-            XCTAssertEqual(html.contains("⌘⇧P switches."), !draft.inThread)
+            XCTAssertEqual(html.contains("⇧⌘P switches."), !draft.inThread)
             if !draft.inThread {
                 let selected = keep ? "Keep to post" : "Send to agent"
                 XCTAssertTrue(html.contains(#"<span class="on" aria-current="true">\#(selected)</span>"#), html)

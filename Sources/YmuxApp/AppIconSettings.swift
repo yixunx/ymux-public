@@ -39,7 +39,7 @@ struct AppIconSettings: View {
     let model: Coordinator
     var body: some View {
         let current = model.view.state.settings.appIconDesign
-        VStack(alignment: .leading, spacing: 10) {
+        Section {
             HStack(spacing: 12) {
                 ForEach(AppIconDesign.allCases) { design in
                     let selected = current == design
@@ -64,10 +64,8 @@ struct AppIconSettings: View {
                     .accessibilityIdentifier("app-icon-" + design.rawValue)
                 }
             }
-            Text("Changes the running app’s Dock icon and remembers your choice. Finder uses Paper. Dev and Preview use orange variants.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 450, alignment: .leading)
+        } header: { Text("App icon").id("appIcon") } footer: {
+            SettingsNote("Changes the running app’s Dock icon and remembers your choice. Finder uses Paper. Dev and Preview use orange variants.")
         }
     }
 }

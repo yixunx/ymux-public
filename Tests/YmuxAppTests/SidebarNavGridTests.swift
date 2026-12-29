@@ -184,6 +184,33 @@ final class SidebarNavGridTests: XCTestCase {
         }
     }
 
+    @MainActor func testDiscussionRunningMarkStaysOnTheIcon() throws {
+        _ = NSApplication.shared
+        for description in [nil, "What's going on here?"] {
+            func row(running: Bool) -> some View {
+                DiscussionNavRow(title: "Goal manager", symbol: "sparkles", running: running, unseen: false,
+                                 description: description)
+            }
+            // A trailing spinner takes space away from the title. An overlay doesn't.
+            let idle = NSHostingView(rootView: row(running: false))
+            let working = NSHostingView(rootView: row(running: true))
+            XCTAssertEqual(working.fittingSize, idle.fittingSize)
+
+            for running in [false, true] {
+                let renderer = ImageRenderer(content: row(running: running).frame(width: 300, height: 30))
+                renderer.scale = 2
+                let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+                // Only the play badge extends past the sparkles into the gap before the title.
+                let iconEnd = Int(NextGoalRow.iconWidth * renderer.scale)
+                let titleStart = Int(NextGoalRow.titleInset * renderer.scale)
+                let hasBadge = (iconEnd..<titleStart).contains { x in
+                    (0..<(image.pixelsHigh / 2)).contains { y in (image.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 }
+                }
+                XCTAssertEqual(hasBadge, running, description ?? "single manager")
+            }
+        }
+    }
+
     @MainActor func testClickDiscussionSelectsItsRow() throws {
         let fixture = try Fixture(selected: .newGoal, manager: true)
         defer { fixture.close() }

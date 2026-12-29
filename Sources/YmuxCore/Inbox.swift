@@ -61,6 +61,7 @@ struct InboxWait {
         guard previous?.contains(where: { $0.managerID == id && ids.contains($0.id) }) == true else { return }
         state.supervisorUpdates?.removeAll { $0.managerID == id && ids.contains($0.id) }
         do { try persist("inbox.acknowledged") } catch { state.supervisorUpdates = previous; throw error }
+        clearSettledUpdateRetry(id)
     }
     /// The most an agent's message can hold, whichever tool sends it (#442): `ymux_send_message`,
     /// `ymux_message_goal` and a forward's note. The user's goal messages can hold 32,000.
@@ -144,7 +145,7 @@ struct InboxWait {
         if result["recipient_was_waiting"] as? Bool == true, !waitingSessionIDs.contains(recipient) { return outcome("resumed_wait") }
         guard let target = state.sessions.first(where: { $0.id == recipient }), !target.archived else { return outcome("queued") }
         let held = "It stays in the recipient's inbox until read."
-        guard canStartWork(provider: target.provider), target.provider.terminalHosted || client.connected, !inFlight.contains(recipient), !switchingModels.contains(recipient) else {
+        guard canStartWork(provider: target.provider), target.provider != .codex || client.connected, !inFlight.contains(recipient), !switchingModels.contains(recipient) else {
             return outcome("queued", "The recipient cannot be reached now. " + held)
         }
         let running = target.activeTurn != nil
@@ -184,7 +185,7 @@ struct InboxWait {
         do {
             // A lead's turn isn't its manager's to assign (`send`), so it starts as idle mail would.
             if running && target.provider == .agy {
-                try await queuedTerminalDelivery(recipient, text: push, deliverAs: "steer", human: false)
+                try await steerAgyTurn(recipient, text: push, human: false)
             } else if running { try await steer(recipient, text: push) }
             else { try await send(recipient, text: push, caller: target.coordinatorGoalID != nil ? "inbox" : "manager:" + sender) }
             return outcome(running ? "steered" : "started_turn")
@@ -266,7 +267,7 @@ struct InboxWait {
         if waitingSessionIDs.contains(id) { return "It's waiting for messages from other sessions; these are delivered when that wait ends (at most 30 minutes)." }
         if attention.contains(where: { $0.sessionID == id }) { return "It's waiting for your approval; these are delivered after you answer." }
         if manager, let hold = managerMailHold(session, now: now) { return hold }
-        if !canStartWork(provider: session.provider) || !(session.provider.terminalHosted || client.connected) { return "ymux can't start a turn right now; delivery resumes once the agent's provider is available." }
+        if !canStartWork(provider: session.provider) || !(session.provider != .codex || client.connected) { return "ymux can't start a turn right now; delivery resumes once the agent's provider is available." }
         if let problem = wakeProblem(id, now: now) { return "ymux couldn't resume this hibernated agent and will try again: " + problem }
         if let retry = idleMailRetry[id], now < retry { return idleMailRetryReason[id] ?? "The last delivery couldn't start a turn; ymux retries in a minute." }
         do { try validateGoalSessionProject(session); try validateCoordinatorDispatch(session) } catch { return error.localizedDescription }
@@ -327,8 +328,8 @@ struct InboxWait {
         if hasInboxUpdates(id, sources: sources) { return inboxResult(id, sources: sources, reason: "updates") }
         if hasUnshownGoalEvents(id) { return inboxResult(id, sources: sources, reason: Self.goalEventsReason) }
         if let reason = claudeQueued.removeValue(forKey: id) { return inboxResult(id, sources: sources, reason: reason) }
-        // A Claude session's tools don't go through the Codex connection, so it can wait without it.
-        guard client.connected || state.sessions.first(where: { $0.id == id })?.provider.terminalHosted == true else { return inboxResult(id, sources: sources, reason: "disconnected") }
+        // Non-Codex sessions' tools don't go through the Codex connection, so they can wait without it.
+        guard client.connected || state.sessions.first(where: { $0.id == id })?.provider != .codex else { return inboxResult(id, sources: sources, reason: "disconnected") }
         guard !Task.isCancelled else { return inboxResult(id, sources: sources, reason: "cancelled") }
         finishInboxWait(id, reason: "Replaced by another wait")
         let token = UUID()

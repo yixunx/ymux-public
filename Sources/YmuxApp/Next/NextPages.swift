@@ -44,6 +44,17 @@ struct NextManagerPage: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
+                    let managerApprovals = workspaceView.attention.filter { $0.sessionID == manager.id && $0.method == "agy/requestPermission" }
+                    if !managerApprovals.isEmpty {
+                        VStack(spacing: 8) {
+                            ForEach(managerApprovals) { req in
+                                ApprovalCardView(model: model, request: req, showViewAgent: false)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        Divider()
+                    }
                     DiscussionComposer(model: model, label: "Message the goal manager", draftKey: managerDraftKey(manager.id), attachments: .goalManager,
                                        working: manager.activeTurn != nil, canSend: model.view.canStartWork(provider: manager.provider),
                                        clear: clear, send: { try await model.messageGoalManager($0, conversationID: manager.id) },
@@ -59,7 +70,7 @@ struct NextManagerPage: View {
                     Text("The goal manager routes requests across projects: it can create projects and goals and set up their lead agents.")
                 } actions: {
                     Button("Set Up the Goal Manager…") { NSApp.sendAction(Selector(("newManager")), to: nil, from: nil) }
-                        .buttonStyle(.borderedProminent).disabled(!model.view.canStartNewWork)
+                        .buttonStyle(.borderedProminent).disabled(!model.view.canStartAnyWork)
                 }
             }
         }
@@ -93,19 +104,23 @@ struct ManagerMenu: View {
     var body: some View {
         if sidebar {
             Button("Rename…") { action(.renameManager(manager.id)) }
-            Button("Show in Panel") { action(.managerInPanel(manager.id)) }.keyboardShortcut("m", modifiers: [.command, .shift])
+            Button("Show in Panel") { action(.managerInPanel(manager.id)) }.keyboardShortcut(Shortcuts.button(.showManager))
         } else {
             Button("Show Terminal") { model.ui.openConversation(manager.id) }
             if manager.activeTurn != nil {
                 Button("Stop") { model.ui.perform { try await model.interrupt(manager.id) } }
             }
         }
-        Button("New Conversation") { action(.newManagerConversation) }.keyboardShortcut("t")
+        Button("New Conversation") { action(.newManagerConversation) }.keyboardShortcut(Shortcuts.button(.newManagerConversation))
         Divider()
         Button("Clear Conversation", action: clear).disabled(clearBlocker != nil)
         if let clearBlocker { Text(clearBlocker) }
         if model.view.goalManagers.count > 1 {
-            Button("Close Conversation") { model.ui.perform { try await model.closeManagerConversation(manager.id) } }
+            // Only the page is the shortcut's target. A sidebar menu can belong to a different row.
+            // Leave the key itself to the menu bar so it can switch back to Window → Close.
+            Button(sidebar ? "Close Conversation" : Shortcuts.help("Close Conversation", .closeManagerConversation)) {
+                model.ui.perform { try await model.closeManagerConversation(manager.id) }
+            }
         }
     }
 }
@@ -194,10 +209,10 @@ struct DiscussionComposer<Leading: View>: View {
                     .disabled(model.discussionAttachmentDirectory(attachments) == nil)
                 let title = working ? "Steer" : "Send"
                 Button(title) { submit() }
-                    .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                    .keyboardShortcut(focused ? Shortcuts.button(.send) : nil)
                     .buttonStyle(.borderedProminent).controlSize(.small)
                     .disabled(!state.isClearCommand && (state.textBlocker != nil || !canSend))
-                    .help(title + " · ⌘↩")
+                    .help(Shortcuts.help(title, .send))
             }.font(.callout)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -459,9 +474,20 @@ struct NextQuickChatPage: View {
                                   apps: InlineAppPage.session(model, surface: .quickChat, entries: entries, draftKey: "quickChatComposerDraft", send: { _ = try await model.messageQuickChat($0) }))
                 Divider()
             }
+            let chatApprovals = chat.map { c in workspaceView.attention.filter { $0.sessionID == c.id && $0.method == "agy/requestPermission" } } ?? []
+            if !chatApprovals.isEmpty {
+                VStack(spacing: 8) {
+                    ForEach(chatApprovals) { req in
+                        ApprovalCardView(model: model, request: req, showViewAgent: false)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                Divider()
+            }
             DiscussionComposer(model: model, label: "Ask quick chat", draftKey: "quickChatComposerDraft", attachments: .quickChat,
                                working: chat?.activeTurn != nil,
-                               canSend: workspaceView.quickChatProject != nil && (chat.map { workspaceView.canStartWork(provider: $0.provider) } ?? workspaceView.canStartNewWork),
+                               canSend: workspaceView.quickChatProject != nil && workspaceView.canStartQuickChat,
                                clear: clear, send: { text in
                                    // The first message starts quick chat, selecting it as the page does.
                                    if model.view.quickChat == nil { _ = try await model.ui.openQuickChat() }
@@ -551,7 +577,7 @@ private struct QuickChatOptions: View {
                         }
                     }
                 }
-            } label: { chip(current?.provider == .claude ? "sun.max" : current?.provider == .pi ? "circle.grid.2x2" : "cpu", current?.shortLabel ?? "Default model") }
+            } label: { chip(current?.provider.symbol ?? "cpu", current?.shortLabel ?? "Default model") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(.secondary)
                 .help("Quick chat's model. It applies from the next answer and is kept for later quick chats.")
                 .accessibilityLabel("Quick chat model").accessibilityValue(current?.shortLabel ?? "Default")
@@ -569,7 +595,7 @@ private struct QuickChatOptions: View {
     }
     private func switchProject(_ id: String) {
         do { try model.setQuickChatProject(id) } catch { model.ui.errorMessage = error.localizedDescription; return }
-        if model.view.canStartNewWork { model.ui.perform { _ = try await model.ui.openQuickChat() } }
+        if model.view.canStartQuickChat { model.ui.perform { _ = try await model.ui.openQuickChat() } }
     }
     private func choose(_ choice: ModelChoice) {
         model.ui.perform { try await model.setQuickChatModel(choice) }

@@ -296,7 +296,7 @@ struct NextCanvas: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.focusColor))
                 .position(x: rect.midX, y: rect.midY)
                 .onExitCommand { commitNote() }
-            Button("Done") { commitNote() }.keyboardShortcut(.return, modifiers: .command).controlSize(.small)
+            Button("Done") { commitNote() }.keyboardShortcut(Shortcuts.button(.send)).controlSize(.small)
                 .position(x: rect.maxX - 30, y: rect.maxY + 16)
         }
         if let id = renamingFrame, let frame = board.frames.first(where: { $0.id == id }) {
@@ -308,11 +308,11 @@ struct NextCanvas: View {
     }
     private func hud(_ size: CGSize, positions: [String: CGPoint]) -> some View {
         HStack(spacing: 2) {
-            Button { zoom(by: 1 / 1.25) } label: { Image(systemName: "minus") }.help("Zoom out (⌘−)")
+            Button { zoom(by: 1 / 1.25) } label: { Image(systemName: "minus") }.help(Shortcuts.help("Zoom out", .zoomOut))
             Button { camera.zoom(to: 1, at: CGPoint(x: viewport.width / 2, y: viewport.height / 2)) } label: { Text("\(Int((camera.zoom * 100).rounded()))%").monospacedDigit().frame(minWidth: 38) }.help("Actual size")
-            Button { zoom(by: 1.25) } label: { Image(systemName: "plus") }.help("Zoom in (⌘+)")
+            Button { zoom(by: 1.25) } label: { Image(systemName: "plus") }.help(Shortcuts.help("Zoom in", .zoomIn))
             Divider().frame(height: 14)
-            Button { userMovedCamera = false; fit(positions) } label: { Image(systemName: "arrow.up.left.and.down.right.magnifyingglass") }.help("Fit to window (⌘0)")
+            Button { userMovedCamera = false; fit(positions) } label: { Image(systemName: "arrow.up.left.and.down.right.magnifyingglass") }.help(Shortcuts.help("Fit to window", .zoomFit))
             Menu {
                 Button("New note") { addNote(at: camera.world(CGPoint(x: viewport.width / 2, y: viewport.height / 2))) }
                 Button("New frame") { addFrame(at: camera.world(CGPoint(x: viewport.width / 2, y: viewport.height / 2))) }

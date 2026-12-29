@@ -1,361 +1,336 @@
 import SwiftUI
-import Combine
 import AppKit
 import YmuxCore
 import YmuxMac
 
-/// A standard Settings window: one concern per tab, applied when the window closes.
+/// The Settings window: its pages in a sidebar with a search box, and the open page beside it (#519).
+/// Changes apply at once; the text fields' last edits are saved when the window closes.
 struct NextSettingsView: View {
-    // AppKit keeps visited tabs alive. Read through WorkspaceView so a session
-    // update doesn't invalidate the tab layout or any of those pages (#510).
+    // Pages read through WorkspaceView, so a session update doesn't lay this out again (#510).
     let model: Coordinator
-    /// The open tab, which `NextSettingsWindow.show(model:tab:)` can choose (#290).
+    /// The open page, which `NextSettingsWindow.show(model:tab:)` can choose (#290).
     @ObservedObject var selection: SettingsSelection
-    @State private var tidyingProjects = false
     var paneHighlight = PaneHighlight()
+    private static let sidebarWidth: CGFloat = 220
+
     var body: some View {
-        TabView(selection: $selection.tab) {
-            general.frame(maxWidth: 640).tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
-            ModelSettings(model: model, refreshing: $selection.refreshingModels, provider: $selection.modelProvider).padding(20).tabItem { Label("Models", systemImage: "cpu") }.tag(SettingsTab.models)
-            Form {
-                Section("App icon") { AppIconSettings(model: model) }
-                Section("Keyboard navigation") {
-                    Toggle("Highlight the focused pane", isOn: paneHighlight.$enabled)
-                }
-                Section("Colors") { ThemeSettings(model: model) }
-                Section("Text size") { FontSizeSettings(model: model) }
-                Section("Discussion layout") { DiscussionWidthSettings(model: model) }
-            }.formStyle(.grouped).frame(maxWidth: 640).tabItem { Label("Appearance", systemImage: "paintpalette") }.tag(SettingsTab.appearance)
-            ForEach(NextSettingsWindow.shared.panes) { pane in pane.content().frame(maxWidth: 640).tabItem { Label(pane.title, systemImage: pane.systemImage) }.tag(SettingsTab.pane(pane.id)) }
-            RemoteHostsSettings().frame(maxWidth: 640).tabItem { Label("Remote hosts", systemImage: "server.rack") }.tag(SettingsTab.remoteHosts)
-            advanced.frame(maxWidth: 640).tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }.tag(SettingsTab.advanced)
-        }
-        .frame(minWidth: 640, maxWidth: .infinity, minHeight: 520, maxHeight: .infinity)
+        NavigationSplitView(columnVisibility: .constant(.all)) {
+            SettingsSidebar(model: model, selection: selection)
+                .toolbar(removing: .sidebarToggle)
+                .frame(minWidth: Self.sidebarWidth)
+                .navigationSplitViewColumnWidth(min: Self.sidebarWidth, ideal: Self.sidebarWidth, max: Self.sidebarWidth)
+        } detail: { detail }
+        .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: NextSettingsWindow.minSize.width, maxWidth: .infinity, minHeight: NextSettingsWindow.minSize.height, maxHeight: .infinity)
         .onDisappear { model.saveUI(); Task { await model.discoverProjectsAsync() } }
     }
-    private var view: WorkspaceView { model.view }
-    private var general: some View {
-        Form {
-            Section {
-                LabeledContent("Projects folder") {
-                    HStack {
-                        Text(view.state.settings.projectRoot).lineLimit(1).truncationMode(.head).foregroundStyle(.secondary).textSelection(.enabled)
-                        Button("Choose…") { chooseProjectRoot(model) }
-                    }
-                }
-                LabeledContent("Found") {
-                    Text(view.discoveringProjects ? "Looking…" : view.projectDiscoveryError ?? Self.found(view.projects.count, archived: view.archivedCatalogProjects.count)).foregroundStyle(view.projectDiscoveryError == nil ? .secondary : Color.red)
-                }
-                LabeledContent("Old projects") {
-                    Button("Tidy Up Projects…") { tidyingProjects = true }.disabled(view.projects.isEmpty).accessibilityIdentifier("tidyUpProjects")
-                }
-            } footer: { Text("Each immediate subfolder is a project. An empty folder works; agents create projects in it. Archived projects stay in the folder; ymux leaves them out of New goal and quick chat.").frame(maxWidth: .infinity, alignment: .leading) }
-            RepositoryFoldersSettings(model: model)
-            Section {
-                LabeledContent("Goal manager's home") {
-                    ProjectChoiceButton(model: model, selection: Binding(get: { view.state.settings.metaProject }, set: { model.state.settings.metaProject = $0 }), noneTitle: "None")
-                }
-            } footer: { Text("The project the goal manager works from. It can still reach every project.").frame(maxWidth: .infinity, alignment: .leading) }
-            Section {
-                FreshLeadThresholdPicker(selection: Binding(get: { view.state.settings.newBackgroundGoalThreshold }, set: { tokens in
-                    do { try model.setBackgroundFreshLeadThreshold(tokens) }
-                    catch { model.ui.errorMessage = error.localizedDescription }
-                }))
-            } header: { Text("Background goals") } footer: {
-                Text("For new background goals, start a fresh lead when idle above this many context tokens. Existing goals keep their thresholds.")
-                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+
+    private var detail: some View {
+        VStack(spacing: 0) {
+            // In the title bar's place, beside the window's buttons.
+            Text(SettingsPage.page(selection.tab)?.title ?? "")
+                .font(.title2.weight(.semibold)).lineLimit(1).accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 22).frame(height: 52)
+            Divider()
+            ScrollViewReader { proxy in
+                page.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onAppear { jump(proxy) }
+                    .onChange(of: selection.jump) { jump(proxy) }
             }
-            Section {
-                Toggle("Goal notifications", isOn: Binding(get: { view.state.settings.notifiesAgentPosts }, set: { model.state.settings.notifyAgentPosts = $0; model.saveUI() }))
-                Toggle("Only notify me about requests and problems", isOn: Binding(get: { view.state.settings.notifiesOnlyRequests }, set: { model.state.settings.notifyOnlyRequests = $0; model.saveUI() }))
-                    .disabled(!view.state.settings.notifiesAgentPosts)
-            } header: { Text("Notifications") } footer: { Text("Not shown while you're reading that goal's discussion. Banners and sounds follow System Settings › Notifications › \(AppVersion.name).").frame(maxWidth: .infinity, alignment: .leading) }
-            Section {
-                GlobalHotkeySettings(model: model)
-            } header: { Text("Global hotkey") } footer: { Text("Works from any app; press it again with ymux in front to hide ymux. Use ⌃, or ⌘ with ⌥. No extra macOS permission is needed.").frame(maxWidth: .infinity, alignment: .leading) }
-            DictationSettings(model: model)
-        }.formStyle(.grouped)
-        .sheet(isPresented: $tidyingProjects) { TidyUpProjectsSheet(model: model) }
+        }
+        .ignoresSafeArea(.container, edges: .top)
     }
+    @ViewBuilder private var page: some View {
+        switch selection.tab {
+        case .general: GeneralSettings(model: model)
+        case .appearance: AppearanceSettings(model: model)
+        case .shortcuts: ShortcutSettings(model: model, selection: selection, paneHighlight: paneHighlight)
+        case .notifications: NotificationSettings(model: model)
+        case .dictation: DictationSettings(model: model)
+        case .models: ModelSettings(model: model, selection: selection)
+        case .pane(let id): NextSettingsWindow.shared.panes.first { $0.id == id }?.content()
+        case .remoteHosts: RemoteHostsSettings(selection: selection)
+        case .advanced: AdvancedSettings(model: model)
+        }
+    }
+    /// Scrolls to the setting a search result named, once its page is laid out.
+    private func jump(_ proxy: ScrollViewProxy) {
+        guard let anchor = selection.jump?.anchor else { return }
+        DispatchQueue.main.async { proxy.scrollTo(anchor, anchor: .top) }
+    }
+
     static func found(_ count: Int, archived: Int) -> String {
         "\(count) project\(count == 1 ? "" : "s")" + (archived > 0 ? ", \(archived) archived" : "")
     }
-    private var advanced: some View {
-        Form {
-            Section("Tools") {
-                ToolPathField(title: "Codex", path: Binding(get: { view.state.settings.executable }, set: { model.state.settings.executable = $0 }), model: model)
-                ToolPathField(title: "Claude Code", path: Binding(get: { view.state.settings.claudeExecutable ?? model.claudeExecutable }, set: { model.state.settings.claudeExecutable = $0 }), model: model)
-                ToolPathField(title: "Antigravity", path: Binding(get: { view.agyExecutable }, set: { model.state.settings.agyExecutable = $0 }), model: model)
-                ToolPathField(title: "Pi", path: Binding(get: { view.state.settings.piExecutable ?? model.piExecutable }, set: { model.state.settings.piExecutable = $0 }), model: model)
-            }
-            CodexClientIdentitySettings(model: model)
-            Section {
-                Toggle("Hibernate idle agents", isOn: Binding(get: { view.state.settings.hibernatesIdleAgents }, set: { model.state.settings.hibernateIdleAgents = $0; model.saveUI() }))
-                    .accessibilityIdentifier("hibernateIdleAgents")
-            } header: { Text("Memory") } footer: { Text("Ends the process of a Claude Code or Antigravity agent that has been idle for 15 minutes while its goal waits for a check or for you, or runs in the background. It resumes with its conversation when there's work, when you reply, or when you choose Resume.").multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading) }
-            Section {
-                Button("Restart Codex with the installed version") { model.ui.perform { try await model.restartHost() } }.disabled(!view.host.codexConnected)
-            } footer: { Text("Agents must be idle and terminals detached. Only ymux's own Codex service restarts.").frame(maxWidth: .infinity, alignment: .leading) }
-        }.formStyle(.grouped)
-    }
 }
 
-private struct CodexClientIdentitySettings: View {
-    private enum Choice: Hashable { case codexDefault, ymux, custom }
+// MARK: Sidebar
 
+private struct SettingsSidebar: View {
     let model: Coordinator
-    @State private var choosingCustom = false
-    @State private var needsRestart = false
-    @State private var draft = ""
-
-    private var identity: CodexClientIdentity { model.view.state.settings.codexClientIdentity ?? .codexDefault }
-    private var choice: Choice {
-        if choosingCustom { return .custom }
-        switch identity {
-        case .codexDefault: return .codexDefault
-        case .ymux: return .ymux
-        case .custom: return .custom
-        }
-    }
-    private var customName: String? { CodexClientIdentity.validCustomName(draft) }
+    @ObservedObject var selection: SettingsSelection
+    @State private var result: String?
+    @FocusState private var searching: Bool
 
     var body: some View {
-        Section {
-            Picker("Client identity", selection: Binding(get: { choice }, set: select)) {
-                Text("Codex default").tag(Choice.codexDefault)
-                Text("ymux").tag(Choice.ymux)
-                Text("Custom").tag(Choice.custom)
-            }.accessibilityIdentifier("codexClientIdentity")
-            if choice == .custom {
-                HStack {
-                    TextField("Custom name", text: $draft)
-                        .accessibilityIdentifier("codexCustomClientName")
-                        .onSubmit(saveCustomName)
-                    Button("Save", action: saveCustomName)
-                        .disabled(customName.map { identity == .custom($0) } ?? true)
-                }
-                if !draft.isEmpty && customName == nil {
-                    Text("Use 1–64 letters (A–Z), digits, dots, underscores or hyphens. Codex’s internal names are reserved.")
-                        .foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            search.padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 8)
+            if SettingsSearch.isEmpty(selection.search) { pages } else { results }
+        }
+    }
+    private var search: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("Search", text: $selection.search).textFieldStyle(.plain).focused($searching)
+                .onSubmit { if let first = found.first { open(first) } }
+                .onExitCommand { selection.search = "" }
+                .accessibilityIdentifier("settings-search").accessibilityLabel("Search settings")
+            if !selection.search.isEmpty {
+                Button { selection.search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain).help("Clear the search").accessibilityLabel("Clear the search")
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(searching ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.12)))
+    }
+    private var pages: some View {
+        List(selection: Binding(get: { Optional(selection.tab) }, set: { if let tab = $0 { selection.open(tab) } })) {
+            ForEach(Array(SettingsPage.groups().enumerated()), id: \.offset) { _, group in
+                Section {
+                    ForEach(group) { page in
+                        HStack(spacing: 8) { SettingsBadge(page: page); Text(page.title).lineLimit(1) }
+                            .accessibilityElement(children: .combine).tag(page.tab).accessibilityIdentifier("settings-page-" + page.title)
+                    }
                 }
             }
-        } header: {
-            Text("Codex")
-        } footer: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Restart Codex below to apply this identity on this Mac. It applies only to new threads. Resumed threads keep their saved originator.")
-                if needsRestart {
-                    Text("The running Codex service reports a different identity.").foregroundStyle(Color.orange)
+        }.listStyle(.sidebar)
+    }
+
+    private var found: [SettingsSearch.Result] { SettingsSearch.results(selection.search, settings: model.view.state.settings) }
+    @ViewBuilder private var results: some View {
+        let found = found
+        if found.isEmpty {
+            Text("No settings match “\(selection.search)”").foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .padding(.horizontal, 16).padding(.top, 24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        } else {
+            List(selection: Binding(get: { result }, set: { id in if let hit = found.first(where: { $0.id == id }) { open(hit) } })) {
+                ForEach(found) { hit in
+                    HStack(spacing: 8) {
+                        SettingsBadge(page: hit.page)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(hit.title).lineLimit(2)
+                            if hit.title != hit.page.title { Text(hit.page.title).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                    .accessibilityElement(children: .combine).tag(hit.id).accessibilityIdentifier("settings-result-" + hit.title)
                 }
-            }
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .onAppear {
-            if case .custom(let name) = identity { draft = name }
-        }
-        // The running service can report a different identity on thread/start.
-        // That flag lives outside WorkspaceView. Read it after each change,
-        // and update the warning only when the result changes.
-        .onReceive(model.objectWillChange.receive(on: RunLoop.main)
-            .map { model.codexClientIdentityNeedsRestart }
-            .prepend(model.codexClientIdentityNeedsRestart)
-            .removeDuplicates()) { needsRestart = $0 }
-    }
-
-    private func select(_ choice: Choice) {
-        choosingCustom = choice == .custom
-        switch choice {
-        case .codexDefault: save(.codexDefault)
-        case .ymux: save(.ymux)
-        case .custom: break
+            }.listStyle(.sidebar)
         }
     }
-
-    private func saveCustomName() {
-        guard let customName else { return }
-        draft = customName
-        save(.custom(customName))
-    }
-
-    private func save(_ identity: CodexClientIdentity) {
-        model.state.settings.codexClientIdentity = identity
-        model.saveUI()
+    private func open(_ hit: SettingsSearch.Result) {
+        result = hit.id
+        selection.open(hit.page.tab, anchor: hit.anchor, shortcuts: hit.shortcuts)
     }
 }
 
-private struct RepositoryFoldersSettings: View {
-    let model: Coordinator
-    private var folders: [String] { model.view.state.settings.repositoryFolders ?? [] }
-
+/// A page's symbol, white on its color, as in System Settings.
+struct SettingsBadge: View {
+    let page: SettingsPage
     var body: some View {
-        Section {
-            ForEach(folders, id: \.self) { path in
-                HStack {
-                    Text(path).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(path)
-                    Spacer()
-                    Button {
-                        save(folders.filter { $0 != path })
-                    } label: { Image(systemName: "minus.circle") }
-                    .buttonStyle(.borderless).accessibilityLabel("Remove \(path)").help("Remove folder")
-                }
-            }
-            Button("Add Folders…") {
-                let panel = NSOpenPanel()
-                panel.canChooseDirectories = true
-                panel.canChooseFiles = false
-                panel.allowsMultipleSelection = true
-                panel.begin { result in
-                    guard result == .OK else { return }
-                    let additions = panel.urls.map(\.path).filter { !folders.contains($0) }
-                    save(folders + additions)
-                }
-            }
-        } header: { Text("Repository folders") } footer: {
-            Text("ymux looks here for Git clones when a goal moves to this Mac. Leave the list empty to use $GIT_ROOT and the standard folders under your home folder.")
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func save(_ paths: [String]) {
-        model.state.settings.repositoryFolders = paths
-        model.saveUI()
+        Image(systemName: page.symbol).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.white)
+            .frame(width: 22, height: 22)
+            .background(page.tint.gradient, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
-/// Settings › General › Dictation (#428): a dictation app's paste goes to the reply box's target.
-struct DictationSettings: View {
-    let model: Coordinator
-    @State private var typed = ""
-    private var apps: [String] { model.view.state.settings.dictationAppIDs }
+// MARK: Pages
 
-    var body: some View {
-        Section {
-            Toggle("Send dictated text", isOn: Binding(get: { model.view.state.settings.sendsDictatedText }, set: { model.state.settings.sendDictatedText = $0; model.saveUI() }))
-                .accessibilityIdentifier("sendDictatedText")
-            ForEach(apps, id: \.self) { id in
-                HStack {
-                    DictationAppLabel(bundleID: id)
-                    Spacer()
-                    Button { save(apps.filter { $0 != id }) } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(.borderless).accessibilityLabel("Remove \(id)").help("Remove app")
-                }
-            }
-            HStack {
-                TextField("Bundle ID", text: $typed, prompt: Text("Bundle ID, such as com.pais.handy"))
-                    .labelsHidden().onSubmit(addTyped).accessibilityIdentifier("dictationBundleID")
-                Button("Add", action: addTyped).disabled(DictationPaste.cleaned(typed) == nil)
-                Button("Choose App…", action: chooseApp)
-            }
-        } header: { Text("Dictation") } footer: {
-            Text("When one of these apps pastes what you said, ymux sends it to the current reply target. If you're already typing in the reply box, it sends the transcription together with your draft. In another text box, such as a Review comment, New goal or a terminal, it's only pasted. Turn off Send dictated text to leave the text in the reply box. Works with apps that paste with ⌘V, such as Handy.")
-                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-    private func addTyped() {
-        guard DictationPaste.cleaned(typed) != nil else { return }
-        save(DictationPaste.adding(typed, to: apps)); typed = ""
-    }
-    private func chooseApp() {
-        let panel = NSOpenPanel()
-        panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.allowedContentTypes = [.applicationBundle]
-        panel.allowsMultipleSelection = true
-        panel.begin { result in
-            guard result == .OK else { return }
-            let ids = panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
-            save(ids.reduce(apps) { DictationPaste.adding($1, to: $0) })
-        }
-    }
-    private func save(_ ids: [String]) {
-        model.state.settings.dictationApps = ids
-        model.saveUI()
-    }
+/// `pane` is a page that an optional part of the app adds, by its `SettingsPane.id`.
+enum SettingsTab: Hashable { case general, appearance, shortcuts, notifications, dictation, models, pane(String), remoteHosts, advanced }
+
+/// A setting the search box finds. `anchor` is the `id` of a view on its page, which a click scrolls to.
+package struct SettingsEntry: Sendable {
+    let title: String, keywords: String, anchor: String?
+    package init(_ title: String, _ keywords: String = "", anchor: String? = nil) { self.title = title; self.keywords = keywords; self.anchor = anchor }
 }
 
-/// An installed app's icon and name, with its bundle ID; just the ID when it isn't installed.
-private struct DictationAppLabel: View {
-    let bundleID: String
-    var body: some View {
-        let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
-        HStack(spacing: 8) {
-            if let url { Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 20, height: 20) }
-            else { Image(systemName: "app.dashed").frame(width: 20, height: 20).foregroundStyle(.secondary) }
-            VStack(alignment: .leading, spacing: 1) {
-                if let url { Text(FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")) }
-                Text(bundleID).font(url == nil ? .body : .caption).foregroundStyle(url == nil ? .primary : .secondary).textSelection(.enabled)
-            }
-        }.help(url?.path ?? "Not installed on this Mac")
-    }
-}
-
-/// Whitespace around a path goes when you leave the field, and when a saved one comes up.
-/// It stays while you type, because a path can contain spaces (#240).
-private struct ToolPathField: View {
-    let title: String
-    @Binding var path: String
-    let model: Coordinator
-    @FocusState private var focused: Bool
-    var body: some View {
-        TextField(title, text: $path)
-            .focused($focused)
-            .onSubmit(trim)
-            .onAppear(perform: trim)
-            .onChange(of: focused) { _, focused in if !focused { trim() } }
-    }
-    private func trim() {
-        let trimmed = YmuxCore.Settings.toolPath(path)
-        guard trimmed != path else { return }
-        path = trimmed; model.saveUI()
-    }
-}
-
-/// `pane` is a tab that an optional part of the app adds, by its `SettingsPane.id`.
-enum SettingsTab: Hashable { case general, models, appearance, pane(String), remoteHosts, advanced }
-/// A Settings tab from a part of the app that a build can leave out (`AppExtensions`, #310):
-/// Phone, in builds with phone access. It sits after Appearance.
+/// A Settings page from a part of the app that a build can leave out (`AppExtensions`, #310):
+/// Phone, in builds with phone access. It sits after Models.
 package struct SettingsPane: Identifiable {
     package let id: String
-    let title: String, systemImage: String
+    let title: String, systemImage: String, tint: Color, keywords: String, entries: [SettingsEntry]
     let content: () -> AnyView
-    package init(id: String, title: String, systemImage: String, content: @escaping () -> AnyView) {
-        self.id = id; self.title = title; self.systemImage = systemImage; self.content = content
+    package init(id: String, title: String, systemImage: String, tint: Color = .gray, keywords: String = "", entries: [SettingsEntry] = [], content: @escaping () -> AnyView) {
+        self.id = id; self.title = title; self.systemImage = systemImage; self.tint = tint; self.keywords = keywords; self.entries = entries; self.content = content
     }
 }
+
+/// A page's place in the sidebar and what the search box finds on it.
+struct SettingsPage: Identifiable {
+    let tab: SettingsTab, title: String, symbol: String, tint: Color, keywords: String, entries: [SettingsEntry]
+    var id: SettingsTab { tab }
+
+    @MainActor static func groups(_ panes: [SettingsPane]? = nil) -> [[SettingsPage]] {
+        let panes = panes ?? NextSettingsWindow.shared.panes
+        return [[general, appearance, shortcuts, notifications, dictation],
+         [models] + panes.map { SettingsPage(tab: .pane($0.id), title: $0.title, symbol: $0.systemImage, tint: $0.tint, keywords: $0.keywords, entries: $0.entries) } + [remoteHosts],
+         [advanced]]
+    }
+    @MainActor static func page(_ tab: SettingsTab) -> SettingsPage? { groups().joined().first { $0.tab == tab } }
+
+    private static let general = SettingsPage(tab: .general, title: "General", symbol: "gearshape.fill", tint: .gray, keywords: "", entries: [
+        .init("Projects folder", "directory root workspace location", anchor: "projects"),
+        .init("Tidy Up Projects", "old archive clean", anchor: "projects"),
+        .init("Repository folders", "git clones repos worktree antigravity sandbox", anchor: "repositories"),
+        .init("Goal manager's home", "project", anchor: "managerHome"),
+        .init("Fresh lead threshold", "background goals context tokens", anchor: "backgroundGoals"),
+    ])
+    private static let appearance = SettingsPage(tab: .appearance, title: "Appearance", symbol: "paintpalette.fill", tint: .blue, keywords: "look display", entries: [
+        .init("App icon", "dock paper monogram", anchor: "appIcon"),
+        .init("Theme", "colors dark light mode custom", anchor: "theme"),
+        .init("Theme files", "json folder custom agent", anchor: "themeFiles"),
+        .init("Discussion font size", "text bigger smaller", anchor: "textSize"),
+        .init("Terminal font size", "text bigger smaller", anchor: "textSize"),
+        .init("Discussion maximum width", "layout", anchor: "discussionLayout"),
+    ])
+    private static let shortcuts = SettingsPage(tab: .shortcuts, title: "Keyboard Shortcuts", symbol: "keyboard.fill", tint: .indigo, keywords: "keys keybindings hotkeys bindings", entries: [
+        .init("Global hotkey", "shortcut any app front show hide system-wide", anchor: "globalHotkey"),
+        .init("Highlight the focused pane", "keyboard focus outline", anchor: "focus"),
+    ])
+    private static let notifications = SettingsPage(tab: .notifications, title: "Notifications", symbol: "bell.badge.fill", tint: .red, keywords: "alerts", entries: [
+        .init("Goal notifications", "alerts banners sounds"),
+        .init("Only notify me about requests and problems", "alerts quiet"),
+    ])
+    private static let dictation = SettingsPage(tab: .dictation, title: "Dictation", symbol: "mic.fill", tint: .orange, keywords: "voice speech", entries: [
+        .init("Send dictated text", "dictation voice speech reply"),
+        .init("Dictation apps", "bundle id handy voice", anchor: "dictationApps"),
+    ])
+    private static let models = SettingsPage(tab: .models, title: "Models", symbol: "cpu.fill", tint: .purple, keywords: "providers codex claude pi antigravity", entries: [
+        .init("Default model and effort", "reasoning", anchor: "defaultModel"),
+        .init("Allowed models and efforts", "enable disable reasoning providers codex claude pi antigravity", anchor: "allowedModels"),
+        .init("Refresh capabilities", "reload catalog models", anchor: "allowedModels"),
+    ])
+    private static let remoteHosts = SettingsPage(tab: .remoteHosts, title: "Remote Hosts", symbol: "server.rack", tint: .teal, keywords: "server ssh coder linux", entries: [
+        .init("Add a remote host", "server ssh coder connect command"),
+        .init("Install or update ymuxd", "server upgrade version"),
+        .init("Refresh a host's models", "server reload"),
+    ])
+    private static let advanced = SettingsPage(tab: .advanced, title: "Advanced", symbol: "wrench.and.screwdriver.fill", tint: .gray, keywords: "", entries: [
+        .init("Command-line tools", "path executable codex claude code antigravity agy pi cli binary", anchor: "tools"),
+        .init("Codex client identity", "originator name", anchor: "codexIdentity"),
+        .init("Restart Codex", "service app-server update version", anchor: "restartCodex"),
+        .init("Hibernate idle agents", "memory sleep ram process hibernation", anchor: "memory"),
+    ])
+}
+
+/// What the sidebar's search box finds: pages, settings on them, and keyboard shortcuts.
+enum SettingsSearch {
+    struct Result: Identifiable {
+        let page: SettingsPage, title: String, anchor: String?
+        /// Opens the Keyboard Shortcuts page with this in its own search field.
+        var shortcuts: String?
+        var id: String { page.title + "/" + (shortcuts == nil ? title : "shortcuts") }
+    }
+    static func isEmpty(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
+
+    /// Every word must be in the name or keywords. Names that start with the text come first, then other names, then keywords.
+    @MainActor static func results(_ text: String, settings: YmuxCore.Settings, pages: [SettingsPage]? = nil) -> [Result] {
+        let words = text.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return [] }
+        let query = words.joined(separator: " ")
+        func rank(_ title: String, _ keywords: String) -> Int? {
+            let title = title.lowercased(), all = title + " " + keywords.lowercased()
+            guard words.allSatisfy(all.contains) else { return nil }
+            return title.hasPrefix(query) ? 0 : words.allSatisfy(title.contains) ? 1 : 2
+        }
+        var ranked: [(rank: Int, result: Result)] = []
+        for page in pages ?? Array(SettingsPage.groups().joined()) {
+            if let rank = rank(page.title, page.keywords) { ranked.append((rank, Result(page: page, title: page.title, anchor: nil))) }
+            for entry in page.entries {
+                if let rank = rank(entry.title, entry.keywords) { ranked.append((rank, Result(page: page, title: entry.title, anchor: entry.anchor))) }
+            }
+            if page.tab == .shortcuts {
+                let count = ShortcutRow.matching(.text(text), in: ShortcutRow.all(settings)).count
+                if count > 0 { ranked.append((2, Result(page: page, title: "\(count) shortcut\(count == 1 ? "" : "s") for “\(text.trimmingCharacters(in: .whitespaces))”", anchor: nil, shortcuts: text))) }
+            }
+        }
+        return ranked.enumerated().sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }.map(\.element.result)
+    }
+}
+
+// MARK: Window
+
+/// What stays while the Settings window is open, whichever page shows.
 @MainActor final class SettingsSelection: ObservableObject {
+    struct Jump: Equatable { let anchor: String?, count: Int }
     @Published var tab = SettingsTab.general
+    @Published var search = ""
+    /// Where the last search result pointed; the count makes a repeated click scroll again.
+    @Published private(set) var jump: Jump?
+    /// Text for the Keyboard Shortcuts page's search field, which takes it.
+    @Published var shortcutSearch: String?
     @Published var modelProvider = AgentProvider.codex
     @Published var refreshingModels = false
+    @Published var modelResults: [HostModelRefreshResult] = []
+    /// Work on remote hosts, by host ID: an install goes on, and keeps its log, while another page shows.
+    private var hostWork: [String: RemoteHostWork] = [:]
+
+    func open(_ tab: SettingsTab, anchor: String? = nil, shortcuts: String? = nil) {
+        if let shortcuts { shortcutSearch = shortcuts }
+        if self.tab != tab { self.tab = tab }
+        jump = anchor.map { Jump(anchor: $0, count: (jump?.count ?? 0) + 1) }
+    }
+    func work(on host: String) -> RemoteHostWork {
+        if let work = hostWork[host] { return work }
+        let work = RemoteHostWork(); hostWork[host] = work
+        return work
+    }
+    /// The window closed: the next one starts without old results, and work under way keeps going.
+    func closed() {
+        search = ""; jump = nil; shortcutSearch = nil
+        if !refreshingModels { modelResults = [] }
+        hostWork = hostWork.filter { $0.value.busy }
+    }
 }
 
 /// Hosts Settings in its own window, as Mac apps do.
 @MainActor final class NextSettingsWindow: NSObject, NSWindowDelegate {
     static let shared = NextSettingsWindow()
-    /// Tabs from optional parts of the app (`AppExtensions`); set at launch.
+    static let minSize = NSSize(width: 760, height: 480)
+    /// Pages from optional parts of the app (`AppExtensions`); set at launch.
     var panes: [SettingsPane] = []
     private var window: NSWindow?
     private let selection = SettingsSelection()
-    /// Shows Settings, on `tab` when given (the Remote hosts popover opens Remote hosts, #290).
+    /// Shows Settings, on `tab` when given (the Remote hosts popover opens Remote Hosts, #290).
     func show(model: Coordinator, tab: SettingsTab? = nil, presentation: WindowPresentation = .automatic) {
-        if let tab { selection.tab = tab }
+        if let tab { selection.search = ""; selection.open(tab) }
         if window == nil {
-            let w = AuxiliaryWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 680), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            w.title = "Settings"; w.isReleasedWhenClosed = false; w.delegate = self
+            let w = AuxiliaryWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 660), styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            // The page draws its own title; this one names the window in the Window menu and to VoiceOver.
+            w.title = "Settings"; w.titleVisibility = .hidden; w.titlebarAppearsTransparent = true
+            // An empty toolbar gives the title bar the height the page's title needs.
+            w.toolbar = NSToolbar(identifier: "ymux.settings"); w.toolbarStyle = .unified; w.toolbar?.showsBaselineSeparator = false
+            w.isReleasedWhenClosed = false; w.delegate = self
             w.contentView = nil
-            w.contentMinSize = NSSize(width: 640, height: 520)
+            w.contentMinSize = Self.minSize
+            w.contentMaxSize = NSSize(width: 1200, height: CGFloat.greatestFiniteMagnitude)
             w.center(); window = w
         }
         if let window, window.contentView == nil {
             let content = NSHostingView(rootView: NextSettingsView(model: model, selection: selection))
-            // A tab's ideal size must not resize the window when switching tabs.
+            // A page's ideal size must not resize the window when switching pages.
             content.sizingOptions = [.minSize]
             window.contentView = content
         }
         presentation.show(window)
     }
     func windowWillClose(_ notification: Notification) {
-        // Keep the frame and selection, but drop every SwiftUI observer. A retained,
+        // Keep the frame and page, but drop every SwiftUI observer. A retained,
         // closed NSWindow otherwise keeps redrawing Models on each state change (#341).
         window?.contentView = nil
+        selection.closed()
     }
 }

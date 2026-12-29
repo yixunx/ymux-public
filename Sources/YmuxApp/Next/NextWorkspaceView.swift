@@ -381,7 +381,7 @@ struct NextWorkspaceView: View {
             // starts on Discussion (#197, #229).
             var shownTab = tab
             if case .goal(let id) = value {
-                // Where this goal is among the rows that need you, for ⌘J after you answer it.
+                // Where this goal is among the rows that need you, for ⇧⌘J after you answer it.
                 commands.keyboard.needsYouRows = RemoteHosts.shared.needsYouRows(local: model.projection)
                 shownTab = goalTab(id)
                 if shownTab != tab { tab = shownTab }
@@ -404,7 +404,7 @@ struct NextWorkspaceView: View {
                 case .quickChat:
                     conversationTab = .discussion
                     if let id = workspaceView.quickChat?.id { model.ui.openConversation(id) }
-                    else if workspaceView.quickChatProject != nil, model.view.canStartNewWork { model.ui.perform { _ = try await model.ui.openQuickChat() } }
+                    else if workspaceView.quickChatProject != nil, model.view.canStartQuickChat { model.ui.perform { _ = try await model.ui.openQuickChat() } }
                 default: break
                 }
             }
@@ -716,10 +716,10 @@ struct NextWorkspaceView: View {
                         Image(systemName: "plus")
                         if detailWidth > 720 {
                             Text("New conversation")
-                            Text("⌘T").foregroundStyle(.secondary)
+                            if let keys = Shortcuts.keys(.newManagerConversation) { Text(keys).foregroundStyle(.secondary) }
                         }
                     }
-                }.help("New conversation (⌘T)").accessibilityLabel("New conversation")
+                }.help(Shortcuts.help("New conversation", .newManagerConversation)).accessibilityLabel("New conversation")
                 let blocker = clearConversationBlocker(.goalManager)
                 if manager.id == workspaceView.topManager?.id {
                     clearConversationButton(.goalManager, blocker: blocker)
@@ -728,7 +728,7 @@ struct NextWorkspaceView: View {
                         model.ui.perform { try await model.closeManagerConversation(manager.id) }
                     }
                     .labelStyle(.iconOnly)
-                    .help("Close conversation")
+                    .help(Shortcuts.help("Close conversation", .closeManagerConversation))
                     .accessibilityLabel("Close conversation")
                 }
                 Menu {
@@ -761,7 +761,7 @@ struct NextWorkspaceView: View {
                 }
             } else {
                 WorkspaceStatusActions(compact: layout.compactStatus, done: false,
-                    help: "Mark this review as done (⇧⌘D): it leaves the sidebar until the lead gives you new code to review or asks a question. The goal's menu brings it back.",
+                    help: "Mark this review as done\(Shortcuts.hint(.toggleGoalDone)): it leaves the sidebar until the lead gives you new code to review or asks a question. The goal's menu brings it back.",
                     action: reviewDone) {
                     Button { reviewHide() } label: { Label("Hide", systemImage: "eye.slash") }.labelStyle(.iconOnly)
                         .disabled(pageModel.reviewHideUnavailable != nil)
@@ -772,7 +772,7 @@ struct NextWorkspaceView: View {
         if let goal = goalHead {
             let done = goal.status == "done"
             WorkspaceStatusActions(compact: layout.compactStatus, done: done,
-                help: done ? "Reopen this goal (⇧⌘D)" : "Mark this goal as done (⇧⌘D)",
+                help: Shortcuts.help(done ? "Reopen this goal" : "Mark this goal as done", .toggleGoalDone),
                 action: { setStatus(goal.id, done ? "active" : "done") }) {
                 if !done, !pageModel.view.isRemote {
                     Button {
@@ -780,7 +780,7 @@ struct NextWorkspaceView: View {
                         model.ui.perform { _ = try await model.ui.openSideChat(goal.id) }
                     } label: { Label("Ask aside", systemImage: "text.bubble") }
                         .labelStyle(.iconOnly)
-                        .help("Open this goal's side chat: quick questions without involving its agents (⇧⌘K)")
+                        .help(Shortcuts.help("Open this goal's side chat: quick questions without involving its agents", .askAside))
                 }
             }
         }
@@ -794,9 +794,9 @@ struct NextWorkspaceView: View {
     }
 
     private var inspectorToggle: some View {
-        // ⌥⌘I is the View menu's key equivalent.
+        // Its shortcut is the View menu's.
         Button { showInspector.toggle() } label: { Label("Agent", systemImage: "sidebar.right") }
-            .help("Show or hide the agent panel (⌥⌘I)")
+            .help(Shortcuts.help("Show or hide the agent panel", .toggleInspector))
     }
 
     // MARK: Keyboard and menu actions
@@ -1033,7 +1033,7 @@ struct NextWorkspaceView: View {
             discussionReveal = .init(goalID: goalID, target: .init(entryID: entry.id, action: action))
         case .history(let forward): moveInHistory(forward: forward)
         case .needsYou(let forward):
-            // In Inbox mode ⌘J goes on to the next thing (#376) and ⇧⌘J back (#380).
+            // In Inbox mode ⇧⌘J goes on to the next thing (#376) and ⇧⌘K back (#380).
             if inbox.active {
                 if forward { inbox.next() } else if inbox.canGoBack { inbox.previous() } else { NSSound.beep() }
                 return
@@ -1378,7 +1378,8 @@ struct NextConnectionIndicator: View {
         let problem = workspaceView.hostDraining || !workspaceView.connectionDetail.isEmpty
         Button { showing.toggle() } label: {
             // A borderless button would draw its title in the accent; this is status, not an action.
-            Label { Text(workspaceView.connectionStatus).monospacedDigit().foregroundStyle(.secondary) } icon: {
+            let status = workspaceView.connectionStatus
+            Label { Text(status == "Connected" ? "Codex connected" : status).monospacedDigit().foregroundStyle(.secondary) } icon: {
                 Image(systemName: model.view.host.codexConnected && !problem ? "bolt.horizontal.circle" : "bolt.horizontal.circle.fill")
                     .foregroundStyle(problem ? theme.attentionColor : model.view.host.codexConnected ? theme.secondaryTextColor : theme.dangerColor)
             }
@@ -1797,7 +1798,7 @@ extension NextWorkspaceView {
     /// whose remote host is a local ymuxd with two pending requests: both on the remote goal's page
     /// (1440×900 and 1180×760, the second request's details open), Run on This Mac on the first (as
     /// the card's button does it) beside the pending one, then the second as a result that failed to
-    /// send, ⌘J to the pending one, declining it (#333) and the page once both ended. Each shot logs how tall the discussion is. The run is cancelled at the end, so the local
+    /// send, ⇧⌘J to the pending one, declining it (#333) and the page once both ended. Each shot logs how tall the discussion is. The run is cancelled at the end, so the local
     /// goal's agent stops. `YMUX_CAPTURE_LIGHT` takes them light.
     func captureLocalTask(_ model: Coordinator, out: URL) async {
         typealias H = CaptureHarness
@@ -1856,10 +1857,10 @@ extension NextWorkspaceView {
         model.state.localTaskRuns = (model.state.localTaskRuns ?? []) + [failed]
         destination = .overview; await H.wait(1); destination = .goal(goal.id); await H.wait(3); await shot("local_task_06_running_and_failed_send")
         model.state.localTaskRuns?.removeAll { $0.id == failed.id }
-        // ⌘J (Go → Next Needs You) through the window's own handler: it stops at the pending request and opens it.
+        // ⇧⌘J (Go → Next Needs You) through the window's own handler: it stops at the pending request and opens it.
         LocalTaskDisclosure.shared.expanded = nil; destination = .overview; await H.wait(1)
         for _ in 0..<4 where destination != .goal(goal.id) { handle(.needsYou(forward: true)); await H.wait(1) }
-        step("⌘J: on the goal \(destination == .goal(goal.id)); opened request \(LocalTaskDisclosure.shared.expanded == long.id ? "the pending one" : LocalTaskDisclosure.shared.expanded ?? "none")")
+        step("⇧⌘J: on the goal \(destination == .goal(goal.id)); opened request \(LocalTaskDisclosure.shared.expanded == long.id ? "the pending one" : LocalTaskDisclosure.shared.expanded ?? "none")")
         await H.wait(2); await shot("local_task_07_cmd_j_opens_it")
         // What the page, Needs you and the sidebar say about a goal (#333).
         func state(_ label: String) {
@@ -1907,7 +1908,7 @@ extension NextWorkspaceView {
     /// remote lead ask for one more step (`ymux-probe --local-task-request`, with ymuxd stopped) and
     /// prints its ID. Run and Trust on the first request (as its button does, through the confirmation),
     /// the trusted goal's earlier request still waiting, a new request starting by itself, the local
-    /// goal it became, its result going back, the ⋯ menu's items, Settings → Remote hosts, then Stop
+    /// goal it became, its result going back, the ⋯ menu's items, Settings → Remote Hosts, then Stop
     /// Trusting and a request that waits for the user again. The local goals are finished the way their
     /// lead would (`ymux_update_goal`). `trust.log` says what happened at each step.
     func captureLocalTaskTrust(_ model: Coordinator, out: URL, script: String) async {
@@ -2038,7 +2039,7 @@ extension NextWorkspaceView {
             menuWindow.orderBack(nil); await H.wait(1); await H.shot(name, window: "Goal menu items")
         }
         await showMenu("trust_07_menu_items_trusted_dark")
-        // 7. Settings → Remote hosts lists it.
+        // 7. Settings → Remote Hosts lists it.
         NextSettingsWindow.shared.show(model: model, tab: .remoteHosts); await H.wait(2)
         step("windows: \(NSApp.windows.filter(\.isVisible).map(\.title))")
         await H.shot("trust_08_settings_remote_hosts_dark", window: "Settings")
@@ -2659,7 +2660,7 @@ extension NextWorkspaceView {
     /// Sidebar groups (#373) on `--review-sidebar-fixture --marks --groups` data: Starred made
     /// from both hosts' stars, new groups, Move to Group from a row's real context menu (local and
     /// remote goals), drops on a header and on another group's row, a header dragged to move its
-    /// group, the header's menu, the name sheet, collapsing, ↓ and ⌘J's order, a done goal leaving
+    /// group, the header's menu, the name sheet, collapsing, ↓ and ⇧⌘J's order, a done goal leaving
     /// its group and coming back, and deleting a group. `groups.log` has each step and PASS/FAIL.
     func captureGroups(_ model: Coordinator, out: URL) async {
         typealias H = CaptureHarness
@@ -2836,7 +2837,7 @@ extension NextWorkspaceView {
             check("and expands it", marker("goal:" + tls.id) != nil && !(defaults.string(forKey: "nextCollapsedSections") ?? "").contains("group:" + work.id))
         }
 
-        // 7. ↓ through the sidebar from the first group's first goal; ⌘J's rows.
+        // 7. ↓ through the sidebar from the first group's first goal; ⇧⌘J's rows.
         let firstKey = MergedSidebar.statusSections(hosts()).first { !$0.nodes.isEmpty }?.nodes.first?.key
         let outline = views().compactMap { $0 as? NSOutlineView }.first
         if let firstKey, let outline {
@@ -2854,7 +2855,7 @@ extension NextWorkspaceView {
             step("↓ from the first group's first goal: " + visited.joined(separator: " → "))
             check("↓ goes through the groups' rows", visited.count == 9 && Set(visited).count > 4)
         } else { check("sidebar outline", false) }
-        step("⌘J rows: " + MergedSidebar.needsYouRows(hosts()).map { id in title(model.view.state.goals?.contains { $0.id == id } == true ? id : SidebarOrder.key(host: remote.config.id, goal: id)) }.joined(separator: ", "))
+        step("⇧⌘J rows: " + MergedSidebar.needsYouRows(hosts()).map { id in title(model.view.state.goals?.contains { $0.id == id } == true ? id : SidebarOrder.key(host: remote.config.id, goal: id)) }.joined(separator: ", "))
 
         // 8. A done goal leaves its group for Done and comes back when reopened; deleting a group.
         try? model.setGoalStatus(mine.id, status: "done"); await H.wait(1.5)

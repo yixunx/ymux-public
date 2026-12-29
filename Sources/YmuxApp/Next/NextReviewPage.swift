@@ -29,14 +29,25 @@ extension Notification.Name {
     static let keepListing = "keepListing"
 }
 
-/// The Review tab's keys (#188 round 2), for the `?` card and Help › Keyboard Shortcuts.
-enum ReviewShortcuts {
-    static let list: [(String, String)] = [
-        ("] · [", "Next / previous: Summary, each step, Unassigned"), ("v", "Mark the step viewed and go to the next"),
-        ("j · k", "Next / previous block of changes (threads in Comments)"), ("o", "Open the highlighted block, or the first, in your editor"),
-        ("e", "Show a collapsed change (the highlighted one, else the first in view), or collapse it again"),
-        ("c", "Comment on the selected lines"), ("s", "Show diffs side by side, or unified again (all reviews)"), ("⌘↩ · Esc", "In a comment box: send / cancel"), ("⌘⇧P", "Switch where a new comment goes"), ("⌘F · ⌘G · ⇧⌘G", "Find in the page / next / previous match"), ("?", "Show or hide these keys"), ("⌥⌘4", "The goal's review, or the page from its row"),
-    ]
+/// The Review tab's keys (#188 round 2), for the `?` card. Settings → Keyboard Shortcuts changes them (#519).
+@MainActor enum ReviewShortcuts {
+    static var list: [(keys: String, text: String)] {
+        let rows: [(String?, String)] = [
+            (Shortcuts.list(.reviewNext, .reviewPrevious), "Next / previous: Summary, each step, Unassigned"),
+            (Shortcuts.keys(.reviewViewed), "Mark the step viewed and go to the next"),
+            (Shortcuts.list(.reviewNextBlock, .reviewPreviousBlock), "Next / previous block of changes (threads in Comments)"),
+            (Shortcuts.keys(.reviewOpen), "Open the highlighted block, or the first, in your editor"),
+            (Shortcuts.keys(.reviewExpand), "Show a collapsed change (the highlighted one, else the first in view), or collapse it again"),
+            (Shortcuts.keys(.reviewComment), "Comment on the selected lines"),
+            (Shortcuts.keys(.reviewSideBySide), "Show diffs side by side, or unified again (all reviews)"),
+            ((Shortcuts.keys(.send).map { $0 + " · " } ?? "") + "Esc", Shortcuts.keys(.send) == nil ? "In a comment box: cancel" : "In a comment box: send / cancel"),
+            (Shortcuts.keys(.reviewCommentMode), "Switch where a new comment goes"),
+            ("⌘F · ⌘G · ⇧⌘G", "Find in the page / next / previous match"),
+            (Shortcuts.keys(.reviewKeys), "Show or hide these keys"),
+            (Shortcuts.keys(.showReview), "The goal's review, or the page from its row"),
+        ]
+        return rows.compactMap { keys, text in keys.map { ($0, text) } }
+    }
 }
 
 /// What a review page remembers per review (guide ID) while ymux runs (#188 round 2; per
@@ -438,12 +449,13 @@ struct NextReviewPage: View {
         p.authors = authors(p.guide)
         let split = showsSideBySide
         let inline = inlineEdit.flatMap { $0.view == view && $0.version == p.version.number ? $0.markup : nil }
+        let keys = ReviewPage.Keys(send: Shortcuts.keys(.send), commentMode: Shortcuts.keys(.reviewCommentMode))
         return cache.html(for: .init(guide: p.guide, loadedAt: p.readingCheckout ? nil : p.source.loadedAt, version: p.version.number, view: view, expansion: page.expansion, drafts: drafts,
-                                     theme: settings.workspaceTheme, fontSize: settings.discussionTextSize, authors: p.authors, sideBySide: split, inlineEdit: inline, editedPaths: editedPaths)) {
+                                     theme: settings.workspaceTheme, fontSize: settings.discussionTextSize, authors: p.authors, sideBySide: split, inlineEdit: inline, editedPaths: editedPaths, keys: keys)) {
             var inline = inline
             if let id = inline?.id, let text = memory.texts[id] { inline?.text = text }
             return ReviewPage.html(p, view: view, expansion: page.expansion, theme: settings.workspaceTheme, fontSize: settings.discussionTextSize, drafts: drafts, texts: memory.texts,
-                            sideBySide: split, inlineEdit: inline, editedPaths: editedPaths)
+                            sideBySide: split, inlineEdit: inline, editedPaths: editedPaths, keys: keys)
         }
     }
 
@@ -496,17 +508,17 @@ struct NextReviewPage: View {
             HStack {
                 Text("Review keys").font(.headline)
                 Spacer()
-                Button { showKeys = false } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).help("Close (Esc or ?)")
+                Button { showKeys = false } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).help("Close (Esc" + (Shortcuts.keys(.reviewKeys).map { " or " + $0 } ?? "") + ")")
             }
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
-                ForEach(ReviewShortcuts.list, id: \.0) { item in
+                ForEach(ReviewShortcuts.list, id: \.text) { item in
                     GridRow {
-                        Text(item.0).font(.system(.callout, design: .monospaced)).foregroundStyle(theme.accentColor)
-                        Text(item.1).font(.callout)
+                        Text(item.keys).font(.system(.callout, design: .monospaced)).foregroundStyle(theme.accentColor)
+                        Text(item.text).font(.callout)
                     }
                 }
             }
-            Text("Keys work while the page has focus, not while you type in a comment box.").font(.caption).foregroundStyle(.secondary)
+            Text("Keys work while the page has focus, not while you type in a comment box. Change them in Settings → Keyboard Shortcuts.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(14).frame(width: 400)
         .background(theme.raisedColor, in: RoundedRectangle(cornerRadius: 10))
@@ -868,23 +880,23 @@ struct NextReviewPage: View {
     private var presentation: ReviewPresentation? {
         guide.flatMap { presentation(for: $0) }
     }
-    /// A key the page didn't take: ], [, v, s, ? or Esc.
-    private func pressKey(_ key: String) {
+    /// An action's key that the web view leaves to the page; nil is Esc.
+    private func pressKey(_ key: ShortcutAction?) {
         switch key {
-        case "?": showKeys.toggle(); return
-        case "esc": showKeys = false; return
-        case "s": setSideBySide(!sideBySide); return
+        case .reviewKeys: showKeys.toggle(); return
+        case nil: showKeys = false; return
+        case .reviewSideBySide: setSideBySide(!sideBySide); return
         default: break
         }
         guard let p = presentation else { NSSound.beep(); return }
         let order = p.keyOrder
         switch key {
-        case "]", "[":
-            let forward = key == "]"
+        case .reviewNext, .reviewPrevious:
+            let forward = key == .reviewNext
             let next = order.firstIndex(of: view).map { $0 + (forward ? 1 : -1) } ?? (forward ? 0 : order.count - 1)
             guard order.indices.contains(next) else { NSSound.beep(); return }
             show(order[next])
-        case "v":
+        case .reviewViewed:
             switch view {
             case .summary: if !p.summaryViewed { setViewed(p.guide, "summary", p.summaryFingerprint) }
             case .step(let id):
@@ -1440,6 +1452,7 @@ final class ReviewRenderCache {
         var sideBySide: Bool
         var inlineEdit: ReviewPage.InlineEdit?
         var editedPaths: Set<String>
+        var keys: ReviewPage.Keys
     }
     private var key: Key?
     private var html = ""
@@ -1469,7 +1482,7 @@ struct ReviewSnapshot {
 final class ReviewWKWebView: WKWebView {
     var inlineDraft: String?
     var onSelection: ((Any?) -> Void)?
-    var onKey: ((String) -> Void)?
+    var onKey: ((ShortcutAction?) -> Void)?
     var onComposer: ((String, String, String) -> Void)?
     var onOpen: ((String, Int) -> Void)?
     var onSnapshot: ((ReviewSnapshot) -> Void)?
@@ -1534,7 +1547,6 @@ final class ReviewWKWebView: WKWebView {
 
     // MARK: Keys
 
-    private static func isReturn(_ event: NSEvent) -> Bool { event.keyCode == 36 || event.keyCode == 76 }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if window?.firstResponder === self, handleCommentModeKey(event) { return true }
@@ -1542,7 +1554,10 @@ final class ReviewWKWebView: WKWebView {
            inlineDraft != nil, window?.firstResponder === self, editingText, !composing {
             composerKey("save"); return true
         }
-        if modifiers == .command, Self.isReturn(event), window?.firstResponder === self, editingText, !composing {
+        if window?.firstResponder === self, !editingText, !modifiers.isDisjoint(with: [.command, .control]), let action = Shortcuts.review(event) {
+            perform(action); return true
+        }
+        if Shortcuts.matches(event, .send), window?.firstResponder === self, editingText, !composing {
             composerKey("submit"); return true
         }
         // WebKit can paste directly in the page without going through Paste.
@@ -1559,7 +1574,7 @@ final class ReviewWKWebView: WKWebView {
             return
         }
         if editingText {
-            if !composing, Self.isReturn(event), modifiers == .command { composerKey("submit"); return }
+            if !composing, Shortcuts.matches(event, .send) { composerKey("submit"); return }
             // Tab types a tab (#306). WebKit would move focus to the next box, or
             // out of the page to the goal's discussion composer. Shift-Tab still
             // leaves the box, as in the discussion composer (#132).
@@ -1568,34 +1583,37 @@ final class ReviewWKWebView: WKWebView {
             }
             super.keyDown(with: event); scheduleSnapshot(); return
         }
-        guard modifiers.isEmpty, let key = event.charactersIgnoringModifiers else { super.keyDown(with: event); return }
-        switch key {
-        case "c", "C":
+        guard let action = Shortcuts.review(event) else {
+            super.keyDown(with: event)
+            if modifiers.isEmpty { scheduleSnapshot() }
+            return
+        }
+        perform(action)
+    }
+    private func perform(_ action: ShortcutAction) {
+        switch action {
+        case .reviewComment:
             evaluateJavaScript(ReviewPage.selectionScript) { [weak self] value, _ in self?.onSelection?(value) }
-        case "j", "k":
-            evaluateJavaScript(ReviewPage.navScript(key == "j" ? 1 : -1)) { [weak self] value, _ in
+        case .reviewNextBlock, .reviewPreviousBlock:
+            evaluateJavaScript(ReviewPage.navScript(action == .reviewNextBlock ? 1 : -1)) { [weak self] value, _ in
                 if (value as? [String: Any])?["end"] != nil { NSSound.beep() }
                 self?.scheduleSnapshot()
             }
-        case "o":
+        case .reviewOpen:
             evaluateJavaScript(ReviewPage.openScript) { [weak self] value, _ in
                 guard let found = value as? [String: Any], let path = found["p"] as? String, !path.isEmpty else { NSSound.beep(); return }
                 self?.onOpen?(path, Int(found["at"] as? String ?? "") ?? 1)
             }
-        case "e":
+        case .reviewExpand:
             evaluateJavaScript(ReviewPage.expandScript) { [weak self] value, _ in
                 guard let href = value as? String, let url = URL(string: href) else { NSSound.beep(); return }
                 self?.onLink?(url)
             }
-        case "]", "[", "v", "s", "?": onKey?(key)
-        default:
-            if event.keyCode == 53 { onKey?("esc") }
-            super.keyDown(with: event); scheduleSnapshot()
+        default: onKey?(action)
         }
     }
     private func handleCommentModeKey(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard modifiers == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "p", !composing else { return false }
+        guard Shortcuts.matches(event, .reviewCommentMode), !composing else { return false }
         if !event.isARepeat {
             evaluateJavaScript(ReviewPage.commentModeDraftScript) { [weak self] value, _ in
                 if let id = value as? String { self?.onComposer?("toggleMode", id, "") }
@@ -1606,7 +1624,7 @@ final class ReviewWKWebView: WKWebView {
 
     private func escapeDraft() {
         evaluateJavaScript(ReviewPage.escapeDraftScript) { [weak self] value, _ in
-            guard let found = value as? [String: Any] else { self?.onKey?("esc"); return }
+            guard let found = value as? [String: Any] else { self?.onKey?(nil); return }
             if let id = found["d"] as? String { self?.onComposer?("cancel", id, found["t"] as? String ?? "") }
         }
     }
@@ -1742,7 +1760,7 @@ struct ReviewWebView: NSViewRepresentable {
     var inlineDraft: String?
     let onLink: (URL) -> Void
     let onSelection: (Any?) -> Void
-    let onKey: (String) -> Void
+    let onKey: (ShortcutAction?) -> Void
     let onComposer: (String, String, String) -> Void
     let onOpen: (String, Int) -> Void
     let onSnapshot: (ReviewSnapshot) -> Void

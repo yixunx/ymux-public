@@ -88,7 +88,7 @@ import Combine
     }
     func unsubscribe(_ outbox: HostOutbox) {
         guard subscribers.removeValue(forKey: ObjectIdentifier(outbox)) != nil, subscribers.isEmpty else { return }
-        observation = nil; goals = [:]; sessions = [:]; ledgerMarks = [:]; editedEntries = [:]
+        observation = nil; model.liveOutput.onFeedChange = nil; goals = [:]; sessions = [:]; ledgerMarks = [:]; editedEntries = [:]
     }
     /// The coordinator's hook for in-place discussion edits, while a v2 client listens.
     var observing: Bool { observation != nil }
@@ -97,6 +97,12 @@ import Combine
     private func startObserving() {
         record(current())
         observation = model.objectWillChange.sink { [weak self] _ in self?.changed() }
+        model.liveOutput.onFeedChange = { [weak self] sessionID, state in
+            self?.send(HostEventMessage(
+                event: HostAPI.Event.sessionFeed.rawValue,
+                params: HostAPI.SessionFeedSnapshot(sessionID: sessionID, revision: state.revision, items: state.items, steps: state.steps.isEmpty ? nil : state.steps, activeStatus: state.activeStatus)
+            ))
+        }
     }
 
     private struct Current {

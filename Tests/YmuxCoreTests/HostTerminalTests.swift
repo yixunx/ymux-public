@@ -81,18 +81,13 @@ import XCTest
         XCTAssertTrue(s.backend.isRunning(s.session.id))
     }
 
-    func testAntigravityTerminalAttachmentRequiresHostSupport() async throws {
+    func testAntigravityTerminalAttachmentRejectsPTYInFavorOfNativeFeed() async throws {
         let s = try await fixture()
         defer { s.backend.stopAll() }
         s.c.state.sessions[0].modelChoice = ModelChoice(provider: .agy, model: "helium", effort: "low")
         let client = try await connect(s.service)
-        s.service.withheldFeatures.insert(HostAPI.Feature.agyHarness.rawValue)
         do { _ = try await client.attachTerminal(sessionID: s.session.id, columns: 100, rows: 30); XCTFail() }
-        catch { XCTAssertTrue(error.localizedDescription.contains("Antigravity")) }
-        s.service.withheldFeatures = []
-        let (attached, writer) = try await client.attachTerminal(sessionID: s.session.id, columns: 100, rows: 30)
-        XCTAssertTrue(attached.recentText.contains("ready"))
-        writer.detach()
+        catch { XCTAssertTrue(error.localizedDescription.contains("native session feed"), error.localizedDescription) }
     }
 
     func testAttachingAtTheSameSizeStillRedraws() async throws {

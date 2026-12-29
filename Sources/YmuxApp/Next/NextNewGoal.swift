@@ -152,7 +152,7 @@ struct NextNewGoalView: View {
                 Spacer()
                 Button(draft.workState == "human" ? "Create" : "Create and Start") { create() }
                     .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.return, modifiers: .command)
+                    .keyboardShortcut(Shortcuts.button(.send))
                     .disabled(!draft.canCreate || !validModel || creationBlocker != nil || (draft.workState == "human" && goFirstUnavailable != nil))
             }.padding(.horizontal, 20).padding(.vertical, 12)
         }

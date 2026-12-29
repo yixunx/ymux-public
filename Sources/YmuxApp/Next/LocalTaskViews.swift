@@ -13,7 +13,7 @@ extension Notification.Name {
 }
 
 /// Which request shows its details on its goal's page; one at a time, so the discussion keeps the
-/// room (#332). ⌘J to a request and the capture set it.
+/// room (#332). ⇧⌘J to a request and the capture set it.
 @MainActor final class LocalTaskDisclosure: ObservableObject {
     static let shared = LocalTaskDisclosure()
     /// The request's ID.

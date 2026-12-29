@@ -23,7 +23,7 @@ struct RemoteAgentPanel: View {
             if let goalID, let session = host.ui.shownAgent(inGoal: goalID) {
                 header(session, goalID: goalID)
                 Divider()
-                ForEach(host.view.attention.filter { $0.sessionID == session.id }) { request in
+                ForEach(host.view.attention.filter { $0.sessionID == session.id && $0.method != "agy/requestPermission" }) { request in
                     AttentionView(model: host, request: request).padding(10)
                     Divider()
                 }
@@ -47,6 +47,10 @@ struct RemoteAgentPanel: View {
                     }
                 }
                 Spacer(minLength: 4)
+                if s.activeTurn != nil, s.provider.usesNativeFeed, host.hello?.supports(.agyACP) == true {
+                    Button { AgentActions.interrupt(host, s) } label: { Image(systemName: "stop.fill") }
+                        .help("Interrupt the current turn").accessibilityLabel("Interrupt")
+                }
             }
             let tabs = AgentActions.tabs(host, goalID: goalID)
             if tabs.count > 1 {
@@ -79,11 +83,23 @@ struct RemoteAgentPanel: View {
     /// The agent's terminal, attached while it shows; switching goals or agents detaches it.
     /// A finished goal's agents stay detached until it's reopened or you press Attach (#277).
     @ViewBuilder private func terminalArea(_ session: Session) -> some View {
+        if session.provider.usesNativeFeed {
+            if host.hello?.supports(.agyACP) == true {
+                AgentSessionFeedView(model: host, session: session)
+                    .id(session.id)
+            } else {
+                note(host.isConnected ? "Update ymuxd on \(host.config.name) to view Antigravity sessions." : "The session shows once \(host.config.name) is connected.")
+            }
+        } else {
+            ptyTerminalArea(session)
+        }
+    }
+    @ViewBuilder private func ptyTerminalArea(_ session: Session) -> some View {
         let key = RemoteTerminals.key(host, session.id)
         let attaches = host.view.attachesTerminalWhenShown(session)
         Group {
             if host.hello?.supports(.terminals) != true {
-                note(host.isConnected ? "Update ymuxd on \(host.config.name) to see its agents' terminals (Settings → Remote hosts)." : "The terminal shows once \(host.config.name) is connected.")
+                note(host.isConnected ? "Update ymuxd on \(host.config.name) to see its agents' terminals (Settings → Remote Hosts)." : "The terminal shows once \(host.config.name) is connected.")
             } else if let terminal = terminals.terminal(host, session) {
                 TerminalSurface(terminal: terminal.view).id(key)
             } else if let problem = terminals.terminals[key]?.problem ?? terminals.errors[key] {

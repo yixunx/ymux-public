@@ -5,7 +5,7 @@ import YmuxProtocol
 @MainActor final class AgyRemoteTests: XCTestCase {
     private func wait(_ f: () -> Bool) async throws {
         for _ in 0..<500 { if f() { return }; try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTFail("Antigravity fixture did not converge")
+        XCTFail("Antigravity remote fixture did not converge")
     }
 
     func testCatalogOptInPerHostDefaultAndOlderPeers() async throws {
@@ -19,7 +19,7 @@ import YmuxProtocol
         var hosts: [RemoteHost] = [], servers: [Coordinator] = [], services: [HostService] = []
         for name in ["one", "two", "old"] {
             let c = try Coordinator(directory: root.appendingPathComponent(name))
-            c.agyHelper = URL(fileURLWithPath: "/bin/sh"); c.state.settings.agyExecutable = "/bin/sh"
+            c.state.settings.agyExecutable = "/bin/sh"
             c.agyConfigDirectory = c.directory.appendingPathComponent("config")
             c.state.settings.modelCatalog = try AgyCatalog.parse("helium-low\tHelium\nhelium-medium\tMedium\nother\tOther")
             let service = HostService(model: c, hostName: name, ymuxVersion: "test")
@@ -64,100 +64,55 @@ import YmuxProtocol
         XCTAssertEqual(servers[0].availableModelChoices, [low])
     }
 
-    func testVisibleGridTracksPartialUpdatesAndErasesInsteadOfReplayingScrollback() {
-        var stream = TerminalStream()
-        stream.grid = AgyTerminalGrid(columns: 80, rows: 10)
-        for byte in "\u{1b}[?1049h\u{1b}[2J\u{1b}[4;1H──────\r\n> \r\n──────".utf8 { stream.feed([byte]) }
-        XCTAssertEqual(AgyInput.hasDraft(stream.grid!.text), false)
-        stream.feed("\u{1b}[5;3H\u{1b}[32m草稿\u{1b}[0m".utf8)
-        XCTAssertEqual(AgyInput.hasDraft(stream.grid!.text), true)
-        stream.feed("\u{1b}[5;3H\u{1b}[K".utf8)
-        XCTAssertEqual(AgyInput.hasDraft(stream.grid!.text), false)
-        stream.feed("\u{1b}[?1049l".utf8)
-        XCTAssertNil(AgyInput.hasDraft(stream.grid!.text))
-    }
-
-    #if os(Linux)
-    func testLinuxPTYWithBundledHelperGlobalHooksAndMCP() async throws {
+    func testRemoteACPFeedStreamingAndNativeApprovalOverHostAPI() async throws {
         let f = try HibernationFixture(), c = f.c, id = f.worker
-        let backend = PTYTerminalBackend(model: c)
-        defer { backend.stopAll(); c.claudeTransport?.stop(); f.tearDown() }
-        let cli = f.root.appendingPathComponent("agy")
-        let config = f.root.appendingPathComponent(".gemini/config")
-        let helper = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("ymuxd")
-        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: helper.path))
-        try Self.standIn.write(to: cli, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
-        c.agyHelper = helper; c.agyConfigDirectory = config
-        c.terminals = backend; c.terminalEnvironment = ["PATH": "/usr/bin:/bin", "HOME": f.root.path]
+        defer { c.stopAllAgyACPSessions(); c.claudeTransport?.stop(); f.tearDown() }
+        let cli = try AgyACPTests.writeMockACP(in: f.root)
         c.state.settings.agyExecutable = cli.path
-        let catalog = try AgyCatalog.load(executable: cli.path, environment: c.terminalEnvironment!)
-        c.state.settings.modelCatalog = catalog; c.state.settings.allowedModels = catalog[0].choices
-        c.state.sessions[f.index(id)].modelChoice = catalog[0].choices[0]
+        c.agySettingsURL = f.root.appendingPathComponent("settings.json")
+        c.agyConfigDirectory = f.root.appendingPathComponent("config")
+        c.agyMCPDirectory = f.root.appendingPathComponent("mcp")
+        c.terminalEnvironment = ["PATH": "/usr/bin:/bin", "HOME": f.root.path]
+        let choice = ModelChoice(provider: .agy, model: "gemini-helium", effort: "low")
+        c.state.settings.modelCatalog = [ModelCapability(provider: .agy, model: "gemini-helium", name: "Helium", efforts: ["low"], defaultEffort: "low", isDefault: false)]
+        c.state.settings.allowedModels = [choice]
+        c.state.sessions[f.index(id)].modelChoice = choice
         c.state.sessions[f.index(id)].threadID = "agy-new-" + id
-        let service = HostService(model: c, ymuxVersion: "test")
-        try await c.ensureTerminalCLI(id)
-        let p = HostAPI.SessionPrompt(goalID: f.goal, sessionID: id, text: "hello", requestID: UUID().uuidString)
-        let result = try await service.sessionPrompt(p)
-        XCTAssertEqual(result.outcome, "started")
-        try await wait { c.view.session(id)?.latestOutput == "ok-515" }
-        XCTAssertEqual(c.view.session(id)?.reportedTurnStatus, "completed")
-        XCTAssertNotNil(UUID(uuidString: c.view.session(id)!.threadID))
-        try await wait { AgyInput.hasDraft(backend.activeScreenText(id) ?? "") == true }
-        do { _ = try await c.promptSession(id, text: "another"); XCTFail() }
-        catch { XCTAssertTrue(error.localizedDescription.contains("draft")) }
-        try backend.writeAgyInput(id, text: "\u{1b}")
-        try await wait { AgyInput.hasDraft(backend.activeScreenText(id) ?? "") == false }
-    }
+        try c.persist()
 
-    // The fake terminal runs the installed commands verbatim against the real
-    // loopback listener. It has only the fixture HOME and needs no login.
-    private static let standIn = #"""
-    #!/usr/bin/python3
-    import json, os, pathlib, subprocess, sys, tty, uuid
-    if sys.argv[1] == '--version':
-        print('1.6.4'); sys.exit()
-    if sys.argv[1] == 'models':
-        print('gemini-helium-low\tHelium'); sys.exit()
-    assert '--no-server' in sys.argv and '--conversation' not in sys.argv
-    assert sys.argv[sys.argv.index('--model')+1] == 'gemini-helium-low'
-    tty.setraw(0)
-    root = pathlib.Path.home() / '.gemini/config'
-    hooks = json.loads((root/'hooks.json').read_text())['ymux']
-    server = json.loads((root/'mcp_config.json').read_text())['mcpServers']['ymux']
-    settings = json.loads(sys.argv[sys.argv.index('--settings')+1])
-    status = settings['statusLine']['command']
-    thread = str(uuid.uuid4())
-    def send(command, **args):
-        return subprocess.check_output(command, shell=True, input=json.dumps(args).encode(), timeout=5)
-    def hook(event, **args):
-        return send(hooks[event][0]['command'], hookEventName=event, conversationId=thread, **args)
-    proc = subprocess.Popen([server['command']] + server['args'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    def rpc(i, method, **params):
-        print(json.dumps(dict(jsonrpc='2.0', id=i, method=method, params=params)), file=proc.stdin, flush=True)
-        return json.loads(proc.stdout.readline())['result']
-    rpc(1, 'initialize')
-    names = [t['name'] for t in rpc(2, 'tools/list')['tools']]
-    assert 'ymux_read_inbox' in names and 'ymux_start_worker' not in names
-    def editor():
-        print('\x1b[2J\x1b[4;1H──────\r\n> \r\n──────', end='', flush=True)
-    editor()
-    send(status, agent_state='idle')
-    raw = b''
-    while not raw.endswith(b'\r'): raw += os.read(0, 128)
-    assert raw == b'\x1b[200~hello\x1b[201~\r'
-    hook('PreInvocation', lastUserInput='hello')
-    assert not rpc(3, 'tools/call', name='ymux_read_inbox', arguments={})['isError']
-    log = pathlib.Path(thread)/'.system_generated/logs/transcript_full.jsonl'
-    log.parent.mkdir(parents=True)
-    log.write_text(json.dumps(dict(type='PLANNER_RESPONSE', status='DONE', content='ok-515')))
-    hook('Stop', fullyIdle=True, transcriptPath=str(log.absolute()))
-    send(status, conversation_id=thread, agent_state='idle')
-    editor()
-    print('\x1b[5;3Hdraft', end='', flush=True)
-    assert os.read(0, 1) == b'\x1b'
-    editor()
-    os.read(0, 1)
-    """#
-    #endif
+        let service = HostService(model: c, hostName: "remote-box", ymuxVersion: "test")
+        let remote = RemoteHost(config: RemoteHostConfig(id: "r1", name: "remote-box", command: "fixture"), cacheDirectory: nil,
+                                baseSettings: { Settings() }, connector: { _ in
+            let pipe = MemoryPipe()
+            Task { @MainActor in service.serve(pipe.host, caller: .human(via: "test")) }
+            return RemoteLink(connection: pipe.client, stop: { pipe.client.close() })
+        })
+        defer { remote.stop() }
+        remote.start()
+        try await wait { remote.link == .connected && remote.hello?.supports(.agyACP) == true }
+
+        // Initial session.feed load connects ACP on the remote host.
+        await remote.loadSessionFeed(id)
+        try await wait { c.agyACPSessions[id]?.connected == true }
+
+        // Prompt over RemoteHost triggers an approval request and streams steps + feed updates to remote.liveOutput.
+        _ = try await remote.promptSession(id, text: "APPROVAL_ONCE", steers: true)
+        try await wait {
+            remote.view.attention.contains(where: { $0.sessionID == id && $0.method == "agy/requestPermission" })
+                && !remote.liveOutput.feedState(for: id).steps.isEmpty
+        }
+
+        // v1 phone goal summary also surfaces the pending approval!
+        let goalSummary = try XCTUnwrap(service.goalsList().goals.first { $0.id == f.goal })
+        XCTAssertEqual(goalSummary.pendingApprovals?.count, 1)
+        XCTAssertEqual(goalSummary.pendingApprovals?.first?.command, "git push origin main")
+
+        // Answer remotely through RemoteHost -> attention.answer -> ACP -> turn finishes!
+        let req = try XCTUnwrap(remote.view.attention.first { $0.sessionID == id })
+        try await remote.answer(req, response: ["decision": "allow_once"])
+        try await wait {
+            remote.view.attention.isEmpty
+                && remote.liveOutput.feedState(for: id).items.contains(where: { $0.kind == .assistant && $0.text.contains("APPROVED_OK") })
+        }
+    }
 }

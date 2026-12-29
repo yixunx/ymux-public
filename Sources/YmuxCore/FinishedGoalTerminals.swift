@@ -51,6 +51,10 @@ extension Coordinator {
     /// Lets Codex unload a settled session's thread. The conversation stays on disk:
     /// work sent to the session, or a terminal attaching, resumes it first.
     func unloadThread(of session: Session) {
+        if session.provider == .agy {
+            closeAgyACP(session.id, preserveFeed: true)
+            return
+        }
         guard session.provider == .codex, !deferredThreads.contains(session.id), client.connected,
               !externalTerminalIsOpen(session.id), session.terminalPID == nil, let task = releaseThread(session.threadID) else { return }
         deferredThreads.insert(session.id)
@@ -81,7 +85,7 @@ extension WorkspaceView {
     /// (#158), on this Mac and on a remote host (#277), where attaching starts the
     /// agent's process (Claude Code, or Codex's TUI) on the host.
     /// Nor does showing a hibernated agent start it (#390): its work does, or Resume.
-    public func attachesTerminalWhenShown(_ session: Session) -> Bool { !session.archived && !isOnFinishedGoal(session) && !session.isHibernated }
+    public func attachesTerminalWhenShown(_ session: Session) -> Bool { !session.archived && !isOnFinishedGoal(session) && !session.isHibernated && !lostConversationIDs.contains(session.id) }
     /// Overview's agents (#232): live sessions other than side chats and saved
     /// history. Archived agents and agents of finished goals appear only on request,
     /// so the board doesn't grow with every goal you finish.

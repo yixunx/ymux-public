@@ -188,7 +188,7 @@ import Combine
     private func drive(_ moveID: String) async {
         while !Task.isCancelled {
             guard let move = local.goalMove(moveID) else { progress[moveID] = nil; return }
-            guard let host = host(move.peerHostID) else { fail(moveID, YmuxError.message("\(move.peerName) isn't in Settings → Remote hosts any more.")); return }
+            guard let host = host(move.peerHostID) else { fail(moveID, YmuxError.message("\(move.peerName) isn't in Settings → Remote Hosts any more.")); return }
             if host.link != .connected {
                 note(moveID, "Waiting for \(move.peerName) to connect")
                 try? await Task.sleep(nanoseconds: poll * 2)

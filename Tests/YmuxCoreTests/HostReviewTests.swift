@@ -655,7 +655,7 @@ import CryptoKit
         let old = RemoteHost(config: RemoteHostConfig(id: "review-post-old", name: "Old", command: "x"), cacheDirectory: nil, baseSettings: { Settings() }, connector: oldLink.connector(oldService))
         old.start(); defer { old.stop() }
         await eventually("connected to the old host") { old.link == .connected }
-        XCTAssertEqual(old.reviewPostUnavailable, "Update ymux on Old to post comments and ask for suggestions (Settings → Remote hosts).")
+        XCTAssertEqual(old.reviewPostUnavailable, "Update ymux on Old to post comments and ask for suggestions (Settings → Remote Hosts).")
         do { _ = try await old.prepareReviewPost(guideID: s.guide.id); XCTFail() } catch { XCTAssertTrue(error.localizedDescription.hasPrefix("Update ymux on Old"), error.localizedDescription) }
         do { try await old.requestReviewProofread(guideID: s.guide.id, commentIDs: []); XCTFail() } catch { XCTAssertTrue(error.localizedDescription.hasPrefix("Update ymux on Old"), error.localizedDescription) }
     }
@@ -707,7 +707,7 @@ import CryptoKit
         let old = RemoteHost(config: RemoteHostConfig(id: "review-names-old", name: "Old", command: "x"), cacheDirectory: nil, baseSettings: { Settings() }, connector: oldLink.connector(oldService))
         old.start(); defer { old.stop() }
         await eventually("connected to the old host") { old.link == .connected && old.view.reviewGuide(s.guide.id) != nil }
-        XCTAssertEqual(old.reviewRenameUnavailable, "Update ymux on Old to rename its reviews (Settings → Remote hosts).")
+        XCTAssertEqual(old.reviewRenameUnavailable, "Update ymux on Old to rename its reviews (Settings → Remote Hosts).")
         do { try old.renameReviewGuide(s.guide.id, to: "x"); XCTFail("renamed through an old host") }
         catch { XCTAssertTrue(error.localizedDescription.contains("Nothing was changed"), error.localizedDescription) }
         XCTAssertTrue(old.queue.isEmpty, "nothing was sent")
@@ -761,7 +761,7 @@ import CryptoKit
         let old = RemoteHost(config: RemoteHostConfig(id: "review-hide-old", name: "Old", command: "x"), cacheDirectory: nil, baseSettings: { Settings() }, connector: oldLink.connector(oldService))
         old.start(); defer { old.stop() }
         await eventually("connected to the old host") { old.link == .connected && old.view.reviewGuide(s.guide.id) != nil }
-        XCTAssertEqual(old.reviewHideUnavailable, "Update ymux on Old to hide its reviews (Settings → Remote hosts).")
+        XCTAssertEqual(old.reviewHideUnavailable, "Update ymux on Old to hide its reviews (Settings → Remote Hosts).")
         do { try old.setReviewGuideHidden(s.guide.id, true); XCTFail("hidden through an old host") }
         catch { XCTAssertTrue(error.localizedDescription.contains("Nothing was changed"), error.localizedDescription) }
         XCTAssertTrue(old.queue.isEmpty, "nothing was sent")

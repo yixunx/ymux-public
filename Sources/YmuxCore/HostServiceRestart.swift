@@ -17,8 +17,8 @@ import YmuxProtocol
 
 extension Coordinator {
     /// The agents quitting interrupts (#289): turns in progress, except ones only waiting for
-    /// messages (`sessionsWorkingForQuit`, the Mac's quit question), and Claude Code
-    /// background tasks, which end with the app's terminals.
+    /// messages (`sessionsWorkingForQuit`, the Mac's quit question), and background
+    /// tasks in Claude Code and Antigravity, which end with the app's terminals.
     public var agentsInterruptedByQuit: [Session] {
         let working = Set(sessionsWorkingForQuit.map(\.id))
         return state.sessions.filter { !$0.archived && !$0.isHistoryOnly && (working.contains($0.id) || view.hasBackgroundWork($0)) }

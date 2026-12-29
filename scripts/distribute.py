@@ -163,7 +163,6 @@ def swift_build(phone, dev=False):
     """Builds the ymux executable and returns its path. Only what changed since the last build compiles."""
     options = ["-c", "debug"] if dev else ["-c", "release", "--scratch-path", RELEASE_SCRATCH]
     env = swift_variant(phone)
-    run("swift", "build", *options, "--product", "ymux-agy", env=env)
     run("swift", "build", *options, "--product", "ymux", env=env)
     return Path(output("swift", "build", *options, "--show-bin-path", env=env)) / "ymux"
 
@@ -223,9 +222,6 @@ def build_app(dev=False, preview=False, phone=True):
         add_katex(app)
         add_icon(app, dev)
         flags = ["--options", "runtime", "--timestamp=none" if dev else "--timestamp"]
-        helper = app / "Contents/MacOS/ymux-agy"
-        shutil.copy2(binary.with_name("ymux-agy"), helper)
-        run("codesign", "--force", "--sign", signing, *flags, helper)
         run("codesign", "--force", "--sign", signing, *flags, app)
         verify(app, bundle_id)
         replace_app(app, target, bundle_id)
@@ -578,11 +574,6 @@ def stage_ymuxd(work, state_path, state, version, commit):
         part.replace(binary)
     if digest(binary) != state.get("ymuxd_sha256"):
         fail("Staged ymuxd changed after preparation")
-    # The helper is linked into this same asset. Without a session binding it
-    # must return silently, even with no network, home directory or agy CLI.
-    if output("docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none",
-              "--volume", f"{binary.resolve()}:/ymuxd:ro", YMUXD_CHECK_IMAGE, "/ymuxd", "agy-status"):
-        fail("Staged ymuxd's Antigravity helper was not silent outside a session")
     reported = ymuxd_version(binary)
     # The build embeds VERSION and the short commit, with "+changes" for uncommitted changes.
     match = re.fullmatch(r"ymuxd (\S+) \(([0-9a-f]{7,40})\)", reported)

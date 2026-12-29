@@ -102,7 +102,8 @@ final class ServerHostTests: XCTestCase {
         let token = "posix-token"
         server.parse = { ClaudeTransport.parse($0, token: token) }
         server.handle = { [unowned self] target, operation, body in
-            do { return try await self.echo(target, operation, body) } catch { return ["error": error.localizedDescription] }
+            do { return .json(UncheckedObject(try await self.echo(target, operation, body))) }
+            catch { return .json(UncheckedObject(["error": error.localizedDescription])) }
         }
         server.start(); defer { server.stop() }
         await checkListener(port: server.port, token: token)

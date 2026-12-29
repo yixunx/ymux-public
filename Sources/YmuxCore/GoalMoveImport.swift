@@ -93,7 +93,6 @@ import YmuxProtocol
                 throw YmuxError.message("The destination doesn't offer \(missing.label). Choose a model available on both hosts before moving.")
             }
             for session in manifest.sessions where session.provider == .agy {
-                guard !session.readOnly else { throw YmuxError.message(AgyCatalog.noReadOnly) }
                 guard session.threadID == "agy-new-" + session.id else { throw YmuxError.message("Antigravity must start a new conversation after a move.") }
             }
         }

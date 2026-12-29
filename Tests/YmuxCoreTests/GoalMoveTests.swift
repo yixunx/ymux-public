@@ -774,17 +774,18 @@ extension GoalMoveTests {
         """
         try script.write(to: cli, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
-        source.agyHelper = cli; source.state.settings.agyExecutable = cli.path
+        source.state.settings.agyExecutable = cli.path
         for i in source.state.sessions.indices where source.state.sessions[i].provider == .agy {
             source.state.sessions[i].threadID = source.state.sessions[i].id == worker.id ? archived : thread
             source.state.sessions[i].archived = source.state.sessions[i].id == worker.id
         }
         try source.persist()
+        target.state.settings.agyExecutable = w.root.appendingPathComponent("missing-agy").path
         let host = await connect(w); defer { host.stop() }
         let mover = mover(w, host)
         let (blocked, _) = try await mover.preflight(localGoal: goal.id, to: host)
         XCTAssertTrue(blocked.blockers.contains(AgyCatalog.moveUnavailable))
-        target.agyHelper = cli; target.state.settings.agyExecutable = cli.path
+        target.state.settings.agyExecutable = cli.path
         let (ready, _) = try await mover.preflight(localGoal: goal.id, to: host)
         XCTAssertEqual(ready.blockers, [])
         let move = try mover.moveToRemote(goal.id, host: host, interrupt: false, fullRepositories: [])

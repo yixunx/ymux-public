@@ -113,6 +113,12 @@ final class ReadOnlyWebView: WKWebView {
     var onVisibility: (() -> Void)?
     override var alphaValue: CGFloat { didSet { onVisibility?() } }
     override var isHidden: Bool { didSet { onVisibility?() } }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // WebKit claims ⌘W even in a read-only page. Let the menu bar decide
+        // whether to close the current manager conversation or the window.
+        if Shortcuts.matches(event, .closeManagerConversation) || Shortcuts.matches(event, .closeWindow) { return false }
+        return super.performKeyEquivalent(with: event)
+    }
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         guard modifiers.isEmpty else { super.keyDown(with: event); return }

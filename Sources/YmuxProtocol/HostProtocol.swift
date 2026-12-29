@@ -44,6 +44,8 @@ public enum HostAPI {
         case hostRestartInfo = "host.restartInfo", hostRestart = "host.restart"
         /// Typing a prompt into one of a goal's agents (feature `session.prompt`, #396; HostSessionPrompt.swift).
         case sessionPrompt = "session.prompt"
+        /// Structured native session timeline (`session.feed`) and interruption (`session.interrupt`) for ACP agents.
+        case sessionFeed = "session.feed", sessionInterrupt = "session.interrupt"
         /// Triggers and their approval (feature `triggers`, HostTriggers.swift).
         case triggerList = "trigger.list", triggerDecide = "trigger.decide", triggerRunOnce = "trigger.runOnce"
         // Version 2.
@@ -78,7 +80,7 @@ public enum HostAPI {
         /// The protocol version a connection needs to call this method.
         public var version: Int {
             switch self {
-            case .workspaceGet, .attentionAnswer, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach: 2
+            case .workspaceGet, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach, .sessionFeed, .sessionInterrupt: 2
             case .reviewSource, .reviewPullRequest, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit, .reviewReorder: 2
             case .reviewPostPlan, .reviewPost, .reviewProofread, .reviewPresence: 2
             case .settingsSetModels, .settingsSetFreshLeadThreshold, .terminalSetAppearance: 2
@@ -99,6 +101,10 @@ public enum HostAPI {
         case piHarness = "harness.pi"
         /// Antigravity discovery, explicit opt-in, terminals and ACP moves (#515).
         case agyHarness = "harness.agy"
+        /// Antigravity direct ACP with native structured feed (`session.feed`, `session.interrupt`) and native approvals.
+        case agyACP = "harness.agy.acp"
+        /// Structured native approval cards on goal summaries and `attention.answer` over protocol v1 & v2.
+        case nativeApprovals = "attention.nativeApprovals"
         /// Run the host's capability discovery again after updating its agent CLIs (#346).
         case modelsRefresh = "models.refresh"
         /// The `goal.setStatus` method.
@@ -245,6 +251,8 @@ public enum HostAPI {
         case managerChanged = "manager.changed", managerDiscussionAppended = "manager.discussion.appended", managerDiscussionCleared = "manager.discussion.cleared"
         /// A terminal's output and its end (HostTerminal.swift); outside the revision order.
         case terminalOutput = "terminal.output", terminalEnded = "terminal.ended"
+        /// Live native structured feed snapshot for protocol-driven agents; outside the revision order.
+        case sessionFeed = "session.feed"
     }
 
     /// Error codes. `rejected` carries the coordinator's own validation message.
@@ -413,6 +421,8 @@ public enum HostAPI {
         public var agents: [AgentStatus]? = nil
         /// Feature `goal.actionChoices` (#400): the fixed answers of open requests, by the request's text.
         public var actionChoices: [String: ActionChoices]? = nil
+        /// Feature `attention.nativeApprovals`: open protocol-level approval requests for this goal's agents.
+        public var pendingApprovals: [PendingApproval]? = nil
 
         public init(id: String, title: String, parentID: String? = nil, status: String, viewStatus: String, phase: String, phaseTitle: String, needsYouCount: Int, humanActions: [String], unseen: Bool, unseenUpdates: Bool, unseenReviewReplies: Bool, running: Bool, starred: Bool, attentionNote: String? = nil, projectIDs: [String], projectName: String? = nil, lead: Lead? = nil, order: Int, updatedAt: Date, finishedAt: Date? = nil, lastActivityAt: Date? = nil, background: Bool? = nil, inBackground: Bool? = nil) { self.background = background; self.inBackground = inBackground; self.id = id; self.title = title; self.parentID = parentID; self.status = status; self.viewStatus = viewStatus; self.phase = phase; self.phaseTitle = phaseTitle; self.needsYouCount = needsYouCount; self.humanActions = humanActions; self.unseen = unseen; self.unseenUpdates = unseenUpdates; self.unseenReviewReplies = unseenReviewReplies; self.running = running; self.starred = starred; self.attentionNote = attentionNote; self.projectIDs = projectIDs; self.projectName = projectName; self.lead = lead; self.order = order; self.updatedAt = updatedAt; self.finishedAt = finishedAt; self.lastActivityAt = lastActivityAt }
     }

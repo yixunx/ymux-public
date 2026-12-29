@@ -10,7 +10,7 @@ extension Coordinator {
     nonisolated static let shellOnlyVariables: Set<String> = ["PWD", "OLDPWD", "SHLVL", "_", "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION",
         "TERM_SESSION_ID", "TERMINFO", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "TMUX", "TMUX_PANE", "STY", "WINDOWID"]
     nonisolated static func terminalVariables(from login: [String: String]) -> [String: String] {
-        login.filter { !shellOnlyVariables.contains($0.key) && !inheritedClaudeSessionVariables.contains($0.key) }
+        login.filter { !shellOnlyVariables.contains($0.key) && !inheritedSessionVariables.contains($0.key) }
     }
     /// Loads it once per connection; concurrent callers share one load.
     @discardableResult public func loadTerminalEnvironment() async -> [String: String] {

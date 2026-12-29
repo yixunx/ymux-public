@@ -31,7 +31,6 @@ public struct TerminalStream: Sendable {
 
     /// How much plain text `text` keeps.
     public let tailLimit: Int
-    var grid: AgyTerminalGrid?
     private var tail: [UInt8] = []
     /// The text column the tail's last line has reached, for cursor moves within a line.
     private var column = 0
@@ -49,7 +48,6 @@ public struct TerminalStream: Sendable {
     private mutating func feed(_ byte: UInt8) {
         switch state {
         case .ground:
-            grid?.ground(byte)
             switch byte {
             case 0x1B: state = .escape
             case 0x0A: tail.append(0x0A); column = 0
@@ -61,7 +59,6 @@ public struct TerminalStream: Sendable {
                 if byte & 0xC0 != 0x80 { column += 1 }  // not a UTF-8 continuation byte
             }
         case .escape:
-            grid?.escape(byte)
             switch byte {
             case UInt8(ascii: "["): state = .csi; csi = []
             case UInt8(ascii: "]"), UInt8(ascii: "P"), UInt8(ascii: "_"), UInt8(ascii: "^"), UInt8(ascii: "X"): state = .string
@@ -85,7 +82,6 @@ public struct TerminalStream: Sendable {
         let marker = csi.first.flatMap { (0x3C...0x3F).contains($0) ? $0 : nil }
         let body = marker == nil ? csi[...] : csi.dropFirst()
         let params = String(decoding: body, as: UTF8.self).split(separator: ";", omittingEmptySubsequences: false).map { Int($0) }
-        grid?.csi(final, marker: marker, params: params)
         switch (marker, final) {
         case (UInt8(ascii: "?"), UInt8(ascii: "h")), (UInt8(ascii: "?"), UInt8(ascii: "l")):
             for case let mode? in params {

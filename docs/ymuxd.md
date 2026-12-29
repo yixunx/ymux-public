@@ -14,7 +14,7 @@ Install the official CLI (agy 1.6.4 or later) under `~/.local/bin/agy` for the a
 
 The first writable session merges ymux hooks and MCP tools into this host's `~/.gemini/config` with a one-time backup of existing files. The project's trust and outside-workspace file access apply only to the TUI process. Use another provider for read-only work. To answer an approval or clear a draft, open the remote terminal from the Mac.
 
-The single static `ymuxd-linux-x86_64` asset includes the Swift helper. Its `SHA256SUMS` entry covers both. No separate upload, installer or interpreter is required. The session launches `mcp`, `hook` and `agy-status` as short-lived or persistent subprocesses of the same executable. These modes require a private loopback binding and do nothing when invoked outside a session.
+The single static `ymuxd-linux-x86_64` asset includes the Swift helper. Its `SHA256SUMS` entry covers both. No separate upload, installer or interpreter is required. The session launches `mcp`, `hook` and `agy-status` as short-lived or persistent subprocesses of the same executable. These modes require both a private loopback binding and the managed TUI as the direct parent process. A nested `agy` command can run independently without reporting status or connecting to the parent session's tools.
 
 ## Commands
 
@@ -61,13 +61,17 @@ The host name in `hello` is the machine's, or `$YMUXD_HOST_NAME`.
 
 ## Repository folders for goal moves
 
-Update ymuxd to use per-host Git repository folders and origin cloning for goal moves (#363). On the host, create `${XDG_CONFIG_HOME:-$HOME/.config}/ymux/repository-folders.json` as a JSON array of absolute paths or paths starting with `~/`:
+Repository folders tell this host where to look for Git clones when receiving a goal. New and resumed Antigravity sessions also add them to the workspace and shell sandbox (`--add-dir` and `trustedWorkspaces`). This expands access without limiting agents to those folders. With an empty list, Antigravity adds only `$GIT_ROOT` if set. It skips missing directories and `/`.
+
+Ask a goal manager or lead on this host to inspect or change the list. `ymux_list_repository_folders` returns `folders`, `source`, `git_root` and `effective_agy_folders`. On request, `ymux_set_repository_folders` can add or remove individual entries with `add` and `remove`, replace the list with `folders`, or restore defaults with `folders: []`. Use absolute paths or paths beginning with `~/`. Added folders must exist, and removed entries can already be gone. The tool writes the file atomically and applies the change without restarting ymuxd.
+
+To configure it manually, create `${XDG_CONFIG_HOME:-$HOME/.config}/ymux/repository-folders.json` as a JSON array of absolute paths or paths starting with `~/`:
 
 ```json
 ["/mnt/git", "~/git"]
 ```
 
-Restart ymuxd to reload the file. With no file or an empty list, ymuxd searches the login shell's exported `GIT_ROOT` first, then its standard home folders. A nonempty list replaces that default search and is searched in order. The first folder is where ymuxd puts new origin clones. The Move dialog shows the selected clone or the searched folders and how it will get the code. See [Moving a goal between hosts](goal-handover.md#repository-folders-and-bundles).
+Restart ymuxd to reload manual edits. For goal moves with no file or an empty list, ymuxd searches the login shell's exported `GIT_ROOT` first, then its standard home folders. A nonempty list replaces that default search and is searched in order. The first folder is where ymuxd puts new origin clones. The Move dialog shows the selected clone or the searched folders and how it will get the code. See [Moving a goal between hosts](goal-handover.md#repository-folders-and-bundles).
 
 ## Codex client identity
 
@@ -81,21 +85,21 @@ Use 1–64 ASCII letters, digits, periods, underscores or hyphens. The internal 
 
 ## Agents' environment
 
-ymuxd starts agents with the login shell's environment, as the Mac app does: Claude, Pi and Antigravity terminals and the Codex host get what `$SHELL -ilc env` prints (`ShellEnvironment.load`, read once per connection), without the shell-only and Claude session variables. So variables an agent needs on the server, such as a company gateway's `ANTHROPIC_BASE_URL` or an API-key helper's settings, go in the login profile (`~/.profile`, or `~/.bash_profile` / `~/.zprofile` for that shell), not only in an interactive shell's rc file. A change takes effect for agents started after ymuxd restarts.
+ymuxd starts agents with the login shell's environment, as the Mac app does: Claude, Pi and Antigravity terminals and the Codex host get what `$SHELL -ilc env` prints (`ShellEnvironment.load`, read once per connection), with Antigravity connection variables removed. Terminal launches also exclude shell-only and Claude session variables. So variables an agent needs on the server, such as a company gateway's `ANTHROPIC_BASE_URL` or an API-key helper's settings, go in the login profile (`~/.profile`, or `~/.bash_profile` / `~/.zprofile` for that shell), not only in an interactive shell's rc file. A change takes effect for agents started after ymuxd restarts.
 
 ## From the Mac
 
-Settings → Remote hosts in the Mac app adds a host: a name and its connect command, `coder ssh <workspace> -- '~/.local/bin/ymuxd' connect` for a Coder workspace (any command whose stdin and stdout speak the host API works). The app runs it in a login shell (so `coder` from Homebrew is found), and that shell would expand an unquoted `~` to the Mac's home before `coder` passes it on, so the server's path is quoted; the editor warns about an unquoted one. The app keeps one connection to each and shows its goals in the sidebar's sections with the local ones, a cloud on their icons (docs/architecture.md, "Remote hosts"). There, **Install or Update ymuxd** copies this app version's ymuxd to `~/.local/bin/ymuxd` over the connect command's SSH (`YmuxdInstaller`): the release's `ymuxd-linux-x86_64`, fetched with `gh` (the repository is private), checked against the release's `SHA256SUMS` and again on the host, then started, or restarted when a different version is running. It shows the startup line afterwards. When the host's `hello` reports another version than the app's, the row offers the update. `YMUX_YMUXD_BINARY=<file>` makes the button install that file instead (a build not yet released).
+Settings → Remote Hosts in the Mac app adds a host: a name and its connect command, `coder ssh <workspace> -- '~/.local/bin/ymuxd' connect` for a Coder workspace (any command whose stdin and stdout speak the host API works). The app runs it in a login shell (so `coder` from Homebrew is found), and that shell would expand an unquoted `~` to the Mac's home before `coder` passes it on, so the server's path is quoted; the editor warns about an unquoted one. The app keeps one connection to each and shows its goals in the sidebar's sections with the local ones, a cloud on their icons (docs/architecture.md, "Remote hosts"). There, **Install or Update ymuxd** copies this app version's ymuxd to `~/.local/bin/ymuxd` over the connect command's SSH (`YmuxdInstaller`): the release's `ymuxd-linux-x86_64`, fetched with `gh` (the repository is private), checked against the release's `SHA256SUMS` and again on the host, then started, or restarted when a different version is running. It shows the startup line afterwards. When the host's `hello` reports another version than the app's, the row offers the update. `YMUX_YMUXD_BINARY=<file>` makes the button install that file instead (a build not yet released).
 
 The Mac's goal manager can create goals on a connected host too, when asked: `ymux_list_hosts` lists the hosts with their projects and models, `ymux_create_host_goal` creates the goal as New goal does with that host chosen, and `ymux_read_host_goals` reads the host's goals (#282; docs/architecture.md, "Remote hosts").
 
-Update ymuxd in **Settings → Remote hosts** to open these links. File links in a remote goal's description, discussion or current requests fetch a fresh read-only copy on each click. Documents open in their default Mac app and other files appear in Finder. Vault links use Obsidian and the synced Mac vault. If the host is offline, the path points to a folder, or the file is unavailable, the Mac shows the host and the path with **Copy path** and **Open in VS Code**. See [the host API](host-api.md#reads-v1).
+Update ymuxd in **Settings → Remote Hosts** to open these links. File links in a remote goal's description, discussion or current requests fetch a fresh read-only copy on each click. Documents open in their default Mac app and other files appear in Finder. Vault links use Obsidian and the synced Mac vault. If the host is offline, the path points to a folder, or the file is unavailable, the Mac shows the host and the path with **Copy path** and **Open in VS Code**. See [the host API](host-api.md#reads-v1).
 
 ### Open a remote checkout in VS Code
 
 Install Visual Studio Code and the [Remote - SSH extension](https://code.visualstudio.com/docs/remote/ssh) on the Mac. For a Coder workspace, run `coder config-ssh` once on the Mac. Use **Open in VS Code** on a remote goal's worktree artifact, at the top of its guided review, or beside a reviewed file or change. The file actions open the working file at the displayed line.
 
-In **Settings → Remote hosts → Edit…**, leave **VS Code remote** blank to use the SSH target from the connect command or the `coder.<workspace>` alias for Coder. An explicit Coder owner uses `coder.<owner>--<workspace>`. If your Coder or SSH setup uses another alias, such as `<workspace>.coder`, or your host needs custom connection flags, enter the SSH alias VS Code uses. The field also accepts a full `vscode://` URL template containing `{path}` once, for example `vscode://vscode-remote/ssh-remote+my-alias{path}`. The preview below the field uses a sample checkout path.
+In **Settings → Remote Hosts → Edit…**, leave **VS Code remote** blank to use the SSH target from the connect command or the `coder.<workspace>` alias for Coder. An explicit Coder owner uses `coder.<owner>--<workspace>`. If your Coder or SSH setup uses another alias, such as `<workspace>.coder`, or your host needs custom connection flags, enter the SSH alias VS Code uses. The field also accepts a full `vscode://` URL template containing `{path}` once, for example `vscode://vscode-remote/ssh-remote+my-alias{path}`. The preview below the field uses a sample checkout path.
 
 The [Coder Remote extension's `/open` link](https://github.com/coder/vscode-coder#open) takes a workspace owner and name, and accepts a folder. Use an SSH alias if you want the same setting to open review files at a line.
 

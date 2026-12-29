@@ -15,41 +15,48 @@ public struct PhoneSettings: View {
         Form {
             Section {
                 Toggle("Allow phone connections", isOn: $phone.enabled)
-                Text("The ymux iPhone app can then read your goals and reply, over Tailscale only: ymux listens on this Mac's Tailscale addresses, never on other networks, and lets in only a phone that scanned the pairing code below.")
-                    .font(.callout).foregroundStyle(.secondary)
+            } footer: {
+                note("The ymux iPhone app can then read your goals and reply, over Tailscale only: ymux listens on this Mac's Tailscale addresses, never on other networks, and lets in only a phone that scanned the pairing code below.")
             }
             if phone.enabled {
                 Section("Status") { status }
                 if let pairing = phone.pairing {
-                    Section("Pairing") {
-                        HStack(alignment: .top, spacing: 16) {
+                    Section {
+                        HStack(alignment: .top, spacing: 18) {
                             if let image = Self.qr(pairing.link.absoluteString) {
-                                Image(nsImage: image).interpolation(.none).resizable().frame(width: 180, height: 180)
+                                Image(nsImage: image).interpolation(.none).resizable().frame(width: 160, height: 160)
+                                    // Scanners need a light margin around the code, also in dark mode.
+                                    .padding(10).background(.white, in: RoundedRectangle(cornerRadius: 10))
                                     .accessibilityLabel("Pairing code for the ymux iPhone app")
                             }
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("In the ymux app on your iPhone, scan this code, or paste the pairing link.").font(.callout)
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("In the ymux app on your iPhone, scan this code, or paste the pairing link.").fixedSize(horizontal: false, vertical: true)
                                 Text(pairing.dnsName ?? pairing.address).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                                 Button(copied ? "Copied" : "Copy pairing link") {
                                     NSPasteboard.general.clearContents(); NSPasteboard.general.setString(pairing.link.absoluteString, forType: .string); copied = true
                                 }
                                 Button("Reset pairing…") { phone.resetPairing(); copied = false }
-                                Text("Reset makes a new code. Phones paired with the old one are disconnected and must scan again.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
+                            }.padding(.vertical, 4)
                         }
-                        Text("The code is a password to this Mac's goals: show it only to your own phone.").font(.caption).foregroundStyle(.secondary)
+                    } header: { Text("Pairing") } footer: {
+                        note("The code is a password to this Mac's goals: show it only to your own phone. Reset makes a new code. Phones paired with the old one are disconnected and must scan again.")
                     }
                 }
-                Section("Staying awake") {
+                Section {
                     Toggle("Keep this Mac awake while on power", isOn: $phone.keepAwake)
-                    Text(phone.holdingAwake ? "This Mac won't sleep when idle while phone access is on and it's on power." :
+                } header: { Text("Staying awake") } footer: {
+                    note(phone.holdingAwake ? "This Mac won't sleep when idle while phone access is on and it's on power." :
                          "While phone access is on and this Mac is on its power adapter, it won't sleep when idle, so your phone can reach it. Closing the lid still puts it to sleep.")
-                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
         }
         .formStyle(.grouped)
+    }
+
+    /// The explanation under a group, as the app's own Settings pages have it.
+    private func note(_ text: String) -> some View {
+        Text(text).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var status: some View {

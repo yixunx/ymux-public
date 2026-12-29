@@ -60,7 +60,7 @@ final class InboxReviewFlowTests: XCTestCase {
         var completions: Int { goal.ledgerEntries?.filter { $0.kind == "completion" }.count ?? 0 }
     }
 
-    // MARK: Only ⌘J and ⌘D leave a review
+    // MARK: Only ⇧⌘J and ⌘D leave a review
 
     @MainActor func testCommentingWhileTheLeadWorksKeepsTheReviewCurrent() throws {
         let f = try Fixture(["one"]); let s = f.session()

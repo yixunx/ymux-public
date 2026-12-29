@@ -65,4 +65,37 @@ final class HostProtocolTests: XCTestCase {
         let after = await pipe.client.receive()
         XCTAssertNil(after)
     }
+
+    func testAgentFeedItemToolOutputFieldsAreBackwardCompatible() throws {
+        // Legacy payload without outputFile / outputTruncated / outputTotalChars / outputFileBytes decodes cleanly.
+        let legacy = Data(#"{"id":"t1","kind":"tool","text":"call_mcp_tool","title":"ymux_read_goal","subtitle":"ymux_4efdf013","output":"ok","timestamp":"2027-01-15T08:00:00.000Z"}"#.utf8)
+        let decoded = try HostJSON.decoder().decode(AgentFeedItem.self, from: legacy)
+        XCTAssertEqual(decoded.id, "t1")
+        XCTAssertEqual(decoded.output, "ok")
+        XCTAssertNil(decoded.outputFile)
+        XCTAssertNil(decoded.outputTruncated)
+        XCTAssertNil(decoded.outputTotalChars)
+        XCTAssertNil(decoded.outputFileBytes)
+
+        // New fields round-trip cleanly and older decoders ignore them.
+        let rich = AgentFeedItem(
+            id: "t2",
+            kind: .tool,
+            text: "call_mcp_tool",
+            title: "ymux_read_goal",
+            subtitle: "ymux_4efdf013",
+            toolStatus: .completed,
+            output: "{\"goal\":1}",
+            outputFile: "/tmp/steps/24/output.txt",
+            outputTruncated: true,
+            outputTotalChars: 49_038,
+            outputFileBytes: 49_038
+        )
+        let encoded = try HostJSON.encoder().encode(rich)
+        let roundTripped = try HostJSON.decoder().decode(AgentFeedItem.self, from: encoded)
+        XCTAssertEqual(roundTripped.outputFile, "/tmp/steps/24/output.txt")
+        XCTAssertEqual(roundTripped.outputTruncated, true)
+        XCTAssertEqual(roundTripped.outputTotalChars, 49_038)
+        XCTAssertEqual(roundTripped.outputFileBytes, 49_038)
+    }
 }

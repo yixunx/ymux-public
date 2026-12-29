@@ -6,9 +6,11 @@ final class ShellEnvironmentTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        try "export YMUX_TEST_LOGIN=login\necho startup-banner\n".write(to: root.appendingPathComponent(".zprofile"), atomically: true, encoding: .utf8)
+        try "export YMUX_TEST_LOGIN=login\nexport FROM_PARENT=$YMUX_AGY_CONNECTION\nexport YMUX_AGY_HELPER=old\necho startup-banner\n".write(to: root.appendingPathComponent(".zprofile"), atomically: true, encoding: .utf8)
         try "export YMUX_TEST_INTERACTIVE='dummy=value\nsecond line'\n".write(to: root.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
-        let result = try ShellEnvironment.load(shell: "/bin/zsh", base: ["PATH": "/usr/bin:/bin", "ZDOTDIR": root.path])
+        let result = try ShellEnvironment.load(shell: "/bin/zsh", base: ["PATH": "/usr/bin:/bin", "ZDOTDIR": root.path, "YMUX_AGY_CONNECTION": "old"])
+        XCTAssertEqual(result["FROM_PARENT"], "")
+        XCTAssertNil(result["YMUX_AGY_HELPER"])
         XCTAssertEqual(result["YMUX_TEST_LOGIN"], "login")
         XCTAssertEqual(result["YMUX_TEST_INTERACTIVE"], "dummy=value\nsecond line")
         XCTAssertNil(result["startup-banner"])

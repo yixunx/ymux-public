@@ -38,7 +38,9 @@ enum ShellEnvironment {
         for fd: Int32 in [0, 1, 2] { posix_spawn_file_actions_addinherit_np(&actions, fd) }
         #endif
         let arguments = [shell, "-ilc", "printf '\\0" + marker + "\\0'; exec /usr/bin/env -0"]
-        let environment = base.map { $0.key + "=" + $0.value }
+        // Discovery and the Codex host also load this shell, outside the
+        // terminal launch path. Don't pass on an enclosing agy connection.
+        let environment = base.filter { !$0.key.hasPrefix("YMUX_AGY_") }.map { $0.key + "=" + $0.value }
         var argv = arguments.map { strdup($0) } + [nil]; var envp = environment.map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
         var pid: pid_t = 0
@@ -90,7 +92,7 @@ enum ShellEnvironment {
         kill(-pid, SIGKILL)
         _ = waitpid(pid, &status, 0); reaped = true
         guard status == 0 else { throw YmuxError.message("Login shell environment failed to load. Check shell startup commands, then reconnect Codex.") }
-        return try parse(data, marker: marker)
+        return try parse(data, marker: marker).filter { !$0.key.hasPrefix("YMUX_AGY_") }
     }
     static func parse(_ data: Data, marker: String) throws -> [String: String] {
         let prefix = Data(("\0" + marker + "\0").utf8)

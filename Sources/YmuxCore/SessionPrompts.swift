@@ -35,12 +35,17 @@ public struct SessionPromptUnsupported: LocalizedError {
     public func sessionPromptBlocker(_ s: Session) -> String? { sessionPromptBlocker(s, canStart: canStartWork(provider: s.provider)) }
     /// `canStart`: `canStartWork(provider:)`, which looks for the CLI on disk, so a list asks once per provider.
     func sessionPromptBlocker(_ s: Session, canStart: Bool) -> String? {
-        if s.provider == .agy, s.readOnly { return AgyCatalog.noReadOnly }
+        if let failure = agyACPSessions[s.id]?.failure { return failure }
         if s.isHistoryOnly { return "It's a saved conversation, not a running agent." }
         if s.archived { return "It's archived." }
         if movingMark(ofSession: s.id) != nil { return "Its goal is moving to another host." }
         if switchingModels.contains(s.id) { return "Its model is being changed; send it in a moment." }
         if restartingAgents.contains(s.id) { return "It's restarting; send it in a moment." }
+        if s.provider == .agy {
+            guard canStart else { return "ymux on your Mac can't start Antigravity now." }
+            if inFlight.contains(s.id) { return "ymux is handing it something right now; send it in a moment." }
+            return nil
+        }
         if s.provider.terminalHosted {
             guard canStart else { return "ymux on your Mac can't start \(s.provider.title) now." }
             // Known only while it's connected; one that starts later starts with this build's plugin.
@@ -66,7 +71,9 @@ public struct SessionPromptUnsupported: LocalizedError {
         try await wake(id, for: .user)
         guard let current = state.sessions.first(where: { $0.id == id }), !current.archived else { throw YmuxError.message("Unknown session") }
         let outcome: HostAPI.SessionPromptOutcome
-        if current.provider.terminalHosted {
+        if current.provider == .agy {
+            outcome = try await promptAgySession(id, text: text, steers: steers)
+        } else if current.provider.terminalHosted {
             try await ensureTerminalCLI(id)
             guard claudePluginFeatures[id]?.contains(Self.verbatimPromptFeature) == true else { throw SessionPromptUnsupported(provider: current.provider) }
             let result: Object

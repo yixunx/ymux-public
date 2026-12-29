@@ -5,7 +5,7 @@ import YmuxCore
 import YmuxMac
 
 /// The remote hosts this Mac shows beside its own goals (remote plan, step 6b), from
-/// Settings → Remote hosts (`Settings.remoteHosts`, host-local). Each is a `RemoteHost`
+/// Settings → Remote Hosts (`Settings.remoteHosts`, host-local). Each is a `RemoteHost`
 /// with its own connection, cache file (`<data>/remote-hosts/<id>.json`), client state and
 /// redraw schedule, which follows typing as the local one does (#121). Only `hosts`
 /// is published, and it changes only with the configuration: a view that shows a host's
@@ -174,7 +174,7 @@ import YmuxMac
     /// Writes every host's cache and closes its connection (at quit).
     func saveAll() async { for host in hosts { await host.save(); host.stop() } }
 
-    // ⌘J and ⌘P across hosts (step 6c; `HostNavigation`). They read each host's
+    // ⇧⌘J and ⌘P across hosts (step 6c; `HostNavigation`). They read each host's
     // current view when called, without observing remote hosts.
     private var navigationRemotes: [HostNavigation.Remote] {
         hosts.map { HostNavigation.Remote(hostID: $0.config.id, name: $0.config.name, view: $0.view) }
@@ -183,12 +183,12 @@ import YmuxMac
     func needsYouItems(local: WorkspaceView) -> [NeedsYouItem] {
         hosts.isEmpty ? local.needsYouItems() : HostNavigation.needsYouItems(local: local, remotes: navigationRemotes)
     }
-    /// Whether anything waits on the user on any host. The Go menu's ⌘J items ask on every
+    /// Whether anything waits on the user on any host. The Go menu's ⇧⌘J items ask on every
     /// keystroke, so with no remote host this doesn't date or order the list (#432).
     func hasNeedsYouItems(local: WorkspaceView) -> Bool {
         hosts.isEmpty ? local.hasNeedsYouItems() : !needsYouItems(local: local).isEmpty
     }
-    /// ⌘J's stops: the sidebar's rows that need you on every host, in its order (#274).
+    /// ⇧⌘J's stops: the sidebar's rows that need you on every host, in its order (#274).
     func needsYouStops(local: WorkspaceView, localProjection: WorkspaceProjection) -> [NeedsYouStop] {
         HostNavigation.needsYouStops(local: local, remotes: navigationRemotes, rows: needsYouRows(local: localProjection))
     }

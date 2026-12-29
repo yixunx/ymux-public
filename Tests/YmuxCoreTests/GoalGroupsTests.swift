@@ -98,7 +98,7 @@ import YmuxProtocol
         XCTAssertEqual(c.goalGroups.map(\.goals), [["C", "A", "B"], []], "moving takes it out of the other group")
         XCTAssertEqual(sections(sidebar(c)), ["One: A >Ac B C", "Two: ", "idle: D"], "sidebar order, a subgoal under its parent")
         XCTAssertEqual(c.projection.goals["B"]?.phase, .needsYou, "its own status still shows")
-        XCTAssertEqual(MergedSidebar.needsYouRows(sidebar(c)), ["A", "Ac", "B"], "⌘J goes down the groups first (A needs you for its subgoal)")
+        XCTAssertEqual(MergedSidebar.needsYouRows(sidebar(c)), ["A", "Ac", "B"], "⇧⌘J goes down the groups first (A needs you for its subgoal)")
         XCTAssertEqual(MergedSidebar.peers(sidebar(c), host: 0, goal: "C"), ["A", "B", "C"], "Move Up/Down within the group")
         XCTAssertTrue(try c.placeGoal("C", relativeTo: "A", after: false, among: ["A", "B", "C"]))
         XCTAssertEqual(sections(sidebar(c)).first, "One: C A >Ac B")

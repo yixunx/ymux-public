@@ -18,8 +18,8 @@ struct AgentPanelModeBar: View {
     var body: some View {
         HStack(spacing: 6) {
             tab(agentName ?? "Agent", .agent, help: "Back to the page's agent (Esc)")
-            tab("Goal manager", .goalManager, help: "The goal manager (⇧⌘M)")
-            if offersNewGoal || mode == .newGoal { tab("New goal", .newGoal, help: "A new goal, beside this item (⌥⌘N)") }
+            tab("Goal manager", .goalManager, help: Shortcuts.help("The goal manager", .showManager))
+            if offersNewGoal || mode == .newGoal { tab("New goal", .newGoal, help: Shortcuts.help("A new goal, beside this item", .inboxNewGoal)) }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12).padding(.bottom, 8)
@@ -73,7 +73,7 @@ struct GoalManagerPanel: View {
                 Text("The goal manager routes requests across projects: it can create projects and goals and set up their lead agents.")
             } actions: {
                 Button("Set Up the Goal Manager…") { NSApp.sendAction(Selector(("newManager")), to: nil, from: nil) }
-                    .buttonStyle(.borderedProminent).disabled(!model.view.canStartNewWork)
+                    .buttonStyle(.borderedProminent).disabled(!model.view.canStartAnyWork)
             }
         }
     }

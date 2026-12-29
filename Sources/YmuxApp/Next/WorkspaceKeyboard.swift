@@ -65,7 +65,7 @@ struct NavigationPlace: Equatable {
 }
 
 /// Keyboard-only navigation for the workspace window: focus regions and their
-/// outline, back/forward history, recents for ⌘P and the ⌘J cursor. Focus moves
+/// outline, back/forward history, recents for ⌘P and the ⇧⌘J cursor. Focus moves
 /// through AppKit's first responder, so it works the same from a terminal, a
 /// web view or a text editor.
 @MainActor final class WorkspaceKeyboard {
@@ -76,14 +76,14 @@ struct NavigationPlace: Equatable {
     var history = WorkspaceHistory<NavigationPlace>()
     var currentInboxItem: (() -> InboxItem?)?
     var recents = RecentList()
-    /// ⌘J's last stop, for when the window shows something other than a goal.
+    /// ⇧⌘J's last stop, for when the window shows something other than a goal.
     var needsYouAnchor: String?
-    /// The rows that needed you when you got to the current goal, so ⌘J can move on
+    /// The rows that needed you when you got to the current goal, so ⇧⌘J can move on
     /// from its place after you answer it and it leaves the list.
     var needsYouRows: [String] = []
     /// The region to return to when Esc leaves the reply box.
     private(set) var previousRegion: FocusRegion?
-    /// An agent question/approval to focus once its view appears (⌘J).
+    /// An agent question/approval to focus once its view appears (⇧⌘J).
     var pendingAttention: String?
     private var anchors: [Weak<RegionAnchorView>] = []
     private var monitor: Any?
@@ -112,6 +112,7 @@ struct NavigationPlace: Equatable {
     }
     func install(window: NSWindow, model: any WorkspaceHost, terminals: TerminalPool) {
         self.window = window; self.model = model; self.terminals = terminals
+        (window as? MouseGestureWindow)?.prefersMainMenu = Shortcuts.prefersMainMenu
         Self.installed.removeAll { $0.value == nil || $0.value === self }; Self.installed.append(Weak(self))
         responderObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.refreshRegion() }
@@ -151,8 +152,8 @@ struct NavigationPlace: Equatable {
                 let discussion = window.firstResponder as? ReadOnlyWebView
                 if escape?() == true { discussion?.clearHighlight(); return nil }
             }
-            forward = BackForwardGesture.key(code: event.keyCode, command: flags.contains(.command),
-                                             otherModifiers: !flags.isDisjoint(with: [.option, .control, .shift]))
+            guard !flags.isDisjoint(with: [.command, .control, .function]) else { return event }
+            forward = Shortcuts.matches(event, .backArrow) ? false : Shortcuts.matches(event, .forwardArrow) ? true : nil
             guard forward != nil, !Self.isTyping(in: window) else { return event }
         // Browser-style mouse buttons (#190) and navigation swipes (#231).
         case .otherMouseDown: forward = BackForwardGesture.mouseButton(event.buttonNumber)

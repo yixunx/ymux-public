@@ -213,7 +213,7 @@ enum ClaudeContextReading: Equatable { case tokens(Int), compacted }
         guard goal.automaticOwner == true, goal.ownerReplacementGeneration == nil, goalIsEffectivelyActive(goal), view.startsFreshLead(goal),
               let owner = goalOwner(goal), let tokens = owner.contextTokens, tokens > view.freshLeadThreshold(goal) else { return nil }
         guard owner.reportedTurnStatus == "completed", now.timeIntervalSince(owner.updatedAt) >= Self.freshLeadQuietPeriod, goalOwnerHasSettled(owner),
-              !waitingSessionIDs.contains(owner.id), !hasBackgroundWork(owner), claudeQueued[owner.id] == nil, (executingTools[owner.id] ?? 0) == 0,
+              !waitingSessionIDs.contains(owner.id), claudeQueued[owner.id] == nil, (executingTools[owner.id] ?? 0) == 0,
               !switchingModels.contains(owner.id), !sendingReviewsTo.contains(owner.id), !provisioningGoals.contains(goal.id), goalWorkTasks[goal.id] == nil else { return nil }
         guard goal.reviewState == "none", !(state.supervisorUpdates ?? []).contains(where: { $0.managerID == owner.id && ["pending", "sending"].contains($0.delivery) }),
               !view.goalIsBusy(goal), !state.sessions.contains(where: { $0.parentID == owner.id && reportIsAtWork($0) }) else { return nil }

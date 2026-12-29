@@ -34,7 +34,7 @@ import Foundation
         guard let goalID = manager.coordinatorGoalID else { return }
         guard let goal = state.goals?.first(where: { $0.id == goalID }), goal.managerID == manager.id,
               goal.coordinatorGeneration == manager.coordinatorGeneration else { throw YmuxError.message("This goal coordinator assignment has been replaced. End this turn and let the current lead continue.") }
-        let readOnly = ["ymux_list_models", "ymux_list_goals", "ymux_read_goal", "ymux_read_goal_ledger", "ymux_list_sessions", "ymux_inspect_session", "ymux_read_changes", "ymux_read_inbox", "ymux_wait_for_updates", "ymux_list_projects", "ymux_list_project_icons", "ymux_review_diff", "ymux_read_review_comment", "ymux_review_comments_to_post", "ymux_mark_review_comments_posted", "ymux_list_triggers"]
+        let readOnly = ["ymux_list_models", "ymux_list_goals", "ymux_read_goal", "ymux_read_goal_ledger", "ymux_list_sessions", "ymux_inspect_session", "ymux_read_changes", "ymux_read_inbox", "ymux_wait_for_updates", "ymux_list_projects", "ymux_list_repository_folders", "ymux_list_project_icons", "ymux_review_diff", "ymux_read_review_comment", "ymux_review_comments_to_post", "ymux_mark_review_comments_posted", "ymux_list_triggers"]
         guard ownerMatchesGoalProject(manager, goal) || ["ymux_read_goal", "ymux_read_goal_ledger", "ymux_inspect_session"].contains(name) else {
             throw YmuxError.message(ownerIsBeingReplaced(manager, goal) ? (goal.ownerReplacementReason != nil ? "ymux is starting a fresh lead for this goal because this conversation has grown large. End this turn now; ymux preserves the goal discussion and reports." : "A manager is replacing you with a new lead. End this turn now; ymux preserves the goal discussion and reports.") : "Primary project changed. End this turn now; ymux will replace you in that project and preserve the goal discussion and reports.")
         }
@@ -64,7 +64,6 @@ import Foundation
     /// Creation is persisted with a binding before any RPC. An uncertain candidate
     /// is reused/reconciled rather than creating a second coordinator on retry.
     public func delegateGoal(_ id: String, expectedRevision: Int, caller: String = "human", modelChoice: ModelChoice? = nil) async throws -> String {
-        if modelChoice?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.helperUnavailable) }
         guard let goal = state.goals?.first(where: { $0.id == id }), caller == "human" || caller == goal.managerID || caller == goal.originManagerID else { throw YmuxError.message("Choose a goal you own or delegated") }
         if let assigned = state.sessions.first(where: { $0.id == goal.managerID && $0.coordinatorGoalID == id && !$0.archived }) {
             guard assigned.coordinatorGeneration == goal.coordinatorGeneration else { throw YmuxError.message("Coordinator generation needs reconciliation") }
@@ -173,7 +172,17 @@ import Foundation
         let attempts = (updateRetry[id]?.attempts ?? 0) + 1
         updateRetry[id] = (attempts, now.addingTimeInterval(min(30, pow(2, Double(attempts)))), error.localizedDescription)
     }
-    func updateIsHeld(_ id: String, now: Date = Date()) -> Bool { updateRetry[id].map { now < $0.next } ?? false }
+    func updateIsHeld(_ id: String, now: Date = Date()) -> Bool {
+        guard let retry = updateRetry[id], now < retry.next else { return false }
+        return true
+    }
+    /// A lead can consume a review itself before a refused send is retried.
+    /// Backoff belongs to the manager and may still cover a different goal.
+    func clearSettledUpdateRetry(_ managerID: String) {
+        guard updateRetry[managerID] != nil,
+              !(state.goals ?? []).contains(where: { $0.managerID == managerID && view.hasUnsentUpdate($0) }) else { return }
+        updateRetry[managerID] = nil
+    }
     public func updateNotSentNote(_ goal: Goal) -> String? { view.updateNotSentNote(goal) }
     func recordCoordinatorResult(sessionID: String, turnID: String, status: String = "completed", output: String) {
         if reviewFeedbackRefusedTurn[sessionID] == turnID { reviewFeedbackRefusedTurn[sessionID] = nil }
@@ -208,9 +217,20 @@ extension WorkspaceView {
 }
 
 extension WorkspaceView {
+    /// A steer or a follow-up prompt can still carry feedback when a
+    /// previous delivery has already settled the review itself.
+    func hasUnsentUpdate(_ goal: Goal) -> Bool {
+        guard goal.status == "active" else { return false }
+        if goal.reviewState == "pending" || goal.reviewState == "sending" { return true }
+        return (state.supervisorUpdates ?? []).contains {
+            $0.managerID == goal.managerID && $0.goalID == goal.id && $0.retiredAt == nil &&
+                ($0.delivery == "pending" || $0.delivery == "sending") && ($0.isHumanFeedback || Coordinator.isInlineReview($0))
+        }
+    }
+
     /// Says why updates aren't reaching the lead, once it's more than a brief refusal.
     public func updateNotSentNote(_ goal: Goal) -> String? {
-        guard let retry = updateRetry[goal.managerID], retry.attempts >= 3, goal.status == "active" else { return nil }
+        guard let retry = updateRetry[goal.managerID], retry.attempts >= 3, hasUnsentUpdate(goal) else { return nil }
         return "ymux hasn't been able to send the lead agent its latest update, and keeps trying. Last response: " + retry.reason
     }
 }

@@ -13,7 +13,7 @@ struct SessionModelBadge: View {
                 .foregroundStyle(theme.secondaryTextColor)
         } icon: {
             Image(systemName: session.provider.symbol)
-                .foregroundStyle(session.provider == .claude ? Color.orange : session.provider == .pi ? Color.purple : Color.mint)
+                .foregroundStyle(session.provider == .claude ? Color.orange : session.provider == .pi ? Color.purple : session.provider == .agy ? Color.blue : Color.mint)
         }
             .font(.system(size: 10, weight: .medium))
             .lineLimit(1).help(session.modelChoice?.label ?? "Codex · provider default")
@@ -26,7 +26,7 @@ struct ModelChoicePicker: View {
     var includeDefault = true
     var readOnly = false
     var body: some View {
-        let available = model.view.availableModelChoices.filter { !readOnly || $0.provider != .agy }
+        let available = model.view.availableModelChoices
         Picker("Model and effort", selection: $selection) {
             if includeDefault { Text(model.view.defaultModelChoice.map { "App default (\($0.shortLabel))" } ?? "App default").tag("") }
             // A native Picker does not expose selectable tags inside nested
@@ -69,89 +69,173 @@ struct ChangeModelView: View {
             .onAppear { selection = session?.modelChoice?.id ?? model.view.availableModelChoices.first?.id ?? "" }
     }
 }
+/// Settings → Models: the default, and which models and efforts agents may use, by provider.
 struct ModelSettings: View {
     let model: Coordinator
-    @Binding var refreshing: Bool
-    @Binding var provider: AgentProvider
+    @ObservedObject var selection: SettingsSelection
     @State private var remoteCatalogRevision = 0
-    @State private var refreshResults: [HostModelRefreshResult] = []
+    @State private var filter = ""
     var body: some View {
-        let available = model.view.availableModelChoices
-        let availableSet = Set(available)
+        let provider = selection.modelProvider
         let _ = remoteCatalogRevision
-        let rows = model.modelSettingsRows(provider: provider)
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Allowed models and efforts").font(.headline)
-                Spacer()
-                Button(refreshing ? "Loading…" : "Refresh capabilities") {
-                    refreshing = true; refreshResults = []
-                    Task { refreshResults = await model.refreshModelCapabilities(); refreshing = false }
-                }.disabled(refreshing).accessibilityIdentifier("refresh-model-capabilities")
-            }
-            if !refreshResults.isEmpty {
-                ScrollView {
+        let all = Dictionary(uniqueKeysWithValues: AgentProvider.allCases.map { ($0, model.modelSettingsRows(provider: $0)) })
+        let rows = Self.filtered(all[provider] ?? [], by: filter)
+        Form {
+            Section {
+                ModelChoicePicker(model: model, selection: Binding(get: { model.view.state.settings.defaultModel?.id ?? "" }, set: { value in model.state.settings.defaultModel = model.availableModelChoices.first { $0.id == value } }))
+                let problems = model.view.modelSettingProblems
+                if !problems.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(problems, id: \.self) { problem in Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                    }.font(.callout).textSelection(.enabled).accessibilityIdentifier("model-setting-problems")
+                }
+            } header: { Text("Default").id("defaultModel") }
+            Section {
+                ProviderSwitcher(selection: $selection.modelProvider, count: { all[$0]?.count ?? 0 })
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary).accessibilityHidden(true)
+                        TextField("Filter models", text: $filter, prompt: Text("Filter models")).textFieldStyle(.plain).labelsHidden()
+                            .onExitCommand { filter = "" }.accessibilityIdentifier("model-filter")
+                        if !filter.isEmpty {
+                            Button { filter = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                                .buttonStyle(.plain).help("Clear the filter").accessibilityLabel("Clear the filter")
+                        }
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.12)))
+                    if selection.refreshingModels { ProgressView().controlSize(.small) }
+                    Button(selection.refreshingModels ? "Loading…" : "Refresh capabilities") {
+                        selection.refreshingModels = true; selection.modelResults = []
+                        Task { selection.modelResults = await model.refreshModelCapabilities(); selection.refreshingModels = false }
+                    }.disabled(selection.refreshingModels).accessibilityIdentifier("refresh-model-capabilities")
+                }
+                if !selection.modelResults.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
-                        ForEach(refreshResults) { result in
+                        ForEach(selection.modelResults) { result in
                             Text(result.message).foregroundStyle(result.outcome == .failed ? Color.red : Color.secondary)
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.font(.caption).textSelection(.enabled).frame(height: min(100, CGFloat(refreshResults.reduce(0) { $0 + 1 + $1.message.count / 100 }) * 17))
-            }
-            let problems = model.view.modelSettingProblems
-            if !problems.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(problems, id: \.self) { problem in Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-                }.font(.caption).textSelection(.enabled).accessibilityIdentifier("model-setting-problems")
-            }
-            ModelChoicePicker(model: model, selection: Binding(get: { model.view.state.settings.defaultModel?.id ?? "" }, set: { value in model.state.settings.defaultModel = model.availableModelChoices.first { $0.id == value } }))
-            Text(provider == .agy ? "Antigravity can read and edit outside the workspace. Enable models or efforts explicitly. Host-only choices apply to the named host. The first session adds ymux hooks and an MCP server to ~/.gemini/config on that host." : "Enabled combinations are offered to you and to goal owners and managers when they create sessions. Existing sessions keep their choice.").font(.caption).foregroundStyle(.secondary)
-            Picker("Provider", selection: $provider) {
-                ForEach(AgentProvider.allCases) { provider in
-                    Text("\(provider.title) (\(model.modelSettingsRows(provider: provider).count))").tag(provider)
+                    }.font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }.pickerStyle(.segmented)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        let capability = row.capability
-                        let rowAllowed = row.hostID.map { Set(model.view.state.settings.remoteChoices(provider, host: $0)) } ?? availableSet
-                        if provider == .pi && (index == 0 || rows[index - 1].capability.vendor != capability.vendor) {
-                            Text(capability.vendor).font(.subheadline.bold()).foregroundStyle(.secondary).padding(.top, index == 0 ? 0 : 8)
-                        }
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack {
-                                Text(capability.provider.title + " · " + capability.model).font(.caption.bold())
-                                if capability.isRetained {
-                                    Text("older model, no longer a \(capability.provider.title) alias").font(.caption2).foregroundStyle(.secondary)
-                                        .help("\(capability.provider.title) no longer lists this model, but still runs it. ymux keeps it while your settings or agents use it.")
-                                }
-                                if let host = row.hostName { Text("on " + host).font(.caption2).foregroundStyle(.secondary).help("Enabled only on " + host) }
-                                Spacer()
-                                let enabled = capability.choices.contains { rowAllowed.contains($0) }
-                                Button(enabled ? "Disable model" : "Enable model") {
-                                    model.setModelAllowed(row, enabled: !enabled)
-                                }
-                                .font(.caption)
-                                .accessibilityLabel("\(enabled ? "Disable" : "Enable") \(capability.provider.title) \(capability.model)")
-                                .help(enabled ? "Disable every effort for this model" : "Enable every supported effort for this model")
-                            }
-                            HStack {
-                                ForEach(capability.choices) { choice in
-                                    Toggle(choice.effort.isEmpty ? "default" : choice.effort, isOn: Binding(get: { rowAllowed.contains(choice) }, set: { enabled in
-                                        model.setModelAllowed(row, enabled: enabled, choice: choice)
-                                    })).toggleStyle(.button).font(.caption)
-                                }
+            } header: { Text("Allowed models and efforts").id("allowedModels") } footer: {
+                SettingsNote(provider == .agy ? "Antigravity connects directly over ACP with per-session tools and native approval prompts. Enable models or efforts explicitly. Host-only choices apply to the named host." : "Enabled combinations are offered to you and to goal owners and managers when they create sessions. Existing sessions keep their choice.")
+            }
+            if rows.isEmpty {
+                Section { Text(emptyText(provider, filtered: all[provider]?.isEmpty == false)).foregroundStyle(.secondary) }
+            } else {
+                let allowed = Set(model.view.availableModelChoices)
+                ForEach(Self.groups(rows)) { group in
+                    Section {
+                        ForEach(group.rows) { row in
+                            ModelSettingsRowView(row: row, allowed: row.hostID.map { Set(model.view.state.settings.remoteChoices(provider, host: $0)) } ?? allowed) { enabled, choice in
+                                model.setModelAllowed(row, enabled: enabled, choice: choice)
                             }
                         }
+                    } header: { if let title = group.title { Text(title) } }
+                }
+            }
+        }.formStyle(.grouped)
+        .onReceive(Publishers.MergeMany((model.remoteHosts?() ?? []).map(\.modelCatalogChanges))) { remoteCatalogRevision += 1 }
+    }
+    private func emptyText(_ provider: AgentProvider, filtered: Bool) -> String {
+        if filtered { return "No \(provider.title) models match “\(filter)”." }
+        if provider == .agy { return model.view.host.agyProblem ?? "Refresh capabilities to load Antigravity models. If signed out, run agy login in a terminal." }
+        return "No \(provider.title) models loaded. Refresh capabilities to load supported models and efforts."
+    }
+
+    /// Rows that have every word in the model, vendor, host or an effort.
+    static func filtered(_ rows: [ModelSettingsRow], by text: String) -> [ModelSettingsRow] {
+        let words = text.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return rows }
+        return rows.filter { row in
+            let all = ([row.capability.model, row.capability.name, row.capability.vendor, row.hostName ?? ""] + row.capability.efforts).joined(separator: " ").lowercased()
+            return words.allSatisfy(all.contains)
+        }
+    }
+    private struct Group: Identifiable { let title: String?; var rows: [ModelSettingsRow]; var id: String { title ?? "" } }
+    /// Pi's rows by vendor, in their order; the other providers have one group.
+    private static func groups(_ rows: [ModelSettingsRow]) -> [Group] {
+        rows.reduce(into: []) { groups, row in
+            let title = row.capability.provider == .pi ? row.capability.vendor : nil
+            if let i = groups.firstIndex(where: { $0.title == title }) { groups[i].rows.append(row) } else { groups.append(Group(title: title, rows: [row])) }
+        }
+    }
+}
+
+/// The providers side by side with how many models each has.
+private struct ProviderSwitcher: View {
+    @Binding var selection: AgentProvider
+    let count: (AgentProvider) -> Int
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(AgentProvider.allCases) { provider in
+                let selected = provider == selection, count = count(provider)
+                Button { selection = provider } label: {
+                    VStack(spacing: 2) {
+                        HStack(spacing: 5) { Image(systemName: provider.symbol); Text(provider.title).lineLimit(1) }.font(.callout.weight(selected ? .semibold : .regular))
+                        Text("\(count) model\(count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
                     }
-                    if rows.isEmpty && provider == .agy {
-                        Text(model.view.host.agyProblem ?? "Refresh capabilities to load Antigravity models. If signed out, run agy login in a terminal.").foregroundStyle(.secondary)
-                    } else if rows.isEmpty {
-                        Text("No \(provider.title) models loaded. Refresh capabilities to load supported models and efforts.").foregroundStyle(.secondary)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.scrollIndicators(.visible).frame(maxHeight: .infinity)
-        }.onReceive(Publishers.MergeMany((model.remoteHosts?() ?? []).map(\.modelCatalogChanges))) { remoteCatalogRevision += 1 }
+                    .frame(maxWidth: .infinity).padding(.vertical, 7)
+                    .background(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.12)))
+                    .contentShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(provider.title), \(count) model\(count == 1 ? "" : "s")")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("model-provider-" + provider.rawValue)
+            }
+        }
+    }
+}
+
+private struct ModelSettingsRowView: View {
+    let row: ModelSettingsRow
+    let allowed: Set<ModelChoice>
+    /// A nil choice is every effort of the model.
+    let set: (Bool, ModelChoice?) -> Void
+    var body: some View {
+        let capability = row.capability, enabled = capability.choices.contains(where: allowed.contains)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(capability.model).fontWeight(.medium).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(capability.model)
+                if let host = row.hostName { HStack(spacing: 4) { Image(systemName: "cloud"); Text("on " + host) }.font(.caption).foregroundStyle(.secondary).help("Enabled only on " + host) }
+                Spacer(minLength: 8)
+                Toggle("\(capability.provider.title) \(capability.model)", isOn: Binding(get: { enabled }, set: { set($0, nil) }))
+                    .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                    .help(enabled ? "Disable every effort for this model" : "Enable every supported effort for this model")
+            }
+            if capability.isRetained {
+                Text("Older model, no longer a \(capability.provider.title) alias").font(.caption).foregroundStyle(.secondary)
+                    .help("\(capability.provider.title) no longer lists this model, but still runs it. ymux keeps it while your settings or agents use it.")
+            }
+            ChoiceFlow(spacing: 6) {
+                ForEach(capability.choices) { choice in
+                    EffortChip(title: choice.effort.isEmpty ? "default" : choice.effort, isOn: allowed.contains(choice)) { set(!allowed.contains(choice), choice) }
+                }
+            }
+        }.padding(.vertical, 3)
+    }
+}
+
+/// An effort that's on has a check mark and the accent color, also while the window is inactive.
+private struct EffortChip: View {
+    let title: String, isOn: Bool, toggle: () -> Void
+    @State private var hovering = false
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 4) {
+                Image(systemName: isOn ? "checkmark" : "plus").font(.system(size: 9, weight: .bold)).foregroundStyle(isOn ? Color.accentColor : .secondary)
+                Text(title).foregroundStyle(isOn ? .primary : .secondary)
+            }
+            .font(.callout).padding(.horizontal, 9).padding(.vertical, 3)
+            .background(isOn ? Color.accentColor.opacity(0.18) : Color.primary.opacity(hovering ? 0.08 : 0), in: Capsule())
+            .overlay(Capsule().strokeBorder(isOn ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.18)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain).onHover { hovering = $0 }
+        .accessibilityLabel(title).accessibilityValue(isOn ? "On" : "Off").accessibilityAddTraits(isOn ? [.isToggle, .isSelected] : .isToggle)
+        .help(isOn ? "Disable \(title)" : "Enable \(title)")
     }
 }

@@ -12,7 +12,14 @@ public enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable
     public var id: String { rawValue }
     public var title: String { switch self { case .codex: "Codex"; case .claude: "Claude Code"; case .pi: "Pi"; case .agy: "Antigravity" } }
     public var supportsHibernation: Bool { self == .claude || self == .agy }
-    public var terminalHosted: Bool { switch self { case .codex: false; case .claude, .pi, .agy: true } }
+    /// Interactive PTY terminal + HTTP plugin callback loop (Claude Code, Pi).
+    /// Codex uses app-server RPC; Antigravity uses direct ACP JSON-RPC over stdio.
+    public var terminalHosted: Bool { switch self { case .codex, .agy: false; case .claude, .pi: true } }
+    /// Protocol-driven native session timeline (no embedded Ghostty terminal during runs).
+    public var usesNativeFeed: Bool { self == .agy }
+    /// Direct ACP stdio JSON-RPC client owned by `YmuxCore`.
+    public var usesACP: Bool { self == .agy }
+    public var supportsNativeApprovals: Bool { self == .codex || self == .agy }
     public var symbol: String { switch self { case .codex: "terminal.fill"; case .claude: "sun.max.fill"; case .pi: "circle.grid.2x2.fill"; case .agy: "sparkles" } }
 }
 public struct ModelChoice: Codable, Hashable, Identifiable, Sendable {
@@ -218,16 +225,14 @@ extension Coordinator {
             // A successful empty registry means no Pi provider is configured yet.
             catalog.removeAll { $0.provider == .pi }
         } catch { failures.append("Pi: \(error.localizedDescription)") }
-        if agyHelper != nil {
-            let agy = agyExecutable
-            if FileManager.default.isExecutableFile(atPath: agy) {
-                do {
-                    let models = try await Task.detached { try AgyCatalog.load(executable: agy, environment: ShellEnvironment.load()) }.value
-                    catalog.removeAll { $0.provider == .agy }; catalog += models
-                } catch { failures.append("Antigravity: \(error.localizedDescription)") }
-            } else if state.settings.agyExecutable != nil || catalog.contains(where: { $0.provider == .agy }) {
-                if let problem = providerProblem(.agy) { failures.append(problem) }
-            }
+        let agy = agyExecutable
+        if FileManager.default.isExecutableFile(atPath: agy) {
+            do {
+                let models = try await Task.detached { try AgyCatalog.load(executable: agy, environment: ShellEnvironment.load(), forceRefresh: true) }.value
+                catalog.removeAll { $0.provider == .agy }; catalog += models
+            } catch { failures.append("Antigravity: \(error.localizedDescription)") }
+        } else if catalog.contains(where: { $0.provider == .agy }) {
+            if let problem = providerProblem(.agy) { failures.append(problem) }
         }
         // On a host, the Mac's Pi and Antigravity opt-ins take precedence over its local allowlist.
         let allowed = Set(state.settings.allowedModels ?? []).union(state.settings.clientModels?.enabledPi ?? []).union(state.settings.clientModels?.enabledAgy ?? [])

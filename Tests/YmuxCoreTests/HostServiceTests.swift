@@ -246,7 +246,6 @@ import YmuxProtocol
     func testAgyHostOffersModelsAndAcceptsGoalsAndReplies() async throws {
         let s = try fixture()
         let agy = ModelChoice(provider: .agy, model: "gemini-helium", effort: "low")
-        s.c.agyHelper = URL(fileURLWithPath: "/bin/sh")
         s.c.agyConfigDirectory = s.root.appendingPathComponent("config")
         s.c.state.settings.agyExecutable = "/bin/sh"
         s.c.state.settings.modelCatalog = try AgyCatalog.parse("gemini-helium-low\tL")

@@ -1,7 +1,7 @@
 import XCTest
 @testable import YmuxCore
 
-/// ⌘J, ⌘P and back/forward across this Mac and its remote hosts (step 6c).
+/// ⇧⌘J, ⌘P and back/forward across this Mac and its remote hosts (step 6c).
 final class HostNavigationTests: XCTestCase {
     @MainActor private func coordinator() throws -> Coordinator {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -56,7 +56,7 @@ final class HostNavigationTests: XCTestCase {
         XCTAssertEqual(items.first?.key, "host:A:attention:" + worker.id + ":q1")
         XCTAssertEqual(Set(items.map(\.key)).count, items.count)
 
-        // ⌘J's stops follow the merged sidebar's rows (#274).
+        // ⇧⌘J's stops follow the merged sidebar's rows (#274).
         let stops = HostNavigation.needsYouStops(local: local.view, remotes: [
             .init(hostID: "A", name: "Server A", view: a.view), .init(hostID: "B", name: "Server B", view: b.view),
         ], rows: ["shared", "deploy", "docs"])

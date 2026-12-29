@@ -1,4 +1,3 @@
-import SwiftUI
 import AppKit
 import Carbon.HIToolbox
 import YmuxCore
@@ -10,8 +9,8 @@ import YmuxCore
     static let shared = GlobalHotkeyController()
     /// Why the hotkey isn't active (another app holds it), for Settings.
     @Published private(set) var failure: String?
-    /// Set while Settings records a new shortcut, so the old one doesn't fire.
-    var recording = false { didSet { apply(current) } }
+    /// Set while Settings records or searches for a shortcut, so pressing this one doesn't fire it.
+    var recording = false { didSet { if recording != oldValue { apply(current) } } }
     var onPress: () -> Void = {}
     private var current: GlobalHotkey = .default
     private var ref: EventHotKeyRef?
@@ -48,48 +47,5 @@ import YmuxCore
             DispatchQueue.main.async { MainActor.assumeIsolated { let c = GlobalHotkeyController.shared; if c.registered != nil { c.onPress() } } }
             return noErr
         }, 1, &type, nil, &handler)
-    }
-}
-
-/// Settings › General › Global hotkey: a switch and a shortcut recorder.
-struct GlobalHotkeySettings: View {
-    let model: Coordinator
-    @ObservedObject private var controller = GlobalHotkeyController.shared
-    @State private var recording = false
-    @State private var monitor: Any?
-    @State private var problem: String?
-    private var hotkey: GlobalHotkey { model.view.state.settings.hotkey }
-    var body: some View {
-        Toggle("Bring ymux to the front from any app", isOn: Binding(get: { hotkey.enabled }, set: { var key = hotkey; key.enabled = $0; save(key) }))
-        LabeledContent("Shortcut") {
-            HStack {
-                if recording { Text("Type a shortcut… (Esc cancels)").foregroundStyle(.secondary) }
-                else { Text(hotkey.display).font(.body.monospaced()) }
-                Button(recording ? "Cancel" : "Record Shortcut") { recording ? stop() : start() }
-            }
-        }
-        if let message = problem ?? (hotkey.enabled ? controller.failure : nil) {
-            Text(message).font(.callout).foregroundStyle(.orange)
-        }
-        EmptyView().onDisappear { stop() }
-    }
-    private func save(_ key: GlobalHotkey) {
-        model.state.settings.globalHotkey = key; model.saveUI()
-        GlobalHotkeyController.shared.apply(key)
-    }
-    private func start() {
-        problem = nil; recording = true; GlobalHotkeyController.shared.recording = true
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if event.keyCode == 53, flags.intersection([.command, .option, .control, .shift]).isEmpty { stop(); return nil }
-            let key = GlobalHotkey(enabled: true, keyCode: event.keyCode, key: GlobalHotkey.keyName(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers ?? ""),
-                                   command: flags.contains(.command), option: flags.contains(.option), control: flags.contains(.control), shift: flags.contains(.shift))
-            if let reason = key.problem { problem = reason } else { stop(); save(key) }
-            return nil
-        }
-    }
-    private func stop() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil; recording = false; GlobalHotkeyController.shared.recording = false
     }
 }

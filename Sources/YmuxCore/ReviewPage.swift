@@ -150,11 +150,19 @@ public enum ReviewPage {
     }
 
     /// Drafts and their text for one render.
+    /// The shortcuts the page's text names, as the app has them now; nil for one with no keys (#519).
+    public struct Keys: Equatable, Sendable {
+        public var send: String?, commentMode: String?
+        public init(send: String? = ShortcutAction.send.defaultCombo?.display, commentMode: String? = ShortcutAction.reviewCommentMode.defaultCombo?.display) {
+            self.send = send; self.commentMode = commentMode
+        }
+    }
     struct Drafts {
         var items: [ReviewDraft] = []
         var texts: [String: String] = [:]
         var inlineEdit: InlineEdit? = nil
         var editedPaths: Set<String> = []
+        var keys = Keys()
         func lines(_ path: String) -> [ReviewDraft] { items.filter { if case .lines(path, _, _, _) = $0.target { return true } else { return false } } }
         /// Line comments started in a step's context excerpt (#205).
         func context(_ k: Int, step: String) -> [ReviewDraft] { items.filter { $0.context == k && $0.stepID == step } }
@@ -170,8 +178,8 @@ public enum ReviewPage {
     /// reply's commit stay in one: they're unchanged code, or small inside a thread.
     public static func html(_ p: ReviewPresentation, view: ReviewView, expansion: ReviewExpansion, theme: WorkspaceTheme = .classic, fontSize: Double = 15,
                             drafts: [ReviewDraft] = [], texts: [String: String] = [:], sideBySide: Bool = false, inlineEdit: InlineEdit? = nil,
-                            editedPaths: Set<String> = []) -> String {
-        let d = Drafts(items: drafts.filter { $0.belongs(to: p.guide, version: p.version.number) }, texts: texts, inlineEdit: inlineEdit, editedPaths: editedPaths)
+                            editedPaths: Set<String> = [], keys: Keys = Keys()) -> String {
+        let d = Drafts(items: drafts.filter { $0.belongs(to: p.guide, version: p.version.number) }, texts: texts, inlineEdit: inlineEdit, editedPaths: editedPaths, keys: keys)
         // `path:line` in the agent's text and the reviewer's links to the code (round 4).
         let body = $split.withValue(sideBySide) { LedgerMarkdown.$codeLinks.withValue(codeLinks(p)) { content(p, view: view, expansion: expansion, drafts: d) } }
         // Pictures only from the guide's stored media (round 4) and the goal's
@@ -516,8 +524,9 @@ public enum ReviewPage {
             html += "<span class=\"mode\" role=\"group\" aria-label=\"Where the comment goes\">" + choice("Send to agent", keep: false, "The goal's lead gets it and answers in the thread")
                 + choice("Keep to post", keep: true, "Saved here without going to the lead; post your kept comments to the pull request later") + "</span>"
         }
-        html += "<span class=\"muted\">" + (draft.isEdit ? "This is the text that is posted; nothing goes to the lead. ⌘↩ saves, Esc cancels." : draft.keep ? "Saved here, not sent to the lead. When you're done, post your comments from To post below the steps. ⌘↩ saves, Esc cancels."
-            : "Goes to the goal's lead as a message. ⌘↩ sends, Esc cancels.") + (draft.inThread ? "" : " ⌘⇧P switches.") + "</span>"
+        let saves = drafts.keys.send.map { esc($0) + " \(draft.isEdit || draft.keep ? "saves" : "sends"), " } ?? ""
+        html += "<span class=\"muted\">" + (draft.isEdit ? "This is the text that is posted; nothing goes to the lead. \(saves)Esc cancels." : draft.keep ? "Saved here, not sent to the lead. When you're done, post your comments from To post below the steps. \(saves)Esc cancels."
+            : "Goes to the goal's lead as a message. \(saves)Esc cancels.") + (draft.inThread ? "" : drafts.keys.commentMode.map { " \(esc($0)) switches." } ?? "") + "</span>"
         // Files go to the goal's discussion assets, as in a discussion reply (#256); pasting works too.
         if !draft.posting { html += "<a class=\"button\" href=\"\(link("attach", ["d": draft.id]))\" title=\"Attach files, or paste images and files into the box\">Attach files</a>" }
         html += "<a class=\"button\" href=\"\(link("cancel", ["d": draft.id]))\">Cancel</a>"

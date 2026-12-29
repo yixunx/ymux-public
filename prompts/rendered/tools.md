@@ -6,6 +6,8 @@
 | --- | --- |
 | [ymux_list_models](#ymux_list_models) | goal manager, goal lead |
 | [ymux_list_projects](#ymux_list_projects) | goal manager, goal lead |
+| [ymux_list_repository_folders](#ymux_list_repository_folders) | goal manager, goal lead |
+| [ymux_set_repository_folders](#ymux_set_repository_folders) | goal manager, goal lead |
 | [ymux_create_project](#ymux_create_project) | goal manager, goal lead |
 | [ymux_set_project_archived](#ymux_set_project_archived) | goal manager |
 | [ymux_list_project_icons](#ymux_list_project_icons) | goal manager, goal lead |
@@ -73,6 +75,22 @@ List enabled provider/model/effort combinations; default: true marks the one use
 List the catalog's projects: id, name, notesPath, workspaces, icon, goal (PROJECT.md's goal line), last_activity (newest goal discussion entry or agent activity in it; last_activity_source folder means ymux has no record and it's the folder's date) and open_goals. Archived projects are left out unless include_archived is true; they then have archived: true.
 
 - `include_archived` (boolean)
+
+## ymux_list_repository_folders
+
+*goal manager, goal lead*
+
+Show this host's Repository folders, source, git_root and effective_agy_folders. Goal moves look here for Git clones. New and resumed Antigravity sessions add these folders to the workspace and shell sandbox (--add-dir and trustedWorkspaces), or just $GIT_ROOT if set when the list is empty. This expands access without restricting agents to these folders. Change them only when the user asks.
+
+## ymux_set_repository_folders
+
+*goal manager, goal lead*
+
+Only when the user asks, update this host's Git clone search for goal moves and the extra workspace and sandbox folders for new or resumed Antigravity sessions (--add-dir and trustedWorkspaces). This adds access without restricting agents to these folders. Use add and/or remove for individual paths, or folders alone to replace the whole list. folders: [] restores defaults (Antigravity adds only $GIT_ROOT if set). Use absolute or ~/ paths to existing directories other than /. You can remove missing paths.
+
+- `add` (array of string)
+- `folders` (array of string)
+- `remove` (array of string)
 
 ## ymux_create_project
 
@@ -601,7 +619,7 @@ Create, change or delete a scheduled goal when the user asks for one. Omit sched
 
 *goal manager*
 
-List the remote ymuxd hosts this Mac shows beside its own goals (Settings → Remote hosts): host_id, name, link (connected, connecting or offline, with the reason), ymux version, and the host's projects and models (from its last snapshot while offline), with its default model and goal counts. archived: true marks a project archived there; use one only when the user names it. This Mac's own goals and projects aren't listed here.
+List the remote ymuxd hosts this Mac shows beside its own goals (Settings → Remote Hosts): host_id, name, link (connected, connecting or offline, with the reason), ymux version, and the host's projects and models (from its last snapshot while offline), with its default model and goal counts. archived: true marks a project archived there; use one only when the user names it. This Mac's own goals and projects aren't listed here.
 
 ## ymux_create_host_goal
 

@@ -161,7 +161,7 @@ public enum Hierarchy {
         // reply, which the manager reads; ymux adds only what it knows for certain.
         var report = state.sessions[i].latestOutput
         if let tasks = claudeBackgroundTasks[sessionID], !tasks.isEmpty {
-            report += "\n\n[ymux: this session still has \(tasks.count) background task(s) running. Claude Code starts a new turn when one finishes, and ymux reports again when that turn ends.]"
+            report += "\n\n[ymux: this session still has \(tasks.count) background task(s) running. \(state.sessions[i].provider.title) starts a new turn when one finishes, and ymux reports again when that turn ends.]"
         }
         if let denied = deniedCallReport(state.sessions[i], turnID: turnID) { report += "\n\n" + denied }
         let outcome = state.sessions[i].lastOutcome
@@ -242,7 +242,7 @@ public enum Hierarchy {
         guard !claudeStartedWithoutCodex else { return }
         claudeStartedWithoutCodex = true
         await refreshModelCatalog()
-        let restorable = state.sessions.filter { $0.provider.terminalHosted && canStartWork(provider: $0.provider) && !$0.archived && !$0.isHistoryOnly && !$0.threadID.isEmpty && !waitsForFinishedGoal($0) && !$0.isHibernated }
+        let restorable = state.sessions.filter { $0.provider != .codex && canStartWork(provider: $0.provider) && shouldRestoreAutomatically($0) }
         let pending = Self.restoreOrder(restorable, goals: state.goals ?? [], selectedID: prioritizedSessionIDs.first)
         guard !pending.isEmpty else { return }
         restoringSessionIDs.formUnion(pending)
@@ -252,7 +252,8 @@ public enum Hierarchy {
                 group.addTask { @MainActor in
                     while let id = remaining.popFirst() {
                         defer { self.restoringSessionIDs.remove(id) }
-                        do { try await self.refresh(id) } catch { self.errorMessage = "Session recovery: \(error.localizedDescription)" }
+                        guard let p = self.view.session(id)?.provider, p != .codex else { continue }
+                        do { try await self.restoreIfNeeded(id) } catch { self.errorMessage = "Session recovery: \(error.localizedDescription)" }
                     }
                 }
             }
@@ -337,13 +338,12 @@ public enum Hierarchy {
             // would start its Claude process or load its Codex thread.
             // So does a hibernated one (#390).
             // Nor one ymux stopped restoring (#445): Refresh status tries it again.
-            for id in state.sessions.filter({ !$0.archived && !$0.threadID.isEmpty && ($0.activity != "Idle" || $0.activeTurn != nil) && !waitsForFinishedGoal($0) && !$0.isHibernated && !restoreStopped($0.id) }).map(\.id) {
+            for id in state.sessions.filter({ $0.activity != "Idle" || $0.activeTurn != nil }).map(\.id) {
                 guard maintenanceEnabled else { return }
-                if inFlight.contains(id) { continue }
+                guard !inFlight.contains(id), let session = view.session(id), shouldRestoreAutomatically(session), !restoreStopped(id) else { continue }
                 maintenanceStep("reconcile session \(id.prefix(8))")
                 do {
-                    guard let session = state.sessions.first(where: { $0.id == id }) else { continue }
-                    if session.provider.terminalHosted { _ = try await refresh(id); continue }
+                    if session.provider != .codex { _ = try await refresh(id); continue }
                     // A draining Codex can't resume a thread; `checkDrain` reads those.
                     guard client.connected, !hostDraining else { continue }
                     // One whose restore failed isn't loaded, so Codex can't read it (#445):
@@ -352,8 +352,8 @@ public enum Hierarchy {
                     let response = try await client.call("thread/read", ["threadId": session.threadID, "includeTurns": false])
                     // A human may start/steer while the read is in flight; stale
                     // reads must not overwrite its live state.
-                    guard let current = state.sessions.first(where: { $0.id == id }), current.revision == session.revision,
-                          current.updatedAt == session.updatedAt else { continue }
+                    guard let current = view.session(id), shouldRestoreAutomatically(current), current.threadID == session.threadID,
+                          current.revision == session.revision, current.updatedAt == session.updatedAt else { continue }
                     let thread = object(response["thread"])
                     let status = string(object(thread["status"])["type"])
                     if status != "active" || current.activeTurn == nil {
@@ -364,6 +364,7 @@ public enum Hierarchy {
                     persistInBackground("supervision.reconciled")
                 }
                 catch {
+                    guard let current = view.session(id), shouldRestoreAutomatically(current), current.provider == session.provider else { continue }
                     reconciliationFailed = true
                     connectionDetail = stoppedRestoresDescription() ?? "Session reconciliation (\(sessionName(id))): \(error.localizedDescription)"
                 }

@@ -361,7 +361,6 @@ public enum GoalAttentionKind: String {
             }
             goal = Goal(managerID: managerID, title: string(args["title"]))
             if args["provider"] != nil || args["model"] != nil || args["effort"] != nil { goal.ownerModelChoice = try requestedModel(args) }
-            if goal.ownerModelChoice?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.helperUnavailable) }
             goal.automaticOwner = automaticOwner
             if automaticOwner { goal.originManagerID = managerID }
             let parent = try creationParent(managerID: managerID, args: args)
@@ -451,7 +450,6 @@ public enum GoalAttentionKind: String {
                 throw YmuxError.message("provider/model/effort on an existing goal choose its next lead, so pass them with a project_ids update that moves the goal to another primary project. To change the current lead's model, use ymux_replace_goal_owner.")
             }
             goal.ownerReplacementModelChoice = try requestedModel(args)
-            if goal.ownerReplacementModelChoice?.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.helperUnavailable) }
         } else if previousGoal != nil, args["project_ids"] != nil, goal.ownerReplacementGeneration == nil,
                   let owner = state.sessions.first(where: { $0.id == goal.managerID }), owner.projectID == goalExecutionProjectID(goal) {
             // Moved back to the lead's project: no replacement, so no model waiting for one.
@@ -634,6 +632,7 @@ public enum GoalAttentionKind: String {
         if projectsChanged { recordGoalProjectChange(goal.id) }
         unarchiveProjects(goalProjectIDs(goal), keeping: previousGoal.map { goalProjectIDs($0) } ?? [])
         do { try persist("goal.updated") } catch { state = previous; throw error }
+        clearSettledUpdateRetry(goal.managerID)
         if let editedDescriptionID { ledgerEntryChanged?(goal.id, editedDescriptionID) }
         if goal.status == "done", previousGoal?.status != "done" { parkTerminals(ofGoal: goal.id) }
         for entry in (goal.ledgerEntries ?? []).dropFirst(ledgerCount) { for (_, listener) in agentPostListeners { listener(goal, entry) } }
@@ -734,6 +733,7 @@ public enum GoalAttentionKind: String {
             for s in goalCanvasSessions(id) { goalAgentStops[s.id] = nil }
         }
         do { try persist("goal.status_changed") } catch { state = before; throw error }
+        clearSettledUpdateRetry(state.goals![i].managerID)
         cleanupGoalWorkers()
         if status == "done" { parkTerminals(ofGoal: id) }
         if status == "active" { wakeGoalFamily(id); scheduleGoalWork(id) }
@@ -764,7 +764,7 @@ public enum GoalAttentionKind: String {
         // Closing a terminal or restarting ymux can leave a finished worker Unknown.
         // A conversation switch clears the turn ID but can leave the old status behind.
         let before = state.sessions
-        if worker.provider.terminalHosted {
+        if worker.provider != .codex {
             guard worker.activeTurn == nil, worker.activity == "Idle" || worker.activity == "Unknown",
                   !worker.threadID.isEmpty, worker.reportedTurnID?.isEmpty == false,
                   let status = worker.reportedTurnStatus, ["completed", "failed", "interrupted"].contains(status) else {
@@ -795,6 +795,7 @@ public enum GoalAttentionKind: String {
         let before = state.goals
         var changed = false
         expireClaudeStartingTurns(now: now)
+        for managerID in updateRetry.keys { clearSettledUpdateRetry(managerID) }
         // A check ask in a maintenance wake would fail (#412): the check stays due until a full wake.
         let fullyAwake = systemFullyAwake?() != false
         for (position, goal) in (state.goals ?? []).enumerated() {

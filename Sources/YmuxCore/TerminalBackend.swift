@@ -34,13 +34,11 @@ import Foundation
     /// What the session's terminal shows now, as text; nil when that isn't known (#405).
     func screenText(_ id: String) -> String?
     func activeScreenText(_ id: String) -> String?
-    func writeAgyInput(_ id: String, text: String) throws
 }
 public extension TerminalBackend {
     func hangUp(_ id: String) { stop(id) }
     func screenText(_ id: String) -> String? { nil }
     func activeScreenText(_ id: String) -> String? { nil }
-    func writeAgyInput(_ id: String, text: String) throws { throw YmuxError.message(AgyCatalog.helperUnavailable) }
 }
 
 /// How an agent's process starts: the command, its folder and its environment.
@@ -76,6 +74,19 @@ public struct LaunchPlan: Equatable, Sendable {
         return result
     }
 
+    // Record the owner before agy can spawn any helpers. Both shells exec the
+    // TUI in place, so the process record and this PID refer to the same launch.
+    private var agyOwnerExport: String? {
+        guard environment["YMUX_AGY_CONNECTION"] != nil, !unsetting.contains("YMUX_AGY_CONNECTION") else { return nil }
+        return "export YMUX_AGY_TUI_PID=$$"
+    }
+
+    /// A headless PTY normally spawns the executable directly.
+    var spawnArguments: [String] {
+        guard let agyOwnerExport else { return arguments }
+        return ["/bin/sh", "-c", agyOwnerExport + #"; exec "$@""#, "sh"] + arguments
+    }
+
     /// The plan as a `zsh -f` script, for a terminal that starts a command line (Ghostty).
     /// The environment isn't in it: it goes to the terminal in memory (#209).
     public var shellScript: String {
@@ -90,7 +101,7 @@ public struct LaunchPlan: Equatable, Sendable {
             quoted[quoted.count - 1] = #""${YMUX_AGY_SETTINGS:?}""#
         }
         let exec = "exec " + quoted.joined(separator: " ")
-        return ["#!/bin/zsh -f", cd, unset, export, record, exec].compactMap { $0 }.joined(separator: "\n") + "\n"
+        return ["#!/bin/zsh -f", cd, unset, export, record, agyOwnerExport, exec].compactMap { $0 }.joined(separator: "\n") + "\n"
     }
 }
 
@@ -124,7 +135,7 @@ extension Coordinator {
     }
 
     /// How to start this terminal CLI's process: its extension, conversation, model and
-    /// the login environment, without the variables of a Claude Code ymux may run in.
+    /// the login environment, without another session's identity.
     public func terminalCLILaunchPlan(_ id: String) async throws -> LaunchPlan {
         try await prepareTerminal(id)
         // Every start of a terminal CLI comes through here, so this is where it waits for an
@@ -132,18 +143,19 @@ extension Coordinator {
         try await waitForEarlierAgentProcesses(id)
         // Its earlier process has ended, so the history's last mode is the one it ended in, if it ended on SIGHUP.
         let history = await claudeModeHistory(id)
+        let environment = await loadTerminalEnvironment()
         guard let session = state.sessions.first(where: { $0.id == id }) else { throw YmuxError.message("Choose an active Claude session") }
-        trustManagedFolder(session)
-        let arguments = try terminalCLIArguments(session, history: history?.thread == session.threadID ? history?.reading : nil)
-        var environment = await loadTerminalEnvironment()
-        if session.provider == .agy {
-            guard let agyHelper, let root = claudePlugins[id] else { throw YmuxError.message(AgyCatalog.helperUnavailable) }
-            environment["YMUX_AGY_SETTINGS"] = arguments.last
-            environment["YMUX_AGY_HELPER"] = agyHelper.path
-            environment["YMUX_AGY_CONNECTION"] = root.appendingPathComponent("connection.json").path
+        if session.provider == .claude, claudeConversationPersisted(session),
+           FileManager.default.fileExists(atPath: claudeProjectsDirectory.path),
+           claudeNativeTranscript(session.threadID) == nil {
+            let message = session.isHibernated ? claudeConversationGoneMessage(session) : noteClaudeConversationLost(id)
+            throw CannotWake(message: message)
         }
+        trustManagedFolder(session)
+        let arguments = try terminalCLIArguments(session, history: history?.thread == session.threadID ? history?.reading : nil, environment: environment)
         return LaunchPlan(arguments: arguments, workingDirectory: session.workspace, environment: environment,
-                          unsetting: Self.inheritedClaudeSessionVariables, setting: [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")],
+                          unsetting: Self.inheritedSessionVariables,
+                          setting: [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")],
                           processRecord: prepareAgentProcessRecord(session))
     }
 

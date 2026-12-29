@@ -25,7 +25,7 @@ final class ModelAliasTests: XCTestCase {
             try JSONSerialization.data(withJSONObject: body).write(to: reply)
         }
         let c = try Coordinator(directory: root.appendingPathComponent("data"))
-        c.state.settings.claudeExecutable = cli.path; c.state.settings.piExecutable = "/nonexistent/pi"; c.state.settings.executable = "/nonexistent/codex"
+        c.state.settings.claudeExecutable = cli.path; c.state.settings.piExecutable = "/nonexistent/pi"; c.state.settings.executable = "/nonexistent/codex"; c.state.settings.agyExecutable = "/nonexistent/agy"
         c.state.settings.projectRoot = root.appendingPathComponent("projects").path; c.discoverProjects()
         return (c, root, answer)
     }

@@ -71,7 +71,7 @@ public struct WorkspaceView {
         public var codexConnected: Bool
         /// Whether the Claude Code CLI is there to start Claude agents.
         public var piInstalled: Bool
-        package var agyProblem: String? = AgyCatalog.helperUnavailable
+        package var agyProblem: String? = nil
         public var claudeInstalled: Bool
         public init(codexInstanceID: String? = nil, codexVersion: String? = nil, codexConnected: Bool = false, claudeInstalled: Bool = false, piInstalled: Bool = false) {
             self.codexInstanceID = codexInstanceID; self.codexVersion = codexVersion; self.codexConnected = codexConnected; self.claudeInstalled = claudeInstalled; self.piInstalled = piInstalled
@@ -278,6 +278,25 @@ public struct WorkspaceView {
     }
     /// Whether a new agent on the default model can start now.
     public var canStartNewWork: Bool { canStartWork(provider: defaultModelChoice?.provider ?? .codex) }
+    /// Whether at least one enabled model's provider can start a new session now
+    /// (falling back to the default provider when no model catalog is loaded yet).
+    public var canStartAnyWork: Bool {
+        let providers = Set(availableModelChoices.map(\.provider))
+        if providers.isEmpty { return canStartNewWork }
+        return providers.contains { canStartWork(provider: $0) }
+    }
+    /// Whether Quick chat can start or take messages now: uses its existing session's
+    /// provider, else its remembered model, else the app default.
+    public var canStartQuickChat: Bool {
+        if let chat = quickChat { return canStartWork(provider: chat.provider) }
+        let remembered = state.settings.quickChatModel.flatMap { availableModelChoices.contains($0) ? $0 : nil }
+        return canStartWork(provider: (remembered ?? defaultModelChoice)?.provider ?? .codex)
+    }
+    /// Whether a new side chat can start now, using its remembered model else the app default.
+    public var canStartSideChat: Bool {
+        let remembered = state.settings.sideChatModel.flatMap { availableModelChoices.contains($0) ? $0 : nil }
+        return canStartWork(provider: (remembered ?? defaultModelChoice)?.provider ?? .codex)
+    }
     public var isConnecting: Bool { busy || !restoringSessionIDs.isEmpty }
 }
 

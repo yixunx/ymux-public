@@ -12,7 +12,6 @@ extension Coordinator {
     public func changeModel(_ id: String, to choice: ModelChoice) async throws {
         if let session = view.session(id) {
             if choice.provider == .agy { try validateAgySession(readOnly: session.readOnly) }
-            if session.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.helperUnavailable) }
         }
         _ = try resolveModel(choice)
         guard canStartWork(provider: choice.provider) else { throw YmuxError.message("Connect the selected provider before changing models") }
@@ -46,24 +45,13 @@ extension Coordinator {
                 state.sessions[i].modelChoice = choice; state.sessions[i].revision += 1
                 do { try persist("session.model_changed") } catch { state.sessions[i] = current; throw error }
                 if current.provider == .agy, !current.isHibernated {
-                    resetAgentProcess(id)
                     do {
-                        try await ensureTerminalCLI(id)
-                        // On resume 1.6.4 can report an idle placeholder display
-                        // name before the selected model ID and effort arrive.
-                        let deadline = Date().addingTimeInterval(4)
-                        while agySessions[id]?.reportedModel != choice, Date() < deadline, claudeReady.contains(id) {
-                            try await Task.sleep(nanoseconds: 100_000_000)
-                        }
-                        guard view.session(id)?.threadID == current.threadID, agySessions[id]?.reportedModel == choice else {
-                            throw YmuxError.message("Antigravity didn't confirm the requested model on this conversation.")
-                        }
+                        try await switchAgyModel(id, to: choice)
                     } catch {
                         if let index = state.sessions.firstIndex(where: { $0.id == id }), state.sessions[index].threadID == current.threadID,
                            state.sessions[index].activeTurn == nil, state.sessions[index].revision == current.revision + 1 {
-                            resetAgentProcess(id)
                             state.sessions[index] = current
-                            try persist("agy.model_change_failed")
+                            try? persist("agy.model_change_failed")
                         }
                         throw error
                     }
@@ -141,7 +129,17 @@ extension Coordinator {
                 do { try persist("session.provider_changed") } catch { state.sessions[i] = current; throw error }
                 resetAgentProcess(id)
                 if current.provider == .codex { releaseThread(current.threadID); deferredThreads.remove(id) }
-                if choice.provider.terminalHosted {
+                if choice.provider == .agy {
+                    do { _ = try await ensureAgyACP(id) }
+                    catch {
+                        if state.sessions[i].threadID == threadID, state.sessions[i].revision == candidate.revision, state.sessions[i].activeTurn == nil {
+                            resetAgentProcess(id)
+                            state.sessions[i] = current
+                            try persist("session.provider_setup_failed")
+                        }
+                        throw error
+                    }
+                } else if choice.provider.terminalHosted {
                     do { try await ensureTerminalCLI(id) }
                     catch {
                         // A new idle terminal has no submitted input. A setup failure
@@ -162,6 +160,8 @@ extension Coordinator {
             rememberSideChatModel(id)
             if continueWork {
                 try await send(id, text: "Continue the existing task after the requested model change. Preserve the prior conversation and check already completed work before proceeding. Current assignment:\n" + before.intent)
+            } else if let session = state.sessions.first(where: { $0.id == id }), session.provider == .agy, !session.isHibernated {
+                _ = try await ensureAgyACP(id)
             } else if let session = state.sessions.first(where: { $0.id == id }), session.provider.terminalHosted, !session.isHibernated {
                 try await ensureTerminalCLI(id)
             }

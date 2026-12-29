@@ -19,7 +19,9 @@ public final class MainMenu: NSMenu {
     /// Whether an item, in any submenu, has a key that needs none of ⌘, ⌃, ⌥ and fn.
     static func hasPlainKey(_ menu: NSMenu) -> Bool {
         menu.items.contains { item in
-            if item.keyEquivalentModifierMask.isDisjoint(with: [.command, .control, .option, .function]), !item.keyEquivalent.isEmpty { return true }
+            // A function key (F5) needs no modifier in the menu, but its press has the fn flag.
+            if item.keyEquivalentModifierMask.isDisjoint(with: [.command, .control, .option, .function]),
+               let key = item.keyEquivalent.unicodeScalars.first, !(0xF700...0xF8FF).contains(key.value) { return true }
             return item.submenu.map(hasPlainKey) ?? false
         }
     }

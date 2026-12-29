@@ -4,7 +4,7 @@ import YmuxProtocol
 
 /// Trusting a remote goal's local tasks (#362; docs/local-tasks.md, "Trusted goals"): the goal ⋯
 /// menu's toggle, the confirmation that says what trust does, the mark on the goal's page and the list
-/// in Settings → Remote hosts. Trust is set only here, on this Mac; the remote host never learns of it.
+/// in Settings → Remote Hosts. Trust is set only here, on this Mac; the remote host never learns of it.
 
 /// The confirmation, asked from a menu or a request's card and shown once at the window's root.
 @MainActor final class LocalTaskTrustPrompt: ObservableObject {
@@ -28,7 +28,7 @@ import YmuxProtocol
             + "From now on, when this goal's lead on \(host) asks this Mac for a step, ymux starts a background goal here to do it without asking you. "
             + "It runs like Run on This Mac, with the same access as your other goals here, on text an agent wrote. "
             + "At most \(LocalTaskRunner.trustedRunLimit) run at once; more wait for you. "
-            + "Trust ends when the goal is done or leaves \(host), or when you remove the host. Stop trusting it at any time from the goal's ⋯ menu, its page or Settings → Remote hosts."
+            + "Trust ends when the goal is done or leaves \(host), or when you remove the host. Stop trusting it at any time from the goal's ⋯ menu, its page or Settings → Remote Hosts."
     }
     /// The user's go-ahead.
     static func confirm(_ request: Request) {
@@ -92,7 +92,7 @@ struct LocalTaskTrustBadge: View {
     }
 }
 
-/// Settings → Remote hosts: the host's trusted goals, each with Stop Trusting.
+/// Settings → Remote Hosts: the host's trusted goals, each with Stop Trusting.
 struct TrustedLocalTaskGoalsList: View {
     @ObservedObject var runner: LocalTaskRunner
     let host: RemoteHost

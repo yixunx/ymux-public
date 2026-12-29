@@ -50,7 +50,6 @@ final class SettingsRefreshTests: XCTestCase {
         XCTAssertGreaterThan(layout(), 0, "A remote Pi catalog can change without a local settings change")
 
         selection.modelProvider = .agy
-        model.agyHelper = URL(fileURLWithPath: "/bin/sh")
         model.state.settings.agyExecutable = root.appendingPathComponent("missing").path
         XCTAssertGreaterThan(layout(), 0)
         XCTAssertEqual(model.view.host.agyProblem, model.providerProblem(.agy))

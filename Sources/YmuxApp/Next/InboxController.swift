@@ -140,7 +140,7 @@ import YmuxProtocol
     // MARK: Acting
 
     func next() { if !resume() { move { $0.next() } } }
-    /// Back to what was in front of the user before (⇧⌘J).
+    /// Back to what was in front of the user before (⇧⌘K).
     func previous() { if !resume() { move { $0.previous() } } }
     /// The page shows something else than the current item (#388): nothing acts on the item.
     var isAway: Bool { session?.isAway ?? false }
@@ -314,7 +314,7 @@ extension RemoteHosts {
                                   remoteNames: Dictionary(hosts.map { ($0.config.id, $0.config.name) }, uniquingKeysWith: { first, _ in first }))
     }
 
-    /// Inbox mode's queue (#376): this Mac's and every remote host's items, in ⌘J's order.
+    /// Inbox mode's queue (#376): this Mac's and every remote host's items, in ⇧⌘J's order.
     func inboxItems(local: Coordinator) -> [InboxItem] {
         InboxQueue.items(local: local.view, remotes: hosts.map { HostNavigation.Remote(hostID: $0.config.id, name: $0.config.name, view: $0.view) },
                          rows: needsYouRows(local: local.projection))

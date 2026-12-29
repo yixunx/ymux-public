@@ -27,8 +27,8 @@ import Musl
     var connectionLifetime: TimeInterval = 30
     /// Decides what the bytes received so far are.
     var parse: (Data) -> ClaudeTransport.Parsed = { _ in .invalid }
-    /// Answers one request; the answer goes back as JSON.
-    var handle: (String, String, Object) async -> Object = { _, _, _ in [:] }
+    /// Answers one request; the answer goes back as JSON (200), 202 Accepted, or closes the connection.
+    var handle: (String, String, Object) async -> TransportReply = { _, _, _ in .json(UncheckedObject([:])) }
 
     init() throws {
         (listener, port) = try LoopbackListener.open(for: "Claude")
@@ -91,10 +91,10 @@ import Musl
         }
     }
 
-    private func respond(_ value: Object, id: UUID) {
+    private func respond(_ reply: TransportReply, id: UUID) {
         guard let connection = connections.removeValue(forKey: id) else { return }
         connection.source?.cancel(); connection.source = nil
-        guard let bytes = ClaudeTransport.response(value) else { _ = Self.closeFD(connection.fd); return }
+        guard let bytes = ClaudeTransport.response(reply) else { _ = Self.closeFD(connection.fd); return }
         // Answers can be megabytes; write them off the main thread, then close.
         let fd = connection.fd
         DispatchQueue.global().async {

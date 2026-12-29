@@ -73,9 +73,18 @@ import YmuxPrompts
     /// carries the conversation over), and later quick chats start with it. Without a quick
     /// chat it's only remembered.
     public func setQuickChatModel(_ choice: ModelChoice) async throws {
-        if choice.provider == .agy, agyHelper == nil { throw YmuxError.message(AgyCatalog.helperUnavailable) }
         guard availableModelChoices.contains(choice) else { throw YmuxError.message("Choose an enabled model") }
         if let chat = quickChat {
+            if chat.modelChoice != choice,
+               chat.reportedTurnID == nil, chat.activeTurn == nil, quickChatDiscussion.isEmpty,
+               !canStartWork(provider: chat.provider) {
+                let previous = state
+                retireQuickChat(chat.id)
+                state.settings.quickChatModel = choice
+                do { try persist("quick_chat.model") } catch { state = previous; throw error }
+                cleanupReplacedQuickChats()
+                return
+            }
             try await changeModel(chat.id, to: choice)
             // `changeModel` remembers it; an unchanged session still updates the remembered one.
         }

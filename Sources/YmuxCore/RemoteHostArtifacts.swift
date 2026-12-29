@@ -5,7 +5,7 @@ extension RemoteHost {
     public var artifactEditsUnavailable: String? {
         guard link == .connected else { return "Reconnect to \(config.name) to pin or remove its artifacts." }
         guard hello?.supports(.artifactsEdit) == true else {
-            return "Update ymuxd on \(config.name) to pin or remove its artifacts (Settings → Remote hosts)."
+            return "Update ymuxd on \(config.name) to pin or remove its artifacts (Settings → Remote Hosts)."
         }
         return nil
     }

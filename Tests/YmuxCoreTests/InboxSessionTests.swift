@@ -885,7 +885,7 @@ final class InboxSessionTests: XCTestCase {
         let h = FakeHost([action("a", "1")]), s = h.session(); open(s)
         s.done(); h.fire(); XCTAssertNil(s.current)
         go(s, "x"); XCTAssertFalse(s.isPaused); XCTAssertFalse(s.follow(goalID: "x")); XCTAssertNil(s.current)
-        // A notification for something new is taken up; ⌘J isn't needed first.
+        // A notification for something new is taken up; ⇧⌘J isn't needed first.
         h.items = [action("x", "9")]; s.refresh(); XCTAssertNil(s.current)
         XCTAssertTrue(s.follow(goalID: "x")); open(s)
         XCTAssertEqual(s.current?.doneAction, "9"); XCTAssertNil(s.whereYouWere); XCTAssertEqual(s.progress?.position, 2); XCTAssertEqual(s.progress?.total, 2)
@@ -1382,7 +1382,7 @@ extension InboxSessionTests {
 // MARK: By goal (#399)
 
 /// One Inbox item is a goal: the card lists everything the goal needs from the user, Done goes
-/// through it one request at a time, and ⌘J, Previous and the count go by goal.
+/// through it one request at a time, and ⇧⌘J, Previous and the count go by goal.
 extension InboxSessionTests {
     private func question(_ session: String, _ id: String, _ t: TimeInterval = 0) -> InboxItem {
         InboxItem(kind: .attention(sessionID: session, attentionID: id), date: Date(timeIntervalSince1970: t))
@@ -1455,7 +1455,7 @@ extension InboxSessionTests {
         XCTAssertEqual(s.current?.id, r.id, "an approval stays on its request")
         s.show(.init(goalID: "a"))
         XCTAssertTrue(s.next())
-        XCTAssertEqual(s.current?.id, b1.id, "⌘J passes the whole goal")
+        XCTAssertEqual(s.current?.id, b1.id, "⇧⌘J passes the whole goal")
         XCTAssertEqual(s.progress?.position, 2); XCTAssertEqual(s.progress?.total, 2)
         XCTAssertEqual(s.passedOverCount, 1, "one goal passed over")
         s.show(.init(goalID: "b"))

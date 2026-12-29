@@ -283,7 +283,7 @@ import YmuxProtocol
         let id = try request(w.server, lead, project: "Portal")
         let host = await connect(w); defer { host.stop() }
         await eventually("the request reached the Mac") { host.view.state.goals?.first { $0.id == g.id }?.localTasks?.first?.state == .pending }
-        // The Mac's own view of the remote goal needs the user, with a ⌘J stop.
+        // The Mac's own view of the remote goal needs the user, with a ⇧⌘J stop.
         let remoteGoal = host.view.state.goals!.first { $0.id == g.id }!
         XCTAssertEqual(host.view.phase(of: remoteGoal), .needsYou)
         let stops = HostNavigation.needsYouItems(local: w.mac.view, remotes: [HostNavigation.Remote(hostID: "coder-host", name: "Coder", view: host.view)])
@@ -812,7 +812,7 @@ import YmuxProtocol
     }
 
     /// Declined while the host can't be reached (#333): the goal stops needing the user at once on this
-    /// Mac (Needs you, ⌘J, pending requests, the sidebar), its row says it waits to send the decline, and
+    /// Mac (Needs you, ⇧⌘J, pending requests, the sidebar), its row says it waits to send the decline, and
     /// the decline goes once the host is back. Before, the goal stayed under Needs you until then.
     func testADeclineWaitingForTheHostNoLongerNeedsTheUser() async throws {
         let w = try world()

@@ -33,7 +33,7 @@ extension RemoteHost: WorkspaceReviewSources {
     /// Whether the host has guided review; a host from before it sends no guides.
     var hasReview: Bool { hello?.supports(.review) == true }
     private func requireReview() throws {
-        guard hasReview else { throw YmuxError.message("Guided review needs a newer ymuxd on \(config.name); update it in Settings → Remote hosts") }
+        guard hasReview else { throw YmuxError.message("Guided review needs a newer ymuxd on \(config.name); update it in Settings → Remote Hosts") }
     }
     /// The guide and its goal, as this client last saw them.
     private func reviewTarget(_ guideID: String) throws -> (goal: Goal, guide: ReviewGuide) {
@@ -63,7 +63,7 @@ extension RemoteHost: WorkspaceReviewSources {
         return try await client.reviewPullRequest(query).map { ReviewPullRequest(url: $0.url, number: $0.number) }
     }
     public var reviewUnavailableNote: String? {
-        hello == nil || hasReview ? nil : "Guided review needs a newer ymuxd on \(config.name); update it in Settings → Remote hosts."
+        hello == nil || hasReview ? nil : "Guided review needs a newer ymuxd on \(config.name); update it in Settings → Remote Hosts."
     }
 
     public func cachedReviewSource(_ guide: ReviewGuide, version: Int?) -> ReviewSource? {
@@ -82,7 +82,7 @@ extension RemoteHost: WorkspaceReviewSources {
             }
             return ReviewSource(guideID: guide.id, version: shown?.number ?? 0, isLatest: shown?.number == guide.latest?.number, worktree: guide.worktree, head: shown?.head ?? "", error: text)
         }
-        guard hasReview else { return failed("Guided review needs a newer ymuxd on \(config.name); update it in Settings → Remote hosts") }
+        guard hasReview else { return failed("Guided review needs a newer ymuxd on \(config.name); update it in Settings → Remote Hosts") }
         guard link == .connected else { return failed("\(config.name) is offline") }
         let ticket = reviewState.sources.begin()
         let client = self.client, name = config.name
@@ -209,7 +209,7 @@ extension RemoteHost: WorkspaceReviewSources {
     }
     /// Editing and deleting comments to post (#285, #286) need a host that has them.
     private func requireReviewEdit(_ what: String) throws {
-        guard hello?.supports(.reviewEdit) == true else { throw YmuxError.message("\(what) needs a newer ymuxd on \(config.name); update it in Settings → Remote hosts") }
+        guard hello?.supports(.reviewEdit) == true else { throw YmuxError.message("\(what) needs a newer ymuxd on \(config.name); update it in Settings → Remote Hosts") }
     }
     public func editReviewComment(guideID: String, commentID: String, text: String, now: Date) async throws {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -237,7 +237,7 @@ extension RemoteHost: WorkspaceReviewSources {
     /// A host before #320 refuses `renamed`, so the Mac offers Rename only on a host that lists it.
     public var reviewRenameUnavailable: String? {
         tracking.access(.host)
-        return hello?.supports(.reviewNames) == true ? nil : "Update ymux on \(config.name) to rename its reviews (Settings → Remote hosts)."
+        return hello?.supports(.reviewNames) == true ? nil : "Update ymux on \(config.name) to rename its reviews (Settings → Remote Hosts)."
     }
     /// The host keeps the name; the sidebar shows it once the guide comes back changed.
     public func renameReviewGuide(_ guideID: String, to name: String?, now: Date) throws {
@@ -249,7 +249,7 @@ extension RemoteHost: WorkspaceReviewSources {
     /// A host before #323 refuses `hidden`, so the Mac offers Hide only on a host that lists it.
     public var reviewHideUnavailable: String? {
         tracking.access(.host)
-        return hello?.supports(.reviewHide) == true ? nil : "Update ymux on \(config.name) to hide its reviews (Settings → Remote hosts)."
+        return hello?.supports(.reviewHide) == true ? nil : "Update ymux on \(config.name) to hide its reviews (Settings → Remote Hosts)."
     }
     /// The host keeps it; the sidebar follows once the guide comes back changed. Showing a
     /// review again is refused too: an older host has none hidden.
@@ -263,7 +263,7 @@ extension RemoteHost: WorkspaceReviewSources {
     /// unlike a comment, a post isn't queued to go out later.
     public var reviewPostUnavailable: String? {
         tracking.access(.host)
-        if hello?.supports(.reviewPost) != true { return "Update ymux on \(config.name) to post comments and ask for suggestions (Settings → Remote hosts)." }
+        if hello?.supports(.reviewPost) != true { return "Update ymux on \(config.name) to post comments and ask for suggestions (Settings → Remote Hosts)." }
         return link == .connected ? nil : "\(config.name) is offline."
     }
     public func prepareReviewPost(guideID: String) async throws -> ReviewPostPlan {
@@ -286,7 +286,7 @@ extension RemoteHost: WorkspaceReviewSources {
     }
     public func requestReviewProofread(guideID: String, commentIDs: [String], now: Date) async throws {
         let goal = try reviewTarget(guideID).goal
-        if hello?.supports(.reviewPost) != true { throw YmuxError.message("Update ymux on \(config.name) to ask for suggestions (Settings → Remote hosts).") }
+        if hello?.supports(.reviewPost) != true { throw YmuxError.message("Update ymux on \(config.name) to ask for suggestions (Settings → Remote Hosts).") }
         _ = try await awaitReview(.proofread(HostAPI.ReviewProofreadRequest(goalID: goal.id, guideID: guideID, commentIDs: commentIDs, requestID: UUID().uuidString)))
         await awaitWorkspaceEcho { view in
             let comments = view.reviewGuide(guideID)?.comments ?? []
@@ -295,7 +295,7 @@ extension RemoteHost: WorkspaceReviewSources {
     }
     public var reviewReorderUnavailable: String? {
         tracking.access(.host)
-        if hello?.supports(.reviewReorder) != true { return "Update ymux on \(config.name) to reorder its reviews (Settings → Remote hosts)." }
+        if hello?.supports(.reviewReorder) != true { return "Update ymux on \(config.name) to reorder its reviews (Settings → Remote Hosts)." }
         return link == .connected ? nil : "\(config.name) is offline."
     }
 
@@ -322,7 +322,7 @@ extension RemoteHost: WorkspaceReviewSources {
         guard (guide.removedAt != nil) != removed else { return }
         // A host before #309 keeps one guide on its Review tab's list and would refuse.
         if removed, goal.listedReviewGuides.count < 2, hello?.supports(.reviewSidebar) != true {
-            throw YmuxError.message("Update ymux on \(config.name) to mark a goal's last review done (Settings → Remote hosts). Nothing was changed.")
+            throw YmuxError.message("Update ymux on \(config.name) to mark a goal's last review done (Settings → Remote Hosts). Nothing was changed.")
         }
         try change(guideID, "removed", on: removed)
     }

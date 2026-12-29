@@ -43,7 +43,7 @@ struct InboxRail: View {
                     Spacer()
                     Button(action: exit) { Text("Exit") }.buttonStyle(InboxButtonStyle(level: .quiet, compact: true))
                         .padding(.trailing, -InboxButtonStyle.compactPadding)  // its text ends where the column does
-                        .help("Back to the sidebar (⇧⌘I or Esc). ⌃⌘S collapses this to a bar.")
+                        .help(InboxLabels.exitHelp("collapses this to a bar"))
                 }
                 if let progress = inbox.session?.progress { InboxProgress(position: progress.position, total: progress.total) }
                 if let done = inbox.session?.pending { InboxUndo(done: done, name: inbox.reviewName(done), undo: inbox.undo) }
@@ -253,7 +253,7 @@ struct InboxRail: View {
                 Image(systemName: symbol(outcome)).foregroundStyle(outcome == .closed || outcome == .snoozed ? theme.secondaryTextColor : theme.successColor)
                 Text(note(outcome)).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            Text(inbox.session?.currentIsFinished == true ? "Going on…" : "Stay and read, or go on with ⌘N.").font(.caption).foregroundStyle(theme.inboxInk(.secondaryText, over: background)).fixedSize(horizontal: false, vertical: true)
+            Text(inbox.session?.currentIsFinished == true ? "Going on…" : "Stay and read, or go on" + (Shortcuts.keys(.inboxNextGoal).map { " with \($0)." } ?? ".")).font(.caption).foregroundStyle(theme.inboxInk(.secondaryText, over: background)).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.top, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -351,13 +351,13 @@ struct InboxElsewhere: View {
     @Environment(\.workspaceTheme) private var theme
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button(action: newGoal) { InboxButtonLabel(title: "New goal", symbol: "square.and.pencil", key: "⌥⌘N", fills: true) }
+            Button(action: newGoal) { InboxButtonLabel(title: "New goal", symbol: "square.and.pencil", key: Shortcuts.keys(.inboxNewGoal), fills: true) }
                 .buttonStyle(InboxButtonStyle(level: panelMode == .newGoal ? .accent : .secondary))
-                .help("Write a new goal in the panel, beside this item; it's a side goal of the item's goal unless you take that off (⌥⌘N)").accessibilityIdentifier("inbox-new-goal")
+                .help("Write a new goal in the panel, beside this item; it's a side goal of the item's goal unless you take that off\(Shortcuts.hint(.inboxNewGoal))").accessibilityIdentifier("inbox-new-goal")
             // Tinted while it's what the panel shows.
-            Button(action: showGoalManager) { InboxButtonLabel(title: "Goal manager", symbol: "sparkles", key: "⇧⌘M", fills: true) }
+            Button(action: showGoalManager) { InboxButtonLabel(title: "Goal manager", symbol: "sparkles", key: Shortcuts.keys(.showManager), fills: true) }
                 .buttonStyle(InboxButtonStyle(level: panelMode == .goalManager ? .accent : .secondary))
-                .help("Talk to the goal manager in the panel, beside this item (⇧⌘M)").accessibilityIdentifier("inbox-goal-manager")
+                .help("Talk to the goal manager in the panel, beside this item\(Shortcuts.hint(.showManager))").accessibilityIdentifier("inbox-goal-manager")
             if let created {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(theme.successColor).font(.caption)
@@ -368,8 +368,8 @@ struct InboxElsewhere: View {
                     }
                     Spacer(minLength: 4)
                     Button("Open") { openGoal(created.goalID) }.buttonStyle(InboxButtonStyle(level: .quiet, compact: true)).fixedSize()
-                        .keyboardShortcut("o", modifiers: [.command, .option])
-                        .help("Open the new goal (⌥⌘O); this item waits, and ⌘N comes back to it").accessibilityIdentifier("inbox-open-created")
+                        .keyboardShortcut(Shortcuts.button(.openCreatedGoal))
+                        .help("Open the new goal\(Shortcuts.hint(.openCreatedGoal)); this item waits, and \(Shortcuts.keys(.inboxNextGoal) ?? "Back to the Inbox item") comes back to it").accessibilityIdentifier("inbox-open-created")
                 }
                 .padding(.top, 4).padding(.horizontal, 2)
                 .accessibilityElement(children: .contain).accessibilityIdentifier("inbox-created")
@@ -534,7 +534,7 @@ struct InboxBar: View {
             if let item = inbox.current, item.hasSeveralReviews, !over, !inbox.isAway { InboxReviewMenu(inbox: inbox, item: item, openReview: openReview, showDiscussion: showDiscussion).fixedSize() }
             if let item = inbox.current, !over, !inbox.isAway { InboxHandling(inbox: inbox, item: item, reply: reply, compact: true).fixedSize() }
             Divider().frame(height: 16)
-            Button(action: exit) { Text("Exit") }.buttonStyle(InboxButtonStyle(level: .quiet, compact: true)).help("Back to the sidebar (⇧⌘I or Esc). ⌃⌘S brings the card back.").fixedSize()
+            Button(action: exit) { Text("Exit") }.buttonStyle(InboxButtonStyle(level: .quiet, compact: true)).help(InboxLabels.exitHelp("brings the card back")).fixedSize()
         }
         .padding(.horizontal, 14).frame(height: 40)
         .background(theme.raisedColor)
@@ -611,7 +611,12 @@ struct InboxProblem: View {
                 Text(GoalMentionHosts.shared.titles(in: problem.reason, on: host)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 HStack(spacing: 6) {
                     // Nothing else reaches a lead that isn't connected (#405, #406).
-                    if host.view.leadNeedsTerminal(goal) {
+                    if host.view.lostConversationIDs.contains(goal.managerID), let owner = host.view.goalOwner(goal) {
+                        if !(host is RemoteHost) {
+                            Button("Start New Lead") { AgentActions.startNewLead(host, owner) }
+                                .help("Replaces this lead. The goal's discussion, workers and updates stay.")
+                        }
+                    } else if host.view.leadNeedsTerminal(goal) {
                         Button("Open terminal") { host.ui.openConversation(goal.managerID) }
                         Button("Restart lead") { let id = goalID; host.ui.perform { try await host.restartGoalLead(id) } }
                             .help("Ends the lead agent's process and starts it again on the same conversation. Anything open in its terminal closes. ymux then sends the messages waiting for it.")
@@ -655,8 +660,8 @@ struct InboxReview: View {
                     Text(waits(goal, guide)).font(.callout).foregroundStyle(theme.inboxInk(.secondaryText, over: backdrop))
                 }
                 HStack(spacing: 2) {
-                    toggle("Review", "⌥⌘4", on: onReview, action: showReview)
-                    toggle("Discussion", "⌘2", on: !onReview, action: showDiscussion)
+                    toggle("Review", .showReview, on: onReview, action: showReview)
+                    toggle("Discussion", .focusDiscussion, on: !onReview, action: showDiscussion)
                 }
                 .padding(2).background(RoundedRectangle(cornerRadius: 8).fill(theme.textColor.opacity(0.06)))
                 .environment(\.inboxBackdrop, WorkspaceTheme.mix(theme.color(.text), backdrop ?? theme.background, 0.06))
@@ -671,12 +676,12 @@ struct InboxReview: View {
         if n > 0 { return "\(n) thread\(n == 1 ? "" : "s") ask\(n == 1 ? "s" : "") you something." }
         return goal.reviewUnseenAt(guide) != nil ? "The lead replied, or saved a new version, since you looked." : "Nothing here waits for you now. It stays until you go on."
     }
-    private func toggle(_ title: String, _ key: String, on: Bool, action: @escaping () -> Void) -> some View {
+    private func toggle(_ title: String, _ shortcut: ShortcutAction, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            ViewThatFits(in: .horizontal) { InboxButtonLabel(title: title, key: key); InboxButtonLabel(title: title) }.frame(maxWidth: .infinity)
+            ViewThatFits(in: .horizontal) { InboxButtonLabel(title: title, key: Shortcuts.keys(shortcut)); InboxButtonLabel(title: title) }.frame(maxWidth: .infinity)
         }
         .buttonStyle(InboxButtonStyle(level: on ? .secondary : .quiet, compact: true))
-        .accessibilityAddTraits(on ? .isSelected : []).help("\(title) (\(key))")
+        .accessibilityAddTraits(on ? .isSelected : []).help(Shortcuts.help(title, shortcut))
     }
 }
 
@@ -714,7 +719,7 @@ struct InboxReviewList: View {
                     if let approval = session?.approval(item), open { Text("· \(approval.approved) of \(approval.total) approved").font(.caption) }
                 }.foregroundStyle(ink).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
                 VStack(spacing: 1) {
-                    row(Self.discussion, name: "Discussion", detail: nil, symbol: "text.bubble", on: viewed == nil && session?.page?.reviewGuideID == nil, key: "⌘2",
+                    row(Self.discussion, name: "Discussion", detail: nil, symbol: "text.bubble", on: viewed == nil && session?.page?.reviewGuideID == nil, key: Shortcuts.keys(.focusDiscussion),
                         label: "Discussion") { showDiscussion() }
                     ForEach(rows) { review in
                         let approved = session?.isApproved(item, review.id) ?? false, detail = review.detail(approved: approved)

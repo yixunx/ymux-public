@@ -122,22 +122,28 @@ struct CannotWake: LocalizedError, NothingDelivered {
         let input = terminalInputs[id].flatMap { input in started.map { $0 <= input } ?? true ? input : nil }
         let receipt = state.receipts.last { $0.sessionID == id }?.time
         let used = [s.updatedAt, started, input, receipt, turnStartedAt[id]].compactMap { $0 }.max() ?? now
-        let agy = agySessions[id]
+        let agy = agyACPSessions[id]
+        let isConnected = s.provider == .agy
+            ? (agy?.connected == true && agy?.client.isRunning == true)
+            : (claudeReady.contains(id) && now.timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10)
         return HibernationFacts(
             now: now, turnedOn: state.settings.hibernatesIdleAgents, thisHostHibernates: hibernatesOnThisHost, provider: s.provider,
             live: !s.archived && !s.isHistoryOnly && !s.threadID.isEmpty, role: role, goal: goal.map { hibernationFacts($0) },
             moving: movingMark(ofSession: id) != nil || goal?.move != nil,
-            connected: claudeReady.contains(id) && now.timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10,
+            connected: isConnected,
             canHold: claudePluginFeatures[id]?.contains("quiesce") == true,
             idle: s.activity == "Idle" && s.activeTurn == nil && !claudeStartingTurns.contains(id)
-                && (s.provider != .agy || (agy?.idle == true && agy?.approval == false && UUID(uuidString: s.threadID) != nil)),
+                && (s.provider != .agy || (agy?.isIdle == true && UUID(uuidString: s.threadID) != nil)),
             lastTurn: s.reportedTurnID == nil ? .none : ["completed": .completed, "failed": .failed][s.reportedTurnStatus ?? ""] ?? .unfinished,
-            work: s.provider == .agy ? .none : claudeSessionWork(id, now: now), canListSchedules: claudePluginFeatures[id]?.contains("cronList") == true,
+            work: s.provider == .agy
+                ? (agy.map { $0.backgroundTools.isEmpty ? .none : .some(Array(repeating: "Antigravity task", count: $0.backgroundTools.count)) } ?? .none)
+                : claudeSessionWork(id, now: now),
+            canListSchedules: claudePluginFeatures[id]?.contains("cronList") == true,
             permissionMode: { if case .known = knownClaudePermissionMode(s) { return knownClaudePermissionMode(s) }; return .toRead }(),
             question: attention.contains { $0.sessionID == id }, dispatching: dispatching,
             waitingForInbox: inboxWaits[id] != nil || waitingSessionIDs.contains(id),
-            toolsRunning: (executingTools[id] ?? 0) > 0 || claudeToolTasks.contains { $0.hasPrefix("\(s.provider.rawValue):\(s.threadID):") },
-            commandsPending: claudeCommands[id]?.isEmpty == false || claudeCheckpoints[id] != nil || agy?.pendingSteer != nil || agy?.pendingPaste != nil,
+            toolsRunning: (executingTools[id] ?? 0) > 0 || claudeToolTasks.contains { $0.hasPrefix("\(s.provider.rawValue):\(s.threadID):") } || (s.provider == .agy && agy?.runningTools.isEmpty == false),
+            commandsPending: claudeCommands[id]?.isEmpty == false || claudeCheckpoints[id] != nil,
             externalTerminal: externalTerminalIsOpen(id) || s.terminalPID != nil, restoring: restoringSessionIDs.contains(id),
             undelivered: undelivered, restarting: restartingAgents.contains(id), queued: claudeQueued[id] != nil, lastUsed: used, lastViewed: hibernation.lastViewed[id], lastInput: input, lastTurnStart: turnStartedAt[id],
             viewed: viewedTerminals.map { $0().contains(id) } ?? true)
@@ -231,10 +237,8 @@ struct CannotWake: LocalizedError, NothingDelivered {
         guard let before = state.sessions.first(where: { $0.id == id }) else { return blocker() }
         if let blocker = blocker() { return blocker }
         if before.provider == .agy {
-            // No plugin quiesce operation. Check the idle status, queues and
-            // editor in the same main-actor turn as saving and hanging up.
-            guard let screen = terminals?.activeScreenText(id), AgyInput.hasDraft(screen) == false else {
-                return HibernationBlocker(.draft, "Antigravity's input box may contain a draft.")
+            guard agyACPSessions[id]?.isIdle == true else {
+                return HibernationBlocker(.busy, "Antigravity is busy.")
             }
             guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { return blocker() }
             state.sessions[i].hibernatedAt = Date()
@@ -243,7 +247,8 @@ struct CannotWake: LocalizedError, NothingDelivered {
                 state.sessions[i] = before
                 return HibernationBlocker(.stopping, "ymux couldn't save that: " + error.localizedDescription)
             }
-            hangUpHibernatingAgent(before)
+            closeAgyACP(id, preserveFeed: true)
+            hibernation.loggedBlocker[id] = nil
             return nil
         }
         let (files, history, stamp) = await hibernationFiles(before)
@@ -430,6 +435,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
         guard state.sessions.first(where: { $0.id == id })?.isHibernated == true, embeddedAttachments.contains(id) || claudeNotConnected.contains(id) else { return }
         hibernation.superseded.insert(id)
         hibernation.wakes[id]?.cancel()
+        if agyACPSessions[id] != nil { closeAgyACP(id, preserveFeed: true) }
         parkingTerminals.insert(id); terminals?.stop(id); parkingTerminals.remove(id)
         if claudeStartProblems[id] != nil { claudeStartProblems[id] = nil }
         hibernation.failures[id] = nil
@@ -482,11 +488,15 @@ struct CannotWake: LocalizedError, NothingDelivered {
             try await waitForFullWake(id)
             try ensureSessionNotMoving(id)
             guard let s = state.sessions.first(where: { $0.id == id }), s.isHibernated else { return }
-            guard s.provider != .claude || claudeNativeTranscript(s.threadID) != nil else { throw CannotWake(message: goneMessage(s)) }
+            guard s.provider != .claude || claudeNativeTranscript(s.threadID) != nil else { throw CannotWake(message: claudeConversationGoneMessage(s)) }
             // Its earlier start's process runs and never connected: waiting for it again can't help (#405).
             if claudeNotConnected.contains(id) { throw ClaudeNotConnected(message: claudeStartProblems[id] ?? Self.notConnectedMessage(s)) }
-            try await ensureTerminalCLI(id)
-            try await waitForFirstHeartbeat(id)
+            if s.provider == .agy {
+                _ = try await ensureAgyACP(id)
+            } else {
+                try await ensureTerminalCLI(id)
+                try await waitForFirstHeartbeat(id)
+            }
         } catch {
             guard state.sessions.first(where: { $0.id == id })?.isHibernated == true, !Task.isCancelled, !(error is GoalMoving) else { throw error }
             noteWakeFailed(id, error); throw error
@@ -495,7 +505,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
         // What was pending goes out now rather than at the next tick.
         if let goal = state.sessions.first(where: { $0.id == id })?.coordinatorGoalID { scheduleGoalWork(goal) }
     }
-    private func goneMessage(_ s: Session) -> String {
+    func claudeConversationGoneMessage(_ s: Session) -> String {
         "Claude Code's saved conversation for \(s.title) is gone, so this agent can't be resumed. Claude Code deletes conversations that weren't used for 30 days. "
             + (s.coordinatorGoalID != nil ? "Choose Start New Lead in its panel; the goal's discussion and updates are kept." : "Archive it, and its lead can start a new one.")
     }

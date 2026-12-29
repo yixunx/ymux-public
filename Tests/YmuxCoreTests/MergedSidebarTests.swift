@@ -105,7 +105,7 @@ final class MergedSidebarTests: XCTestCase {
         XCTAssertEqual(updated.first { $0.id == "project:remote/A//srv" }?.goalKeys, ["remote/A/A1"])
     }
 
-    /// ⌘J goes down Starred on every host, then Needs you on every host, as the
+    /// ⇧⌘J goes down Starred on every host, then Needs you on every host, as the
     /// sidebar shows them, and opens each goal on its own host.
     @MainActor func testNeedsYouRowsAndStopsFollowTheMergedSidebar() throws {
         let (local, a, b) = try hosts()
@@ -124,7 +124,7 @@ final class MergedSidebarTests: XCTestCase {
     }
 
     /// #278: this Mac's saved order places remote goals among local ones in every section,
-    /// orders a remote parent's subgoals, and ⌘J and Move Up/Down follow it. The remote
+    /// orders a remote parent's subgoals, and ⇧⌘J and Move Up/Down follow it. The remote
     /// host's own order doesn't matter.
     @MainActor func testThisMacsOrderInterleavesRemoteGoals() throws {
         let (local, a, b) = try hosts()

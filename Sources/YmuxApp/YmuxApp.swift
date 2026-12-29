@@ -91,6 +91,12 @@ enum AppVersion {
     var updateInboxMenu: ((Bool) -> Void)? {
         didSet { updateInboxMenu?(commands.inbox.active) }
     }
+    /// Moves ⌘W to its current owner and returns the conversation it would close.
+    var updateCloseMenu: (() -> String?)?
+    /// Gives the menu bar its keys again when the user changes a shortcut (#519).
+    var shortcutObserver: NSObjectProtocol? {
+        didSet { if let oldValue { NotificationCenter.default.removeObserver(oldValue) } }
+    }
     private var hostWindows: [UUID: NSWindow] = [:]
     private var windowObservers: [UUID: [NSObjectProtocol]] = [:]
     private let idleCommands = WorkspaceCommands()
@@ -121,6 +127,10 @@ enum AppVersion {
             else { alert.runModal() }
             NSApp.terminate(nil); return
         }
+        // Only the installed production app cleans legacy $YMUX_AGY_HELPER entries so Dev builds
+        // and private test runs can coexist safely with older production versions.
+        model?.cleansLegacyAgyConfig = Bundle.main.bundleIdentifier == "dev.yixunx.ymux"
+            && ProcessInfo.processInfo.environment["YMUX_DATA_DIR"] == nil
         let refresh = model?.viewRefresh
         stalls.context = { [weak refresh] duration in
             let typed = refresh.map { Date().timeIntervalSince($0.lastKeyAt) < duration + 0.25 } ?? false
@@ -145,12 +155,14 @@ enum AppVersion {
         InsertionPoint.install()
         TypingPointer.install()
         let pool = TerminalPool(model: model!); terminals = pool
-        // The Mac's terminal backend: Claude agents run inside Ghostty surfaces.
+        // The Mac's terminal backend: Claude and Pi agents run inside Ghostty surfaces.
         model?.terminals = pool
-        model?.agyHelper = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("ymux-agy")
-        // Idle background agents hibernate on the Mac (#390); one whose terminal is in a window isn't idle.
+        // Idle background agents hibernate on the Mac (#390); one whose terminal or native panel is in a window isn't idle.
         model?.hibernatesOnThisHost = true
-        model?.viewedTerminals = { [weak pool] in Set((pool?.views ?? [:]).filter { $0.value.window != nil }.keys) }
+        model?.viewedTerminals = { [weak pool] in
+            Set((pool?.views ?? [:]).filter { $0.value.window != nil }.keys)
+                .union(VisibleFeedSessions.shared.sessionIDs)
+        }
         // Not woken in a maintenance wake, which ends before Claude Code can connect (#405).
         model?.systemFullyAwake = { SystemPower.fullyAwake() }
         // A check ask that failed while the network was gone goes out again once it's back (#412).
@@ -175,6 +187,7 @@ enum AppVersion {
         let primary = openWorkspace(primary: true)
         // The restored selection is the primary window's.
         primary.activate(model!, adopting: true); activeWorkspace = primary
+        Shortcuts.shared.apply(model!.state.settings)
         installMenu()
         // After a restart from the phone, the window opens behind the others, so it doesn't
         // take the focus from someone working at the Mac.
@@ -182,7 +195,7 @@ enum AppVersion {
         WorkspaceLayout.restore(primary.window!) { [weak self] in if behind { self?.window?.orderBack(nil) } else { self?.showWorkspace() } }
         update.start()
         notifier = GoalNotifier(model: model!) { [weak self] in (self?.commands, self?.window) }
-        // Remote hosts (Settings → Remote hosts) start after the local host, from their caches.
+        // Remote hosts (Settings → Remote Hosts) start after the local host, from their caches.
         RemoteHosts.shared.onAdd = { [weak self] host in self?.notifier?.add(host) }
         RemoteHosts.shared.start(local: model!)
         GlobalHotkeyController.shared.onPress = { [weak self] in self?.toggleFromHotkey() }
@@ -291,9 +304,10 @@ enum AppVersion {
             .credits: NSAttributedString(string: "A workspace for your coding agents.\nhttps://github.com/yixunx/ymux")
         ])
     }
-    @objc func showSettings() {
+    @objc func showSettings() { showSettings(nil) }
+    func showSettings(_ page: SettingsTab?) {
         let presentation: WindowPresentation = NSApp.isActive ? .userInitiated : .automatic
-        if let model { NextSettingsWindow.shared.show(model: model, presentation: presentation) }
+        if let model { NextSettingsWindow.shared.show(model: model, tab: page, presentation: presentation) }
     }
     @objc func showQuickSwitcher() {
         guard let window, let model else { return }
@@ -323,7 +337,7 @@ enum AppVersion {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(runCommand(_:)) { return validateCommand(item) }
         switch item.action {
-        case #selector(newManager), #selector(newWorker): return model?.view.canStartNewWork == true
+        case #selector(newManager), #selector(newWorker): return model?.view.canStartAnyWork == true
         case #selector(showManager): return model?.view.topManager != nil
         case #selector(reconnectCodex):
             item.title = model?.view.host.codexInstanceID == nil ? "Start Codex" : "Reconnect Codex"
@@ -408,7 +422,7 @@ enum AppVersion {
 }
 
 struct CreationRole: Identifiable { var value: String; var id: String { value } }
-/// A live agent question or approval. ⌘J focuses its first option; ↑/↓ choose
+/// A live agent question or approval. ⇧⌘J focuses its first option; ↑/↓ choose
 /// and ↩ submits.
 struct AttentionView: View {
     @LiveModel var model: any WorkspaceHost
@@ -433,6 +447,14 @@ struct AttentionView: View {
         }
     }
     var body: some View {
+        if request.method == "agy/requestPermission" {
+            ApprovalCardView(model: model, request: request, showViewAgent: false)
+        } else {
+            standardBody
+        }
+    }
+    @ViewBuilder
+    private var standardBody: some View {
         let choices = self.choices
         VStack(alignment: .leading, spacing: 10) {
             Label(request.title, systemImage: "exclamationmark.bubble.fill").font(.headline).foregroundStyle(theme.attentionColor)
@@ -464,6 +486,8 @@ struct AttentionView: View {
                 Text(jsonText(request.params["permissions"] ?? [:])).font(.caption.monospaced()).textSelection(.enabled)
                 Button("Decline permissions") { reply(["permissions": [:], "scope": "turn"]) }.disabled(sent).modifier(ChoiceHighlight(on: isHighlighted(nil, "Decline permissions", choices)))
                 Text("For granting this permission shape, use the Codex terminal.").font(.caption)
+            } else if request.method == "agy/connectionFailed" {
+                Text(string(request.params["message"])).font(.callout).textSelection(.enabled)
             } else {
                 Text("Open the session terminal to handle this request.").font(.caption)
                 // Pi sends the dialog title or tool. Antigravity sends a filtered preview.
@@ -537,6 +561,14 @@ struct NewSessionView: View {
     @State private var creating = false
     @State private var parent = ""
     @State private var modelSelection = ""
+    @State private var failure: String?
+    @Environment(\.workspaceTheme) private var theme
+    private var selectedChoice: ModelChoice? {
+        modelSelection.isEmpty ? workspaceView.defaultModelChoice : workspaceView.availableModelChoices.first { $0.id == modelSelection }
+    }
+    private var providerReady: Bool {
+        selectedChoice.map { workspaceView.canStartWork(provider: $0.provider) } ?? workspaceView.canStartNewWork
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text(manager ? (workspaceView.topManager == nil ? "Create your goal manager" : "Create a middle manager") : "Create a worker").font(.title2.bold())
@@ -552,14 +584,36 @@ struct NewSessionView: View {
             }
             ModelChoicePicker(model: model, selection: $modelSelection, readOnly: readOnly)
             Toggle("Read-only workspace (optional)", isOn: $readOnly)
-            let rejectsAgy = readOnly && (modelSelection.isEmpty ? workspaceView.defaultModelChoice?.provider == .agy : modelSelection.hasPrefix("agy/"))
-            Text(rejectsAgy ? "Antigravity can't enforce read-only access. Choose another model or turn off read-only." : "Agents can edit files in their workspace by default. Enable read-only for an inspection-only session.").font(.caption).foregroundStyle(.secondary)
+            Text("Agents can edit files in their workspace by default. Enable read-only for an inspection-only session.").font(.caption).foregroundStyle(.secondary)
+            if !providerReady {
+                Text("\(selectedChoice?.provider.title ?? "The default provider") isn't connected. Choose an available model above or connect it.")
+                    .font(.caption).foregroundStyle(theme.attentionColor)
+            }
+            if let failure {
+                Text(failure).font(.callout).foregroundStyle(theme.dangerColor).textSelection(.enabled)
+            }
             HStack { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction); Spacer(); Button(creating ? "Creating…" : "Create") {
-                creating = true
-                model.ui.perform { defer { creating = false }; _ = try await model.createSession(projectID: project, title: title, workspace: workspace, manager: manager, readOnly: readOnly, parentID: parent.isEmpty ? nil : parent, modelChoice: model.view.availableModelChoices.first { $0.id == modelSelection }); dismiss() }
-            }.keyboardShortcut(.defaultAction).disabled(creating || rejectsAgy || model.view.discoveringProjects || !workspaceView.projects.contains(where: { $0.id == project }) || workspace.isEmpty || title.isEmpty || (!modelSelection.isEmpty && !model.view.availableModelChoices.contains { $0.id == modelSelection })) }
+                creating = true; failure = nil
+                Task {
+                    defer { creating = false }
+                    do {
+                        _ = try await model.createSession(projectID: project, title: title, workspace: workspace, manager: manager, readOnly: readOnly, parentID: parent.isEmpty ? nil : parent, modelChoice: model.view.availableModelChoices.first { $0.id == modelSelection })
+                        dismiss()
+                    } catch {
+                        failure = error.localizedDescription
+                    }
+                }
+            }.keyboardShortcut(.defaultAction).disabled(creating || !providerReady || model.view.discoveringProjects || !workspaceView.projects.contains(where: { $0.id == project }) || workspace.isEmpty || title.isEmpty || (!modelSelection.isEmpty && !model.view.availableModelChoices.contains { $0.id == modelSelection })) }
         }.padding(28).frame(width: 530)
-        .onAppear { reconcileProject(); title = manager ? "Goal manager" : "Worker"; parent = workspaceView.topManager?.id ?? "" }
+        .onAppear {
+            reconcileProject()
+            title = manager ? "Goal manager" : "Worker"
+            parent = workspaceView.topManager?.id ?? ""
+            if modelSelection.isEmpty && !workspaceView.canStartNewWork,
+               let ready = workspaceView.availableModelChoices.first(where: { workspaceView.canStartWork(provider: $0.provider) }) {
+                modelSelection = ready.id
+            }
+        }
         .task { await model.discoverProjectsAsync() }
         .onChange(of: workspaceView.projects) { _, _ in if !model.view.discoveringProjects { reconcileProject() } }
         .onChange(of: model.view.discoveringProjects) { _, loading in if !loading { reconcileProject() } }

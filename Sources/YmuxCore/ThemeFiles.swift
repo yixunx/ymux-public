@@ -93,7 +93,7 @@ public struct ThemeFiles: Equatable, Sendable {
         let names = Set(themes.map { String($0.id.dropFirst(Self.idPrefix.count)) + ".json" }).union(errors.keys).sorted()
         for name in names {
             if let error = errors[name] { lines.append("ERROR \(name): \(error)" + (kept.contains(name) ? " (ymux keeps showing the last version that loaded)" : "")) }
-            else if let theme = loaded[Self.idPrefix + name.dropLast(5)] { lines.append("OK    \(name): \"\(theme.title)\" (id \(theme.id)); choose it in Settings → Appearance → Colors") }
+            else if let theme = loaded[Self.idPrefix + name.dropLast(5)] { lines.append("OK    \(name): \"\(theme.title)\" (id \(theme.id)); choose it in Settings → Appearance → Theme") }
         }
         if names.isEmpty { lines.append("(no theme files yet)") }
         return lines.joined(separator: "\n") + "\n"
@@ -134,7 +134,7 @@ public struct ThemeFiles: Equatable, Sendable {
 
             \(folder.path)
 
-        It checks the folder about once a second. A new file shows up in **Settings → Appearance → Colors**. When the user has chosen a theme from a file, saving the file changes the app at once. Ask the user to choose it the first time.
+        It checks the folder about once a second. A new file shows up in **Settings → Appearance → Theme**. When the user has chosen a theme from a file, saving the file changes the app at once. Ask the user to choose it the first time.
 
         After each save, read `status.txt` in this folder. It has an `OK` or `ERROR` line for each file, and an error says what to fix.
 

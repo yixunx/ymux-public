@@ -1,0 +1,195 @@
+import Foundation
+
+/// One step in an agent's live progress checklist (e.g. Antigravity `update_steps` or ACP `plan`).
+public struct AgentFeedStep: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public enum Status: String, Codable, Sendable {
+        case pending
+        case inProgress = "in_progress"
+        case done
+        case skipped
+        case failed
+    }
+
+    public var id: String
+    public var title: String
+    public var status: Status
+
+    public init(id: String = UUID().uuidString, title: String, status: Status) {
+        self.id = id
+        self.title = title
+        self.status = status
+    }
+}
+
+/// Structured timeline item for protocol-driven native agent panels (such as Antigravity ACP).
+/// Foundation-only so macOS, Linux (`ymuxd`), and iOS share the exact same model.
+public struct AgentFeedItem: Codable, Identifiable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case user, thought, assistant, tool, background, compaction, status
+    }
+    public enum ToolStatus: String, Codable, Sendable {
+        case pending, inProgress, completed, failed, cancelled
+    }
+
+    public var id: String
+    public var kind: Kind
+    public var text: String
+    public var title: String?
+    public var subtitle: String?
+    public var toolKind: String?
+    public var toolStatus: ToolStatus?
+    public var diffOld: String?
+    public var diffNew: String?
+    public var diffPath: String?
+    public var output: String?
+    /// Normalized absolute file path on the owning host when the tool wrote full output to disk.
+    public var outputFile: String?
+    /// True when `output` is a truncated preview (either saved to `outputFile` or clipped at the feed limit).
+    public var outputTruncated: Bool?
+    /// Full inline character count before feed clipping (set when clipped without an existing `outputFile`).
+    public var outputTotalChars: Int?
+    /// Byte size of `outputFile` on the owning host, when safely known.
+    public var outputFileBytes: Int?
+    public var timestamp: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        kind: Kind,
+        text: String = "",
+        title: String? = nil,
+        subtitle: String? = nil,
+        toolKind: String? = nil,
+        toolStatus: ToolStatus? = nil,
+        diffOld: String? = nil,
+        diffNew: String? = nil,
+        diffPath: String? = nil,
+        output: String? = nil,
+        outputFile: String? = nil,
+        outputTruncated: Bool? = nil,
+        outputTotalChars: Int? = nil,
+        outputFileBytes: Int? = nil,
+        timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.kind = kind
+        self.text = text
+        self.title = title
+        self.subtitle = subtitle
+        self.toolKind = toolKind
+        self.toolStatus = toolStatus
+        self.diffOld = diffOld
+        self.diffNew = diffNew
+        self.diffPath = diffPath
+        self.output = output
+        self.outputFile = outputFile
+        self.outputTruncated = outputTruncated
+        self.outputTotalChars = outputTotalChars
+        self.outputFileBytes = outputFileBytes
+        self.timestamp = timestamp
+    }
+}
+
+public extension HostAPI {
+    /// Request for a session's native structured timeline (`session.feed`).
+    struct SessionFeedRequest: Codable, Equatable, Sendable {
+        public var sessionID: String
+        public init(sessionID: String) { self.sessionID = sessionID }
+    }
+
+    /// Snapshot or pushed update of a session's native structured timeline.
+    struct SessionFeedSnapshot: Codable, Equatable, Sendable {
+        public var sessionID: String
+        public var revision: Int
+        public var items: [AgentFeedItem]
+        public var steps: [AgentFeedStep]?
+        public var activeStatus: String?
+        public init(sessionID: String, revision: Int, items: [AgentFeedItem], steps: [AgentFeedStep]? = nil, activeStatus: String? = nil) {
+            self.sessionID = sessionID
+            self.revision = revision
+            self.items = items
+            self.steps = steps
+            self.activeStatus = activeStatus
+        }
+    }
+
+    /// Request to interrupt an agent's active turn (`session.interrupt`).
+    struct SessionInterruptRequest: Codable, Equatable, Sendable {
+        public var sessionID: String
+        public var requestID: String
+        public init(sessionID: String, requestID: String) {
+            self.sessionID = sessionID
+            self.requestID = requestID
+        }
+    }
+
+    /// Provider-agnostic native approval request surfaced on goals (v1 iPhone & v2 Mac).
+    struct PendingApproval: Codable, Equatable, Sendable, Identifiable {
+        public struct Option: Codable, Equatable, Sendable, Identifiable {
+            public var id: String
+            public var label: String
+            public var style: String
+            public init(id: String, label: String, style: String = "secondary") {
+                self.id = id
+                self.label = label
+                self.style = style
+            }
+        }
+        public struct RuleSuggestion: Codable, Equatable, Sendable, Identifiable {
+            public var id: String
+            public var label: String
+            public var pattern: String
+            public init(id: String, label: String, pattern: String) {
+                self.id = id
+                self.label = label
+                self.pattern = pattern
+            }
+        }
+
+        public var id: String
+        public var sessionID: String
+        public var agentName: String
+        public var method: String
+        public var title: String
+        public var detail: String
+        public var command: String?
+        public var path: String?
+        public var bypassSandbox: Bool?
+        public var reason: String?
+        public var supportsRuleBuilder: Bool?
+        public var suggestions: [RuleSuggestion]?
+        public var chainedWarning: String?
+        public var options: [Option]
+
+        public init(
+            id: String,
+            sessionID: String,
+            agentName: String,
+            method: String,
+            title: String,
+            detail: String,
+            command: String? = nil,
+            path: String? = nil,
+            bypassSandbox: Bool? = nil,
+            reason: String? = nil,
+            supportsRuleBuilder: Bool? = nil,
+            suggestions: [RuleSuggestion]? = nil,
+            chainedWarning: String? = nil,
+            options: [Option] = []
+        ) {
+            self.id = id
+            self.sessionID = sessionID
+            self.agentName = agentName
+            self.method = method
+            self.title = title
+            self.detail = detail
+            self.command = command
+            self.path = path
+            self.bypassSandbox = bypassSandbox
+            self.reason = reason
+            self.supportsRuleBuilder = supportsRuleBuilder
+            self.suggestions = suggestions
+            self.chainedWarning = chainedWarning
+            self.options = options
+        }
+    }
+}

@@ -429,6 +429,7 @@ struct SidebarSpec {
     func configure(_ inputs: SidebarOutline) {
         let previous = self.inputs
         self.inputs = inputs
+        inputs.memory.controller = self
         observe([inputs.model.projection] + inputs.remotes.map(\.projection))
         if let previous, previous.theme != inputs.theme { restyle() }
         rebuild(regrouped: previous != nil && previous?.grouping != inputs.grouping)
@@ -627,39 +628,56 @@ struct SidebarSpec {
         if inputs?.selected != destination { inputs?.destination = destination }
     }
 
-    /// ↑ and ↓ step through the top buttons' pages as they did through their rows: from the
-    /// last page down to the first selectable row, and from that row up to the last page.
-    /// Elsewhere the outline moves its selection itself.
+    /// ↑/↓ and Go → Previous/Next Sidebar Item use the same visible rows. Write the
+    /// selection binding directly, so a menu shortcut never takes focus from the page.
+    @discardableResult
     func arrow(down: Bool) -> Bool {
-        guard let inputs, let spec = navigationSpec else { return false }
-        let pages = spec.destinations
-        guard !pages.isEmpty else { return false }
-        if let selected = inputs.selected, let index = pages.firstIndex(of: selected) {
-            if down, index == pages.count - 1 {
-                guard let row = firstSelectableRow else { return true }
-                outline.selectRowIndexes([row], byExtendingSelection: false)
-                outline.scrollRowToVisible(row)
-            } else {
-                let next = down ? min(index + 1, pages.count - 1) : max(index - 1, 0)
-                if next != index { inputs.destination = pages[next] }
-                if !down, index == 0, let row = navigationRow { outline.scrollRowToVisible(row) }
+        guard let inputs, let pages = navigationSpec?.destinations, let navigationRow else { return false }
+        let selected = inputs.destination
+        let step = down ? 1 : -1
+        func showPage(_ page: Destination) {
+            inputs.destination = page
+            outline.scrollRowToVisible(navigationRow)
+        }
+        func destination(at row: Int) -> Destination? {
+            (outline.item(atRow: row) as? SidebarOutlineItem)?.row.destination
+        }
+
+        var row = outline.selectedRow
+        if let selected, let index = pages.firstIndex(of: selected) {
+            if pages.indices.contains(index + step) {
+                showPage(pages[index + step])
+                return true
             }
-            return true
+            if !down { outline.scrollRowToVisible(navigationRow); return true }
+            row = navigationRow
+        } else {
+            // A repeated key can arrive before SwiftUI has synced the outline's highlight.
+            if let selected, row < 0 || destination(at: row) != selected {
+                row = (0..<outline.numberOfRows).first { destination(at: $0) == selected } ?? -1
+            }
+            // No visible selection (e.g. a collapsed child): start at the near end.
+            if row < 0 {
+                if down, let first = pages.first { showPage(first); return true }
+                row = outline.numberOfRows
+            }
         }
-        if !down, outline.selectedRow >= 0, outline.selectedRow == firstSelectableRow {
-            inputs.destination = pages[pages.count - 1]
-            if let row = navigationRow { outline.scrollRowToVisible(row) }
-            return true
+        row += step
+        while row > navigationRow && row < outline.numberOfRows {
+            if let next = destination(at: row) {
+                inputs.destination = next
+                outline.scrollRowToVisible(row)
+                return true
+            }
+            row += step
         }
-        return false
+        if !down, let last = pages.last { showPage(last) }
+        return true
     }
 
     private var navigationItem: SidebarOutlineItem? { roots.first { if case .navigation = $0.row { return true }; return false } }
     private var navigationSpec: SidebarNavSpec? { if case .navigation(let spec)? = navigationItem?.row { return spec }; return nil }
     private var navigationRow: Int? { navigationItem.map { outline.row(forItem: $0) }.flatMap { $0 >= 0 ? $0 : nil } }
-    private var firstSelectableRow: Int? {
-        (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? SidebarOutlineItem)?.row.destination != nil }
-    }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard syncing == 0, collapsing == 0, let inputs else { return }

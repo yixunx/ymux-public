@@ -1,7 +1,7 @@
 import Foundation
 
 /// Inbox mode (#376): one thing at a time from everything that waits on the user, in
-/// ⌘J's order (docs/inbox.md). `InboxQueue` derives the list from the hosts' state, so it's
+/// ⇧⌘J's order (docs/inbox.md). `InboxQueue` derives the list from the hosts' state, so it's
 /// the same after a restart; `InboxSession` keeps which one is current and what the user
 /// decided in this session.
 ///
@@ -384,7 +384,7 @@ extension WorkspaceView {
 }
 
 public enum InboxQueue {
-    /// Every host's items, also the reviews that wait for their lead (`InboxItem.waitsForLead`), in ⌘J's order: questions outside any goal first, then the goals in
+    /// Every host's items, also the reviews that wait for their lead (`InboxItem.waitsForLead`), in ⇧⌘J's order: questions outside any goal first, then the goals in
     /// `rows` (the merged sidebar's rows that need you), then goals with only a review's reply or
     /// a problem. Within a goal, review items with an explicit guide order use its review slots.
     public static func items(local: WorkspaceView, remotes: [HostNavigation.Remote], rows: [String]) -> [InboxItem] {

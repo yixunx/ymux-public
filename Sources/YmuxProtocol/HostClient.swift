@@ -11,6 +11,7 @@ public actor HostClient {
     /// Remote terminals' sinks and events that arrived before their sink (HostClientTerminals.swift).
     var terminalSinks: [String: @Sendable (TerminalEvent) -> Void] = [:]
     var terminalEarly: [String: [TerminalEvent]] = [:]
+    private var onSessionFeed: (@Sendable (HostAPI.SessionFeedSnapshot) -> Void)?
 
     /// A command waiting to reach the host. Its request ID makes resending safe.
     public enum Command: Codable, Sendable, Equatable {
@@ -254,6 +255,20 @@ public actor HostClient {
     public func supports(_ feature: HostAPI.Feature) -> Bool { hello?.supports(feature) == true }
     /// Called (off the main actor) after anything visible changes.
     public func setOnChange(_ handler: (@Sendable () -> Void)?) { onChange = handler }
+    /// Called when a live native session feed snapshot arrives from the host (`session.feed`).
+    public func setOnSessionFeed(_ handler: (@Sendable (HostAPI.SessionFeedSnapshot) -> Void)?) { onSessionFeed = handler }
+    /// Fetches a session's current structured native timeline (`session.feed`).
+    public func sessionFeed(_ sessionID: String) async throws -> HostAPI.SessionFeedSnapshot {
+        try await call(.sessionFeed, HostAPI.SessionFeedRequest(sessionID: sessionID))
+    }
+    /// Interrupts a running session turn (`session.interrupt`).
+    public func interruptSession(_ sessionID: String, requestID: String = UUID().uuidString) async throws -> HostAPI.CommandResult {
+        try await call(.sessionInterrupt, HostAPI.SessionInterruptRequest(sessionID: sessionID, requestID: requestID))
+    }
+    /// Answers a native approval or attention request (`attention.answer`, supported on v1 & v2).
+    public func answerAttention(attentionID: String, response: HostAPI.JSONValue, requestID: String = UUID().uuidString) async throws -> HostAPI.CommandResult {
+        try await call(.attentionAnswer, HostAPI.AttentionAnswer(attentionID: attentionID, response: response, requestID: requestID))
+    }
     private func changed() { onChange?() }
     /// An entry changed by this client's own command (`reloadApp`): the goal's (or with an empty
     /// `goalID` the goal manager's) cached copy is replaced.
@@ -590,6 +605,12 @@ public actor HostClient {
         if let id = header.id { pending.removeValue(forKey: id)?.resume(returning: data); return }
         guard let event = header.event else { return }
         if terminalEvent(event, data) { return }
+        if event == HostAPI.Event.sessionFeed.rawValue {
+            if let snapshot = try? decoder.decode(HostEventEnvelope<HostAPI.SessionFeedSnapshot>.self, from: data).params {
+                onSessionFeed?(snapshot)
+            }
+            return
+        }
         if syncing { buffered.append(data); return }
         apply(data)
     }
@@ -677,7 +698,7 @@ public actor HostClient {
                 // Not the discussion the cache holds (the cleared event was missed): start from these.
                 managerThread = ManagerThread(sessionID: appended.sessionID, clears: appended.clears, entries: appended.entries.reversed(), before: nil, total: appended.entries.count)
             }
-        case .terminalOutput, .terminalEnded, nil: break  // terminal events never get here (`terminalEvent`)
+        case .terminalOutput, .terminalEnded, .sessionFeed, nil: break  // out-of-band events never get here
         }
         revision = next; updatedAt = Date()
         changed()

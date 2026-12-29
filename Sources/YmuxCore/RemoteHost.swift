@@ -245,7 +245,12 @@ public struct RemoteLink: Sendable {
         view.storage.state.tracking = tracking
         seenEntries = nil
         let host = self
-        Task { await client.setOnChange { Task { @MainActor in host.clientChanged() } } }
+        Task {
+            await client.setOnChange { Task { @MainActor in host.clientChanged() } }
+            await client.setOnSessionFeed { snapshot in
+                Task { @MainActor in host.liveOutput.applyRemoteFeed(snapshot) }
+            }
+        }
     }
 
     /// The editor target is Mac-local and doesn't change the host connection.
@@ -288,7 +293,7 @@ public struct RemoteLink: Sendable {
                 let initialAppearance = HostAPI.TerminalAppearance(background: baseSettings().workspaceTheme.terminal)
                 do {
                     try await client.connect(remote.connection, client: "ymux Mac", protocols: [2, 1], features: [.goalDeniedCalls], terminalAppearance: initialAppearance)
-                    guard await client.protocolVersion >= 2 else { throw YmuxError.message("This host's ymuxd is too old for the Mac app; update it in Settings → Remote hosts") }
+                    guard await client.protocolVersion >= 2 else { throw YmuxError.message("This host's ymuxd is too old for the Mac app; update it in Settings → Remote Hosts") }
                 } catch {
                     let detail = remote.diagnostics().trimmingCharacters(in: .whitespacesAndNewlines)
                     remote.stop(); current = nil
@@ -840,7 +845,7 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         let action = humanAction.trimmingCharacters(in: .whitespacesAndNewlines)
         if workState == .human {
             // An older host would ignore it and start the lead (#282).
-            guard canStartGoalWithUserAction else { throw YmuxError.message("Update ymux on \(config.name) to go first on a goal there (Settings → Remote hosts). Nothing was created.") }
+            guard canStartGoalWithUserAction else { throw YmuxError.message("Update ymux on \(config.name) to go first on a goal there (Settings → Remote Hosts). Nothing was created.") }
             guard !action.isEmpty else { throw YmuxError.message("Write what you need to do first") }
         } else if workState != .agent { throw YmuxError.message("A new goal starts with the lead or with you") }
         let requestID = id ?? UUID().uuidString
@@ -957,10 +962,26 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         enqueue(.answer(HostAPI.AttentionAnswer(attentionID: request.id, response: HostAPI.JSONValue(any: response), requestID: UUID().uuidString)))
     }
     public func archiveSettledSession(_ id: String) throws { throw Self.unavailable("Archiving an agent") }
-    public func interrupt(_ id: String) async throws { throw Self.unavailable("Interrupting an agent") }
+    public func interrupt(_ id: String) async throws {
+        guard hello?.supports(.agyACP) == true else { throw Self.unavailable("Interrupting an agent") }
+        _ = try await client.interruptSession(id)
+    }
     public func interruptBlockingTurn(_ threadID: String) async throws { throw Self.unavailable("Interrupting an agent") }
     @discardableResult public func refresh(_ id: String) async throws -> Object { throw Self.unavailable("Refreshing an agent") }
     public func send(_ id: String, text: String, caller: String, expectedRevision: Int?, title: String?) async throws { throw Self.unavailable("Messaging an agent directly") }
+    @discardableResult public func promptSession(_ id: String, text: String, steers: Bool) async throws -> HostAPI.SessionPromptOutcome {
+        guard hello?.supports(.sessionPrompt) == true else { throw Self.unavailable("Messaging an agent directly") }
+        guard let session = view.session(id), let goalID = view.goalID(of: session) else { throw Self.unavailable("Messaging an agent directly") }
+        let res = try await client.promptSession(goalID: goalID, sessionID: id, text: text, requestID: UUID().uuidString)
+        return HostAPI.SessionPromptOutcome(rawValue: res.outcome) ?? .started
+    }
+    public func loadSessionFeed(_ id: String) async {
+        guard link == .connected, hello?.supports(.agyACP) == true else { return }
+        if let snapshot = try? await client.sessionFeed(id) {
+            liveOutput.applyRemoteFeed(snapshot)
+        }
+    }
+    public func openInNativeTUI(_ id: String) async throws { throw Self.unavailable("Opening Antigravity TUI") }
     public func wake(_ id: String, for reason: WakeReason) async throws { throw Self.unavailable("Resuming an agent") }
     public func startNewLead(insteadOf id: String) throws { throw Self.unavailable("Replacing a lead") }
     public func hibernateNow(_ id: String) async throws { throw Self.unavailable("Hibernating an agent") }

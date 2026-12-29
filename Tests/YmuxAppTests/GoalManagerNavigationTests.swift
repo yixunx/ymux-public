@@ -166,11 +166,17 @@ final class GoalManagerNavigationTests: XCTestCase {
         let stack = NSStackView(views: [terminal.findBar, terminal])
         stack.orientation = .vertical
         window.contentView = stack
+        let close = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13))
+        XCTAssertTrue(window.makeFirstResponder(terminal))
+        XCTAssertFalse(window.performKeyEquivalent(with: close))
         terminal.showSearch(needle: "match")
         let bar = terminal.findBar
         let field = try XCTUnwrap(WorkspaceKeyboard.descendants(bar).compactMap { $0 as? NSSearchField }.first)
         XCTAssertTrue(window.makeFirstResponder(field))
         XCTAssertTrue(bar.hasSearchFocus)
+        XCTAssertFalse(window.performKeyEquivalent(with: close))
         var previous: [Bool] = []
         bar.onNavigate = { previous.append($0) }
         for view in [terminal as NSView, bar] {

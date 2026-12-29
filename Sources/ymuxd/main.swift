@@ -1,7 +1,6 @@
 import Foundation
 import YmuxCore
 import YmuxProtocol
-import YmuxAgyHooks
 import CYmuxdCrashLog
 #if canImport(Darwin)
 import Darwin
@@ -237,23 +236,6 @@ func codexClientIdentity() -> CodexClientIdentity {
     return .codexDefault
 }
 
-func repositoryFolderOverrides() -> [String]? {
-    let file = hostConfigFile("repository-folders.json")
-    do {
-        let folders = try JSONDecoder().decode([String].self, from: Data(contentsOf: file))
-        guard folders.allSatisfy({ ($0.hasPrefix("/") || $0.hasPrefix("~/")) && !$0.contains("\0") }) else {
-            log("Ignoring \(file.path): use absolute paths or paths beginning with ~/")
-            return nil
-        }
-        return folders
-    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-        return nil
-    } catch {
-        log("Ignoring \(file.path): expected a JSON array of repository folders")
-        return nil
-    }
-}
-
 @MainActor final class Server {
     let paths: Paths
     let coordinator: Coordinator
@@ -271,14 +253,12 @@ func repositoryFolderOverrides() -> [String]? {
         self.paths = paths
         try FileManager.default.createDirectory(at: paths.projects, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let c = try Coordinator(directory: paths.state, ymuxVersion: BuildInfo.version)
+        c.cleansLegacyAgyConfig = ProcessInfo.processInfo.environment["YMUXD_DATA"] == nil
         coordinator = c
-        // Single-file installation. agy's children re-enter the helper below
-        // without opening the host database or starting the supervisor.
-        c.agyHelper = URL(fileURLWithPath: executablePath())
         // Its goal pages are on a Mac, which may be too old to have the buttons (#477).
         Coordinator.offersDeniedCalls = c.state.settings.clientAllowsDeniedCalls == true
         c.state.settings.codexClientIdentity = codexClientIdentity()
-        c.moveRepositoryFolderOverrides = repositoryFolderOverrides()
+        c.useRepositoryFoldersFile(hostConfigFile("repository-folders.json"), warn: log)
         // The server's own catalog: projects under its data directory, unless the owner chose another folder there.
         if ProjectCatalog.folderProblem(rootPath: c.state.settings.projectRoot) != nil {
             c.state.settings.projectRoot = paths.projects.path
@@ -587,13 +567,6 @@ func stop(_ paths: Paths) -> Never {
 
 let paths = Paths.resolve()
 switch CommandLine.arguments.dropFirst().first {
-case "hook", "mcp", "agy-status":
-    let operation = CommandLine.arguments[1]
-    Task {
-        try? await runAgyHelper(operation)
-        exit(0)
-    }
-    dispatchMain()
 case "serve": serve(paths)
 case "supervise": supervise(paths)
 case "connect": connect(paths)

@@ -252,7 +252,7 @@ public struct SidebarReview: Equatable, Identifiable, Sendable {
     }
     /// Goals that need you, in the order the sidebar's status grouping shows them:
     /// the groups in their order (#373), then Needs you, each as its outline shows them (a goal, then its
-    /// subgoals). ⌘J goes down this list.
+    /// subgoals). ⇧⌘J goes down this list.
     public var needsYouRows: [String] {
         let open = order.filter { placements[$0].map { $0.status != "done" && $0.viewStatus != "snoozed" } ?? false }
         func outline(_ ids: [String], roots keep: (String) -> Bool) -> [String] {

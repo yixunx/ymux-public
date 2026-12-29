@@ -100,8 +100,18 @@ final class QuickChatTests: XCTestCase {
         c.state.sessions[0].activeTurn = nil; c.state.sessions[0].activity = "Unknown"
         c.cleanupReplacedQuickChats(); XCTAssertFalse(c.state.sessions[0].archived)
         c.state.sessions[0].activity = "Idle"
-        c.attention = [Attention(id: "approval", wireID: 1, method: "approval", params: [:], sessionID: chat.id, generation: 0)]
+        c.attention = [Attention(id: "approval", wireID: 1, method: "item/commandExecution/requestApproval", params: [:], sessionID: chat.id, generation: 0)]
         c.cleanupReplacedQuickChats(); XCTAssertFalse(c.state.sessions[0].archived); XCTAssertFalse(detached)
+        c.attention.append(Attention(id: "input", wireID: 2, method: "item/tool/requestUserInput", params: [:], sessionID: chat.id, generation: 0))
+        XCTAssertThrowsError(try c.archiveSettledSession(chat.id)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("open it with Go → Next Thing That Needs You (⇧⌘J)."), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("open the request with Go → Next Thing That Needs You (⇧⌘J)."), error.localizedDescription)
+        }
+        // The keys can be changed or removed (#519).
+        for (keys, hint) in [(KeyCombo("⌥⌘J"), "open it with Go → Next Thing That Needs You (⌥⌘J)."), (nil, "open it with Go → Next Thing That Needs You.")] {
+            c.state.settings.setShortcut(keys, for: .nextNeedsYou)
+            XCTAssertThrowsError(try c.archiveSettledSession(chat.id)) { XCTAssertTrue($0.localizedDescription.contains(hint), $0.localizedDescription) }
+        }
         c.attention = []; c.inFlight.insert(chat.id)
         c.cleanupReplacedQuickChats(); XCTAssertFalse(c.state.sessions[0].archived); XCTAssertFalse(detached)
         c.inFlight.remove(chat.id)

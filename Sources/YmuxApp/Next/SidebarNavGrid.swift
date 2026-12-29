@@ -281,7 +281,7 @@ struct SidebarNavGrid: View {
                 .sidebarCaptureID("dest:overview")
         case .newGoal:
             SidebarNavButton(nav: nav, selected: selected) { select(.newGoal) }
-                .help("New goal (⌘N)").sidebarCaptureID("dest:newGoal")
+                .help(Shortcuts.help("New goal", .newGoal)).sidebarCaptureID("dest:newGoal")
         case .scheduled: ScheduledGoalsNavButton(selected: selected) { select(.scheduledGoals) }.sidebarCaptureID("dest:scheduledGoals")
         }
     }
@@ -331,7 +331,7 @@ struct InboxNavButton: View {
         let count = RemoteHosts.shared.counts.inbox
         SidebarNavButton(nav: .inbox,
                          badge: count > 0 ? .count(count, .attention, help: nil) : nil, selected: false, action: enter)
-            .help("One thing at a time: what needs you, next to its goal (⇧⌘I)")
+            .help(Shortcuts.help("One thing at a time: what needs you, next to its goal", .inboxToggle))
             .accessibilityValue(count > 0 ? "\(count) waiting" : "")
             .accessibilityIdentifier("inbox-entry")
             .sidebarCaptureID("dest:inbox")

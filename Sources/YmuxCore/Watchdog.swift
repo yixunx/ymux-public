@@ -75,18 +75,21 @@ import Foundation
     /// every test must hold, so their order doesn't change the answer.
     func watchdogWaits(_ s: Session, _ context: WatchdogContext) -> Bool {
         let id = s.id
-        guard s.provider.terminalHosted, !s.archived, !s.isHistoryOnly, !s.threadID.isEmpty,
-              !(claudeReady.contains(id) && context.now.timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10),
+        let isConnected = s.provider == .agy
+            ? (agyACPSessions[id]?.connected == true && agyACPSessions[id]?.client.isRunning == true)
+            : (claudeReady.contains(id) && context.now.timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10)
+        guard s.provider != .codex, !s.archived, !s.isHistoryOnly, !s.threadID.isEmpty,
+              !isConnected,
               !restartingAgents.contains(id), hibernation.wakes[id] == nil, movingMark(ofSession: id) == nil else { return false }
         // A hibernated agent that wasn't asked to start yet isn't waiting: its wake comes with the work.
         if s.isHibernated, hibernation.failures[id] == nil, !claudeNotConnected.contains(id) { return false }
         // A turn whose process went away mid-way is work too: the restart records how it ended and goes on.
         guard s.activeTurn != nil || context.reviewsWaiting.contains(id) || context.mailWaiting.contains(id) else { return false }
         // A goal manager or quick chat that isn't running isn't started for its mail (#393).
-        if (s.isGoalManager || s.isStandalone), terminals?.isRunning(id) != true { return false }
+        if (s.isGoalManager || s.isStandalone), (s.provider == .agy ? agyACPSessions[id] == nil : terminals?.isRunning(id) != true) { return false }
         // What only the user can fix; the goal says what to do.
-        if context.hasProblem(s.provider) || lostConversationIDs.contains(id) { return false }
-        if ClaudeStartDialog.seen(on: terminals?.screenText(id)) != nil { return false }
+        if agyACPSessions[id]?.failure != nil || context.hasProblem(s.provider) || lostConversationIDs.contains(id) { return false }
+        if s.provider.terminalHosted, ClaudeStartDialog.seen(on: terminals?.screenText(id)) != nil { return false }
         return true
     }
 }

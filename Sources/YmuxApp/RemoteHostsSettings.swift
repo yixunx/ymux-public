@@ -3,10 +3,11 @@ import AppKit
 import YmuxCore
 import YmuxMac
 
-/// Settings → Remote hosts (step 6b): servers whose `ymuxd` goals this Mac shows beside its
+/// Settings → Remote Hosts (step 6b): servers whose `ymuxd` goals this Mac shows beside its
 /// own. Each has a name and a connect command; the command's stdin and stdout speak the
 /// host API (docs/ymuxd.md). Saved in this Mac's settings.
 struct RemoteHostsSettings: View {
+    let selection: SettingsSelection
     @ObservedObject private var remotes = RemoteHosts.shared
     @State private var editing: RemoteHostConfig?
     @State private var error: String?
@@ -17,14 +18,13 @@ struct RemoteHostsSettings: View {
                     Text("No remote hosts. Add one to see a server's goals under your own in the sidebar.").foregroundStyle(.secondary)
                 }
                 ForEach(remotes.hosts, id: \.config.id) { host in
-                    RemoteHostRow(host: host, edit: { editing = host.config }, remove: { save(remotes.configs.filter { $0.id != host.config.id }) })
+                    RemoteHostRow(host: host, work: selection.work(on: host.config.id), edit: { editing = host.config }, remove: { save(remotes.configs.filter { $0.id != host.config.id }) })
                 }
-            } header: { Text("Remote hosts") } footer: {
-                Text("The connect command runs in a login shell; its stdin and stdout speak the host API. For a Coder workspace: \(RemoteHostConfig.commandTemplate)")
-                    .font(.caption).foregroundStyle(.secondary)
+                Button("Add Remote Host…") { editing = RemoteHostConfig(name: "", command: RemoteHostConfig.commandTemplate) }
+                if let error { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout) }
+            } footer: {
+                SettingsNote("The connect command runs in a login shell; its stdin and stdout speak the host API. For a Coder workspace: \(RemoteHostConfig.commandTemplate)")
             }
-            HStack { Spacer(); Button("Add Remote Host…") { editing = RemoteHostConfig(name: "", command: RemoteHostConfig.commandTemplate) } }
-            if let error { Text(error).foregroundStyle(.red).font(.caption) }
         }
         .formStyle(.grouped)
         .sheet(item: $editing) { config in
@@ -81,35 +81,37 @@ private struct RemoteHostRow: View {
     let host: RemoteHost
     let edit: () -> Void
     let remove: () -> Void
-    @StateObject private var install = YmuxdInstall()
+    @ObservedObject private var work: RemoteHostWork
+    @ObservedObject private var install: YmuxdInstall
     @State private var confirmingUpdate = false
-    @State private var refreshingModels = false
-    @State private var modelRefreshResult: HostModelRefreshResult?
-    init(host: RemoteHost, edit: @escaping () -> Void, remove: @escaping () -> Void) {
+    init(host: RemoteHost, work: RemoteHostWork, edit: @escaping () -> Void, remove: @escaping () -> Void) {
         self.host = host; self.edit = edit; self.remove = remove; _status = ObservedObject(wrappedValue: host.status)
+        _work = ObservedObject(wrappedValue: work); _install = ObservedObject(wrappedValue: work.install)
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 RemoteLinkLine(host: host)
                 Spacer()
                 Button("Edit…", action: edit)
                 Button("Remove", role: .destructive, action: remove)
             }
-            Text(host.config.command).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-            if let reason = host.offlineReason { Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled) }
+            Text(host.config.command).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 6)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+            if let skew = YmuxdInstall.skew(host) { Label(skew, systemImage: "arrow.triangle.2.circlepath").font(.callout).foregroundStyle(.orange) }
+            else if let hello = host.hello { Text("ymuxd \(hello.ymuxVersion) on \(hello.hostName)").font(.callout).foregroundStyle(.secondary) }
+            if let reason = host.offlineReason { Text(reason).font(.callout).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled) }
             // Goals whose local tasks start here without asking (#362).
             if let runner = RemoteHosts.shared.localTasks { TrustedLocalTaskGoalsList(runner: runner, host: host) }
             HStack {
-                if let skew = YmuxdInstall.skew(host) { Label(skew, systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(.orange) }
-                else if let hello = host.hello { Text("ymuxd \(hello.ymuxVersion) on \(hello.hostName)").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
-                Button(refreshingModels ? "Loading…" : "Refresh models") {
-                    refreshingModels = true; modelRefreshResult = nil
-                    Task { modelRefreshResult = await host.refreshModels(); refreshingModels = false }
+                Button(work.refreshingModels ? "Loading…" : "Refresh models") {
+                    work.refreshingModels = true; work.modelResult = nil
+                    Task { work.modelResult = await host.refreshModels(); work.refreshingModels = false }
                 }
                     .accessibilityIdentifier("refresh-models-" + host.config.id)
-                    .disabled(refreshingModels || install.running)
+                    .disabled(work.refreshingModels || install.running)
                     .help("Reloads this host's model catalog from its agent CLIs")
                 Button(install.running ? "Installing…" : (YmuxdInstall.skew(host) != nil ? "Update ymuxd" : "Install or Update ymuxd")) {
                     if host.view.state.sessions.contains(where: { !$0.isHistoryOnly && host.view.agentIsRunning($0) }) { confirmingUpdate = true }
@@ -119,8 +121,8 @@ private struct RemoteHostRow: View {
                     .disabled(install.running || YmuxdInstaller.runner(forConnectCommand: host.config.command) == nil)
                     .help(YmuxdInstaller.runner(forConnectCommand: host.config.command) == nil ? "The connect command must end with ymuxd connect" : "Copies this app's ymuxd \(AppVersion.version) to ~/.local/bin/ymuxd on the host and runs its agent update hook if present")
             }
-            if let result = modelRefreshResult {
-                Text(result.message).font(.caption).foregroundStyle(result.outcome == .failed ? Color.red : Color.secondary).textSelection(.enabled)
+            if let result = work.modelResult {
+                Text(result.message).font(.callout).foregroundStyle(result.outcome == .failed ? Color.red : Color.secondary).textSelection(.enabled)
             }
             if !install.log.isEmpty {
                 ScrollView { Text(install.log).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 220)
@@ -142,6 +144,14 @@ private struct RemoteHostRow: View {
             Text("The agent update hook can replace files used by running turns on \(host.config.name). A ymuxd version change also restarts it and ends those turns.")
         }
     }
+}
+
+/// What Settings is doing on one host. `SettingsSelection` keeps it while other pages show.
+@MainActor final class RemoteHostWork: ObservableObject {
+    let install = YmuxdInstall()
+    @Published var refreshingModels = false
+    @Published var modelResult: HostModelRefreshResult?
+    var busy: Bool { refreshingModels || install.running }
 }
 
 /// Installs or updates ymuxd on one host with `YmuxdInstaller`, over the connect

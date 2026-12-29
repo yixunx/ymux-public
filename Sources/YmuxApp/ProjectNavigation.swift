@@ -67,7 +67,15 @@ import YmuxMac
         return view.subviews.lazy.compactMap { self.editableField(in: $0) }.first
     }
 }
-private final class QuickSwitcherPanel: NSPanel {
+final class QuickSwitcherPanel: NSPanel {
+    // A borderless panel has no close button, so AppKit otherwise disables
+    // Window → Close. Resigning key runs the same cleanup as clicking away.
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(performClose(_:)) { return true }
+        return super.validateUserInterfaceItem(item)
+    }
+    override func performClose(_ sender: Any?) { close() }
+
     override var canBecomeKey: Bool { WindowPresentation.allowsAuxiliaryFocus }
     override var canBecomeMain: Bool { false }
 }

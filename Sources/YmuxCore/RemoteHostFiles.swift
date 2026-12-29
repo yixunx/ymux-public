@@ -45,7 +45,7 @@ extension RemoteHost {
     public func fetchArtifact(goalID: String, artifact: GoalArtifact) async throws -> URL {
         guard let directory = filesDirectory else { throw YmuxError.message("No folder for \(config.name)'s files") }
         guard link == .connected else { throw YmuxError.message("\(config.name) is offline") }
-        guard hello?.supports(.artifactFiles) == true else { throw YmuxError.message("Update ymuxd on \(config.name) to open its files (Settings → Remote hosts)") }
+        guard hello?.supports(.artifactFiles) == true else { throw YmuxError.message("Update ymuxd on \(config.name) to open its files (Settings → Remote Hosts)") }
         guard let source = artifact.destination, source.isFileURL else { throw YmuxError.message("Not a file") }
         let data = try await client.artifactFile(goalID: goalID, artifact: artifact.url, path: source.path)
         let folder = directory.appendingPathComponent("artifacts").appendingPathComponent(goalID)

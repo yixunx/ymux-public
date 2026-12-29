@@ -30,7 +30,7 @@ public enum DictationPaste {
         case sendDirectly
     }
 
-    /// What a dictation app's ⌘V does. `sends` is Settings › General › Dictation › Send dictated text.
+    /// What a dictation app's ⌘V does. `sends` is Settings → Dictation → Send dictated text.
     public static func outcome(focus: Focus, pageHasReplyBox: Bool, sends: Bool) -> Outcome {
         switch focus {
         case .replyBox: return sends ? .pasteThenSend : .pasteAsUsual

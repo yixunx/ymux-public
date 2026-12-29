@@ -7,7 +7,7 @@ import Network
 /// Acknowledgements are per command; a lost response never retries a prompt.
 @MainActor final class TerminalCLITransport {
     let token = UUID().uuidString + UUID().uuidString
-    var onRequest: ((String, String, Object) async throws -> Object)?
+    var onRequest: ((String, String, Object) async throws -> Object?)?
     #if canImport(Network)
     private let listener: NWListener
     /// Its connections, on a queue of their own: each agent's plugin polls several times a second,
@@ -22,8 +22,9 @@ import Network
         connections = TerminalCLIConnections(token: token)
         connections.handle = { [weak self] target, operation, body, reply in
             Task { @MainActor in
-                guard let self else { reply(nil); return }
-                reply(UncheckedObject(await self.answer(target, operation, body.value)))
+                guard let self else { reply(.close); return }
+                let result = await self.answer(target, operation, body.value)
+                reply(result.map { .json(UncheckedObject($0)) } ?? .accepted)
             }
         }
         listener.newConnectionHandler = { [connections] c in connections.accept(c) }
@@ -56,7 +57,11 @@ import Network
         server = try LoopbackHTTPServer()
         let token = token
         server.parse = { Self.parse($0, token: token) }
-        server.handle = { [weak self] target, operation, body in await self?.answer(target, operation, body) ?? [:] }
+        server.handle = { [weak self] target, operation, body in
+            guard let self else { return .close }
+            let result = await self.answer(target, operation, body)
+            return result.map { .json(UncheckedObject($0)) } ?? .accepted
+        }
     }
     func start() async throws { server.start() }
     func stop() { server.stop() }
@@ -90,15 +95,26 @@ import Network
         guard route.count == 2, let body = try? JSONSerialization.jsonObject(with: bytes[split.upperBound..<(split.upperBound + count)]) as? Object else { return .invalid }
         return .request(route[0], route[1], body)
     }
-    /// The answer to one request: JSON, then the connection closes.
+    /// The per-session Streamable HTTP MCP URL served for Antigravity ACP (`POST /agy-mcp/<sessionID>`).
+    func agyMCPEndpoint(for sessionID: String) -> String { endpoint + "/agy-mcp/" + sessionID }
+
+    /// The answer to one request: JSON (200 OK).
     nonisolated static func response(_ value: Object) -> Data? {
         guard let body = try? JSONSerialization.data(withJSONObject: value) else { return nil }
         var data = Data("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8); data.append(body)
         return data
     }
-    /// The request's answer, or its error as `{"error": …}`.
-    private func answer(_ target: String, _ operation: String, _ body: Object) async -> Object {
-        do { return try await onRequest?(target, operation, body) ?? [:] }
+    /// The answer to one request: JSON (200 OK), 202 Accepted (MCP notification), or nil to close.
+    nonisolated static func response(_ reply: TransportReply) -> Data? {
+        switch reply {
+        case .json(let boxed): return response(boxed.value)
+        case .accepted: return Data("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+        case .close: return nil
+        }
+    }
+    /// The request's answer, `nil` for 202 Accepted (JSON-RPC notification), or `{"error": …}`.
+    private func answer(_ target: String, _ operation: String, _ body: Object) async -> Object? {
+        do { return try await onRequest?(target, operation, body) }
         catch { return ["error": error.localizedDescription] }
     }
     func installPlugin(session: Session, directory: URL) throws -> URL {
@@ -117,14 +133,21 @@ import Network
     }
 }
 
-#if canImport(Network)
-/// A JSON object that crosses from the connections' queue to the main actor and back; neither
-/// side keeps it.
+/// How a `TerminalCLITransport` request should be answered on the wire.
+enum TransportReply: Sendable {
+    case json(UncheckedObject)
+    case accepted
+    case close
+}
+
+/// A JSON object that crosses between background I/O queues and the main actor; neither
+/// side mutates it after handoff.
 struct UncheckedObject: @unchecked Sendable {
     let value: Object
     init(_ value: Object) { self.value = value }
 }
 
+#if canImport(Network)
 /// `TerminalCLITransport`'s open connections (#485). Everything here runs on `queue`: accepting
 /// a connection, reading its request, parsing it, and sending the answer. `handle` gets each
 /// whole request and calls its reply once with the answer, or nil to close without one.
@@ -134,7 +157,7 @@ final class TerminalCLIConnections: @unchecked Sendable {
     var maxConnections = 128
     /// A connection still open this long after it was accepted is closed.
     var lifetime: TimeInterval = 30
-    var handle: (@Sendable (String, String, UncheckedObject, @escaping @Sendable (UncheckedObject?) -> Void) -> Void)?
+    var handle: (@Sendable (String, String, UncheckedObject, @escaping @Sendable (TransportReply) -> Void) -> Void)?
     private var open: [UUID: (connection: NWConnection, accepted: TimeInterval)] = [:]
     private var buffers: [UUID: Data] = [:]
     private var sweeper: DispatchSourceTimer?
@@ -190,7 +213,7 @@ final class TerminalCLIConnections: @unchecked Sendable {
                 guard let handle = self.handle else { self.remove(id); return }
                 handle(target, operation, UncheckedObject(body)) { [weak self] answer in
                     guard let self else { return }
-                    self.queue.async { self.respond(answer?.value, id: id) }
+                    self.queue.async { self.respond(answer, id: id) }
                 }
                 return
             case .incomplete: break
@@ -198,8 +221,8 @@ final class TerminalCLIConnections: @unchecked Sendable {
             if done || error != nil { self.remove(id) } else { self.receive(id) }
         }
     }
-    private func respond(_ value: Object?, id: UUID) {
-        guard let connection = open[id]?.connection, let value, let data = TerminalCLITransport.response(value) else { remove(id); return }
+    private func respond(_ reply: TransportReply, id: UUID) {
+        guard let connection = open[id]?.connection, let data = TerminalCLITransport.response(reply) else { remove(id); return }
         connection.send(content: data, completion: .contentProcessed { [weak self] _ in
             guard let self else { return }
             self.queue.async { self.remove(id) }

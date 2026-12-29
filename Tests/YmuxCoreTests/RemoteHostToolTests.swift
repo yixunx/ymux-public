@@ -225,7 +225,7 @@ import YmuxProtocol
         s.mac.remoteHosts = nil
         let none = await call(s, "ymux_list_hosts")
         XCTAssertTrue(none.ok, none.text); XCTAssertEqual((none.result["hosts"] as? [Object])?.count, 0)
-        XCTAssertTrue(string(none.result["note"]).contains("Settings → Remote hosts"))
+        XCTAssertTrue(string(none.result["note"]).contains("Settings → Remote Hosts"))
     }
 
     /// A Codex conversation keeps the tools it started with, so an older goal manager is

@@ -194,6 +194,10 @@ public extension WorkspaceDiscussionActions {
     @discardableResult func refresh(_ id: String) async throws -> Object
     func send(_ id: String, text: String, caller: String, expectedRevision: Int?, title: String?) async throws
     func steer(_ id: String, text: String) async throws
+    @discardableResult func promptSession(_ id: String, text: String, steers: Bool) async throws -> HostAPI.SessionPromptOutcome
+    func loadSessionFeed(_ id: String) async
+    func fullToolOutput(sessionID: String, itemID: String) -> String?
+    func openInNativeTUI(_ id: String) async throws
     func canArchiveSettledSession(_ s: Session) -> Bool
     func changeModel(_ id: String, to choice: ModelChoice) async throws
     func createStandaloneSession(projectID: String, readOnly: Bool, modelChoice: ModelChoice?) async throws -> String
@@ -216,7 +220,9 @@ public extension WorkspaceDiscussionActions {
 }
 /// What the coordinator's own functions default, filled in.
 public extension WorkspaceAgentActions {
+    func fullToolOutput(sessionID: String, itemID: String) -> String? { nil }
     func send(_ id: String, text: String, caller: String = "human", expectedRevision: Int? = nil) async throws { try await send(id, text: text, caller: caller, expectedRevision: expectedRevision, title: nil) }
+    @discardableResult func promptSession(_ id: String, text: String) async throws -> HostAPI.SessionPromptOutcome { try await promptSession(id, text: text, steers: true) }
     func createStandaloneSession(projectID: String, readOnly: Bool = false) async throws -> String { try await createStandaloneSession(projectID: projectID, readOnly: readOnly, modelChoice: nil) }
     func createSession(projectID: String, title: String, workspace: String, manager: Bool, readOnly: Bool = false, parentID: String? = nil, select: Bool = true, coordinatorGoalID: String? = nil, coordinatorGeneration: Int? = nil, standalone: Bool = false, modelChoice: ModelChoice? = nil, quickChat: Bool = false) async throws -> String { try await createSession(projectID: projectID, title: title, workspace: workspace, manager: manager, readOnly: readOnly, parentID: parentID, select: select, coordinatorGoalID: coordinatorGoalID, coordinatorGeneration: coordinatorGeneration, standalone: standalone, modelChoice: modelChoice, quickChat: quickChat, sideChatGoalID: nil) }
     func postSideChatDraft(_ sessionID: String, text: String) throws { try postSideChatDraft(sessionID, text: text, now: Date()) }
@@ -360,4 +366,13 @@ public extension WorkspaceLocalFiles {
 extension Coordinator: WorkspaceHost, WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActions, WorkspaceDiscussionActions, WorkspaceAgentActions, WorkspaceReviewActions, WorkspaceScheduleActions, WorkspaceTriggerActions, WorkspaceDrafts, WorkspaceChats, WorkspaceLocalFiles, WorkspacePreferences {
     public var changes: ObservableObjectPublisher { objectWillChange }
     public var deniedCallBlocker: String? { nil }
+    public func loadSessionFeed(_ id: String) async {
+        guard let s = state.sessions.first(where: { $0.id == id }), s.provider == .agy,
+              view.attachesTerminalWhenShown(s), canStartWork(provider: .agy) else { return }
+        _ = try? await ensureAgyACP(id)
+    }
+    public func fullToolOutput(sessionID: String, itemID: String) -> String? {
+        agyFullToolOutput(sessionID: sessionID, itemID: itemID)
+    }
+    public func openInNativeTUI(_ id: String) async throws { try await openAgyInNativeTUI(id) }
 }

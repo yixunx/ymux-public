@@ -310,6 +310,7 @@ extension WorkspaceView {
         stoppingAfterMove[moveID] = ids.compactMap { id in pty?.process(id).map { process in { process.hasExited } } ?? state.sessions.first { $0.id == id }?.terminalPID.map { pid in { kill(pid, 0) != 0 } } }
         for id in ids {
             cancelInboxWaitIfAny(id)
+            closeAgyACP(id)
             terminals?.stop(id); terminalRelays.removeValue(forKey: id)?.stop()
             claudeReady.remove(id); claudePlugins[id] = nil; claudeCommands[id] = nil
             if let session = state.sessions.first(where: { $0.id == id }) { unloadThread(of: session) }

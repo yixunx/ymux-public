@@ -11,7 +11,7 @@ import Foundation
 extension WorkspaceView {
     /// Whether an agent is doing something you'd call running: a turn in progress
     /// (including one asking for your answer or waiting for messages), a session still
-    /// being created, or Claude Code background tasks still going after its turn ended.
+    /// being created, or background tasks still going after its turn ended.
     /// The local host also counts a dispatch or model change on its way
     /// (`Coordinator.agentIsRunning`). An agent marked Unknown with no turn isn't
     /// counted: nothing of it is known to be running.
@@ -52,7 +52,7 @@ extension Coordinator {
     /// `setGoalStatus(id, status: "done")`. True also stops the agents running at this
     /// moment, which may differ from the ones the question listed: each is interrupted
     /// once it has a turn (a dispatch on its way gets one shortly), and one with only
-    /// Claude background tasks is closed by the usual cleanup, which ends them. Returns
+    /// background tasks is closed by the usual cleanup, which ends them. Returns
     /// the agents being stopped.
     @discardableResult public func markGoalDone(_ id: String, stopAgents: Bool, now: Date = Date()) throws -> [String] {
         try setGoalStatus(id, status: "done", now: now)
@@ -81,7 +81,7 @@ extension Coordinator {
             }
         }
     }
-    /// Claude background tasks keep a finished goal's agent open until they end,
+    /// Background tasks keep a finished goal's agent open until they end,
     /// unless the user chose to stop it.
     func backgroundWorkKeepsRunning(_ id: String) -> Bool { claudeBackgroundTasks[id] != nil && goalAgentStops[id] == nil }
     /// The agents being stopped after Stop Them Too, until they settle; for tests and the phone fixture.

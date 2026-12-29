@@ -52,7 +52,11 @@ final class ClaudeEnvironmentTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let executable = root.appendingPathComponent("fake-claude")
-        try "#!/bin/sh\nprintf '[%s][%s][%s][%s]\\n' \"$CLAUDECODE\" \"$CLAUDE_CODE_SESSION_ID\" \"$CLAUDE_CODE_MESSAGING_SOCKET\" \"$CLAUDE_CODE_USE_BEDROCK\"\n".write(to: executable, atomically: true, encoding: .utf8)
+        try """
+        #!/bin/sh
+        test -z "$YMUX_AGY_CONNECTION$YMUX_AGY_HELPER$YMUX_AGY_SETTINGS$YMUX_AGY_TUI_PID" || exit 1
+        printf '[%s][%s][%s][%s]\\n' "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$CLAUDE_CODE_MESSAGING_SOCKET" "$CLAUDE_CODE_USE_BEDROCK"
+        """.write(to: executable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
         let c = try Coordinator(directory: root.appendingPathComponent("data"))
         c.state.settings.claudeExecutable = executable.path
@@ -64,8 +68,11 @@ final class ClaudeEnvironmentTests: XCTestCase {
         let process = Process(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")
         process.arguments = ["-c", command]
-        process.environment = ["PATH": "/usr/bin:/bin", "ZDOTDIR": root.path, "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "parent-session",
-                               "CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/parent.sock", "CLAUDE_CODE_USE_BEDROCK": "1"]
+        let login = ["PATH": "/usr/bin:/bin", "ZDOTDIR": root.path, "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "parent-session",
+                     "CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/parent.sock", "CLAUDE_CODE_USE_BEDROCK": "1",
+                     "YMUX_AGY_CONNECTION": "inherited", "YMUX_AGY_HELPER": "helper", "YMUX_AGY_SETTINGS": "settings", "YMUX_AGY_TUI_PID": "1"]
+        XCTAssertEqual(Coordinator.terminalVariables(from: login), ["PATH": "/usr/bin:/bin", "ZDOTDIR": root.path, "CLAUDE_CODE_USE_BEDROCK": "1"])
+        process.environment = login
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output; process.standardError = FileHandle.nullDevice
         try process.run()

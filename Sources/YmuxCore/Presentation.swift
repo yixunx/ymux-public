@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 #if canImport(Combine)
 import Combine
 #endif
@@ -78,6 +79,21 @@ public enum AgentPhase {
     public func agentName(_ session: Session) -> String { view.agentName(session) }
 }
 
+/// In-memory live timeline state for one protocol-driven native session (such as Antigravity ACP).
+public struct AgentFeedState: Equatable, Sendable {
+    public var revision: Int = 0
+    public var items: [AgentFeedItem] = []
+    public var steps: [AgentFeedStep] = []
+    public var activeStatus: String? = nil
+
+    public init(revision: Int = 0, items: [AgentFeedItem] = [], steps: [AgentFeedStep] = [], activeStatus: String? = nil) {
+        self.revision = revision
+        self.items = items
+        self.steps = steps
+        self.activeStatus = activeStatus
+    }
+}
+
 /// Output of running turns, published apart from `Coordinator.state` so that
 /// streaming re-renders only the views that show it.
 @MainActor public final class LiveOutput: ObservableObject {
@@ -85,6 +101,43 @@ public enum AgentPhase {
     public let objectWillChange = ObservableObjectPublisher()  // Combine synthesizes this on macOS
     #endif
     @Published public internal(set) var text: [String: String] = [:]
+    /// Structured native session timelines (Antigravity ACP, etc.), updated independently of `Coordinator.state`.
+    @Published public internal(set) var feeds: [String: AgentFeedState] = [:]
+    /// Observed by remote host feed publishers (`HostWorkspaceFeed`) to push `session.feed` deltas.
+    package var onFeedChange: ((String, AgentFeedState) -> Void)?
+
+    public func feed(for sessionID: String) -> [AgentFeedItem] { feeds[sessionID]?.items ?? [] }
+    public func feedState(for sessionID: String) -> AgentFeedState { feeds[sessionID] ?? AgentFeedState() }
+
+    public func setFeed(_ items: [AgentFeedItem], steps: [AgentFeedStep]? = nil, activeStatus: String?? = nil, for sessionID: String) {
+        var current = feeds[sessionID] ?? AgentFeedState()
+        let nextSteps = steps ?? current.steps
+        let nextStatus = activeStatus ?? current.activeStatus
+        if current.items == items && current.steps == nextSteps && current.activeStatus == nextStatus { return }
+        current.revision += 1
+        current.items = items
+        current.steps = nextSteps
+        current.activeStatus = nextStatus
+        feeds[sessionID] = current
+        onFeedChange?(sessionID, current)
+    }
+
+    public func applyRemoteFeed(_ snapshot: HostAPI.SessionFeedSnapshot) {
+        let next = AgentFeedState(
+            revision: snapshot.revision,
+            items: snapshot.items,
+            steps: snapshot.steps ?? [],
+            activeStatus: snapshot.activeStatus
+        )
+        if feeds[snapshot.sessionID] != next {
+            feeds[snapshot.sessionID] = next
+        }
+    }
+
+    public func clearFeed(for sessionID: String) {
+        guard feeds.removeValue(forKey: sessionID) != nil else { return }
+        onFeedChange?(sessionID, AgentFeedState())
+    }
 }
 
 extension WorkspaceView {
@@ -131,9 +184,8 @@ extension WorkspaceView {
         guard goal.status != "done" else { return false }
         return !goalWork(goal).isEmpty || goalCanvasSessions(goal.id).contains(where: { $0.activeTurn != nil || waitingSessionIDs.contains($0.id) || hasBackgroundWork($0) })
     }
-    /// A Claude session whose turn ended with background shells or subagents
-    /// still running; Claude resumes it when they finish (#135). Also one whose
-    /// turn ended and whose next turn Claude Code is about to start (#378).
+    /// Claude and Antigravity resume when their background tasks finish.
+    /// Claude also announces a turn it is about to start (#378).
     public func hasBackgroundWork(_ session: Session) -> Bool {
         !session.archived && (claudeBackgroundTasks[session.id] != nil || claudeStartingTurns.contains(session.id))
     }

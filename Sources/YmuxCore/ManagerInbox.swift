@@ -78,8 +78,8 @@ extension WorkspaceView {
         // What was typed to an earlier process went with it.
         if let input = terminalInputs[id], started.map({ $0 <= input }) ?? true {
             if now.timeIntervalSince(input) < Self.managerTypingQuiet { return "You typed in the goal manager's terminal just now; ymux waits until you've left it for 30 seconds." }
-            // Only Claude Code's prompt box can be read: anything typed since another provider's last turn may be an unsent prompt.
-            if !s.provider.terminalHosted, turnStartedAt[id].map({ $0 <= input }) ?? true { return "Something was typed or clicked in the goal manager's terminal since its last turn began, and ymux can't see whether a prompt waits there unsent; it reads these when you next talk to it." }
+            // Only Claude Code's prompt box can be read: anything typed since Codex's last turn may be an unsent prompt.
+            if s.provider == .codex, turnStartedAt[id].map({ $0 <= input }) ?? true { return "Something was typed or clicked in the goal manager's terminal since its last turn began, and ymux can't see whether a prompt waits there unsent; it reads these when you next talk to it." }
         }
         if let sent = humanMessageAt[id], now.timeIntervalSince(sent) < Self.managerTypingQuiet { return "You talked to it just now; ymux waits 30 seconds before starting a turn for these." }
         return nil

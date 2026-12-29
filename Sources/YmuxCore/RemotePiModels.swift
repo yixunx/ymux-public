@@ -2,7 +2,7 @@ import Foundation
 
 /// One existing Models-settings row. Local choices apply to matching host models;
 /// a host-only Pi or Antigravity row is an explicit opt-in for that host alone.
-public struct ModelSettingsRow: Identifiable {
+public struct ModelSettingsRow: Identifiable, Equatable {
     public let capability: ModelCapability
     public let hostID: String?
     public let hostName: String?

@@ -25,7 +25,7 @@ public struct NeedsYouItem: Equatable {
     }
 }
 
-/// One ⌘J stop: a sidebar row that needs you, opened at its oldest request.
+/// One ⇧⌘J stop: a sidebar row that needs you, opened at its oldest request.
 public struct NeedsYouStop: Equatable {
     /// The goal's ID, or for an agent's question outside any goal, its item's key.
     public let key: String
@@ -33,7 +33,7 @@ public struct NeedsYouStop: Equatable {
     public init(key: String, item: NeedsYouItem) { self.key = key; self.item = item }
 }
 
-/// ⌘J / ⇧⌘J go down (up) the sidebar's rows that need you, one goal at a time,
+/// ⇧⌘J / ⇧⌘K go down (up) the sidebar's rows that need you, one goal at a time,
 /// wrapping around, so the selection shows where you are in the list.
 public enum NeedsYouCycle {
     /// Oldest first, for picking each goal's first request.
@@ -57,7 +57,7 @@ public enum NeedsYouCycle {
     }
     /// The index of the stop after (or before) `anchor`, wrapping around; nil when
     /// there are none. An anchor that has left the list (you answered it) is found
-    /// in `previous`, the list when you got there, and ⌘J moves on from its place.
+    /// in `previous`, the list when you got there, and ⇧⌘J moves on from its place.
     public static func step(_ keys: [String], anchor: String?, previous: [String] = [], forward: Bool = true) -> Int? {
         guard !keys.isEmpty else { return nil }
         guard let anchor else { return forward ? 0 : keys.count - 1 }
@@ -71,21 +71,11 @@ public enum NeedsYouCycle {
     }
 }
 
-/// Back/forward gestures besides the Go menu's ⌘[ / ⌘] (#190): ⌘← / ⌘→, which
-/// most apps use and mouse side buttons are often mapped to, the mouse's own
+/// Back/forward gestures besides the keyboard shortcuts (#190): the mouse's own
 /// back and forward buttons (buttons 4 and 5, which AppKit numbers 3 and 4), and
 /// the navigation swipe that mouse drivers such as Logi Options+ send for those
 /// buttons and a three-finger trackpad swipe can send (#231).
 public enum BackForwardGesture {
-    /// ⌘← (false, back) or ⌘→ (true, forward) with no other modifier; nil for any other key.
-    public static func key(code: UInt16, command: Bool, otherModifiers: Bool) -> Bool? {
-        guard command, !otherModifiers else { return nil }
-        switch code {
-        case 123: return false
-        case 124: return true
-        default: return nil
-        }
-    }
     /// The back (false) or forward (true) mouse button; nil for any other button.
     public static func mouseButton(_ number: Int) -> Bool? {
         switch number {
@@ -273,7 +263,7 @@ public struct ReplyTargetChoice: Equatable {
 }
 
 extension WorkspaceView {
-    /// Everything waiting on the user, for ⌘J. Goals that are done or snoozed
+    /// Everything waiting on the user, for ⇧⌘J. Goals that are done or snoozed
     /// (including those paused by a snoozed ancestor) are skipped. Each action
     /// belongs to the goal that raised it, so a subgoal's request opens the
     /// subgoal, as its Reply button does in the parent's Needs-you panel. An

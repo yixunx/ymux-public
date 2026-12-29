@@ -10,22 +10,26 @@ struct ThemeSettings: View {
     @State private var choice: String?
     private var theme: WorkspaceTheme { model.view.state.settings.workspaceTheme }
     var body: some View {
-        HStack {
-            Text("Theme")
-            Text(theme.title).foregroundStyle(.secondary).lineLimit(1)
-            Spacer()
-            Button("Duplicate…") { editing = theme.duplicate() }
-            Button("Edit…") { editing = theme }.disabled(!theme.isCustom)
-            Button("Delete…", role: .destructive) { deleting = true }.disabled(!theme.isCustom)
+        Section {
+            HStack {
+                Text(theme.title).fontWeight(.medium).lineLimit(1)
+                Spacer()
+                Button("Duplicate…") { editing = theme.duplicate() }
+                Button("Edit…") { editing = theme }.disabled(!theme.isCustom)
+                Button("Delete…", role: .destructive) { deleting = true }.disabled(!theme.isCustom)
+            }
+            ThemeGalleryView(themes: model.view.state.settings.workspaceThemes, selected: choice ?? theme.id) { id in
+                choice = id
+                ThemeChange.choose(id, model: model)
+            }
+            .onChange(of: theme.id) { _, _ in choice = nil }
+        } header: { Text("Theme").id("theme") } footer: {
+            SettingsNote("Applies to the workspace, discussion and terminals. Click a theme, or use the arrow keys, to switch. Duplicate a theme to customize its colors.")
         }
-        ThemeGalleryView(themes: model.view.state.settings.workspaceThemes, selected: choice ?? theme.id) { id in
-            choice = id
-            ThemeChange.choose(id, model: model)
-        }
-        .onChange(of: theme.id) { _, _ in choice = nil }
-        Text("Applies to the workspace, discussion and terminals. Click a theme, or use the arrow keys, to switch. Duplicate a theme to customize its colors.").font(.caption).foregroundStyle(.secondary)
-        ThemeFilesInfo(files: files ?? model.themeFiles)
-            .onReceive(model.$themeFiles) { files = $0 }
+        let files = files ?? model.themeFiles
+        Section {
+            ThemeFilesInfo(files: files)
+            .onReceive(model.$themeFiles) { self.files = $0 }
             .sheet(item: $editing) { theme in ThemeEditor(model: model, theme: theme) }
             .alert("Delete \(theme.title)?", isPresented: $deleting) {
                 Button("Cancel", role: .cancel) {}
@@ -33,6 +37,9 @@ struct ThemeSettings: View {
                     do { try model.deleteCustomTheme(theme.id) } catch { model.ui.errorMessage = error.localizedDescription }
                 }
             } message: { Text("The app will switch to Classic. Built-in themes are always available.") }
+        } header: { Text("Theme files").id("themeFiles") } footer: {
+            SettingsNote("ymux loads each .json file in \(files.folder.path) as a theme and reloads it when it changes. To have an agent make or edit a theme, point it at README.md in that folder.")
+        }
     }
 }
 
@@ -179,19 +186,24 @@ struct ThemeGalleryView: View {
     let selected: String
     let choose: (String) -> Void
     @FocusState private var focused: Bool
-    static let columns = 3
+    @State private var columns = 3
+    private static let spacing: CGFloat = 10
+    /// As many tiles as fit, each wide enough for its preview and a theme's name.
+    static func columns(fitting width: CGFloat) -> Int { max(2, Int((width + spacing) / (160 + spacing))) }
     var body: some View {
-        let gallery = ThemeGallery(themes, columns: Self.columns)
+        let gallery = ThemeGallery(themes, columns: columns)
         VStack(alignment: .leading, spacing: 8) {
             ForEach(gallery.groups) { group in
                 Text(group.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     .padding(.top, group.id == gallery.groups.first?.id ? 0 : 6)
                     .accessibilityAddTraits(.isHeader)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: Self.columns), alignment: .leading, spacing: 10) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Self.spacing, alignment: .top), count: columns), alignment: .leading, spacing: Self.spacing) {
                     ForEach(group.themes) { theme in tile(theme) }
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columns = Self.columns(fitting: $0) }
         .padding(4)
         .focusable()
         .focused($focused)
@@ -218,7 +230,7 @@ struct ThemeGalleryView: View {
                 HStack(spacing: 5) {
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    Text(theme.title).lineLimit(1).truncationMode(.tail)
+                    Text(theme.title).lineLimit(1).minimumScaleFactor(0.85).truncationMode(.tail)
                     if let source = ThemeGallery.source(of: theme) {
                         Text(source).font(.caption2).foregroundStyle(.secondary)
                             .padding(.horizontal, 4).padding(.vertical, 1)
@@ -302,20 +314,32 @@ private struct ThemeColorPicker: View {
 struct FontSizeSettings: View {
     let model: Coordinator
     var body: some View {
-        Group {
-            Stepper("Discussion font size: \(Int(model.view.state.settings.discussionTextSize))", value: Binding(get: { model.view.state.settings.discussionTextSize }, set: { model.state.settings.discussionFontSize = $0 }), in: 10...28, step: 1)
-            Stepper("Terminal font size: \(Int(model.view.state.settings.terminalTextSize))", value: Binding(get: { model.view.state.settings.terminalTextSize }, set: { model.state.settings.terminalFontSize = $0 }), in: 10...28, step: 1)
-            Text("Font sizes apply immediately to discussions, editors and open terminals.").font(.caption).foregroundStyle(.secondary)
-        }
+        Section {
+            PointStepper(title: "Discussion font size", value: Binding(get: { model.view.state.settings.discussionTextSize }, set: { model.state.settings.discussionFontSize = $0 }), range: 10...28, step: 1)
+            PointStepper(title: "Terminal font size", value: Binding(get: { model.view.state.settings.terminalTextSize }, set: { model.state.settings.terminalFontSize = $0 }), range: 10...28, step: 1)
+        } header: { Text("Text size").id("textSize") } footer: { SettingsNote("Applies immediately to discussions, editors, open terminals and agent panels.") }
     }
 }
 
 struct DiscussionWidthSettings: View {
     let model: Coordinator
     var body: some View {
-        Group {
-            Stepper("Discussion maximum width: \(Int(model.view.state.settings.discussionWidth))", value: Binding(get: { model.view.state.settings.discussionWidth }, set: { model.state.settings.discussionMaxWidth = $0 }), in: 480...1600, step: 20)
-            Text("Goal discussions stay centered and shrink to fit narrower panels. Default: 860 points.").font(.caption).foregroundStyle(.secondary)
+        Section {
+            PointStepper(title: "Discussion maximum width", value: Binding(get: { model.view.state.settings.discussionWidth }, set: { model.state.settings.discussionMaxWidth = $0 }), range: 480...1600, step: 20)
+        } header: { Text("Discussion layout").id("discussionLayout") } footer: { SettingsNote("Goal discussions stay centered and shrink to fit narrower panels. Default: 860 points.") }
+    }
+}
+
+private struct PointStepper: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>, step: Double
+    var body: some View {
+        LabeledContent(title) {
+            HStack(spacing: 6) {
+                Text("\(Int(value)) pt").monospacedDigit().foregroundStyle(.secondary)
+                Stepper(title, value: $value, in: range, step: step).labelsHidden().accessibilityValue("\(Int(value)) points")
+            }
         }
     }
 }
@@ -324,15 +348,15 @@ struct DiscussionWidthSettings: View {
 private struct ThemeFilesInfo: View {
     let files: ThemeFiles
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Theme files: ymux loads each .json file in \(files.folder.path) as a theme and reloads it when it changes. To have an agent make or edit a theme, point it at README.md in that folder.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Copy README Path") {
-                    NSPasteboard.general.clearContents(); NSPasteboard.general.setString(files.readme.path, forType: .string)
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("Themes folder") {
+                HStack {
+                    Button("Copy README Path") {
+                        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(files.readme.path, forType: .string)
+                    }
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([files.readme]) }
                 }
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([files.readme]) }
-            }.controlSize(.small)
+            }
             ForEach(files.errors.keys.sorted(), id: \.self) { name in
                 Text(name + ": " + (files.errors[name] ?? "")).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }

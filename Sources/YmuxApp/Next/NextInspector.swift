@@ -71,7 +71,7 @@ struct NextAgentInspector: View {
                 Spacer(minLength: 4)
                 if s.activeTurn != nil {
                     Button { AgentActions.interrupt(model, s) } label: { Image(systemName: "stop.fill") }
-                        .help("Interrupt the current turn (⌘.)").accessibilityLabel("Interrupt")
+                        .help(Shortcuts.help("Interrupt the current turn", .interrupt)).accessibilityLabel("Interrupt")
                 }
                 Menu { menu(s) } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Agent actions")
@@ -86,7 +86,7 @@ struct NextAgentInspector: View {
             .background(s.isSideChat ? theme.selectionColor.opacity(0.5) : .clear)
             Divider()
             if s.isSideChat { sideChatBar(s); Divider() }
-            ForEach(workspaceView.attention.filter { $0.sessionID == s.id }) { request in
+            ForEach(workspaceView.attention.filter { $0.sessionID == s.id && $0.method != "agy/requestPermission" }) { request in
                 AttentionView(model: model, request: request).padding(10)
                 Divider()
             }
@@ -114,6 +114,13 @@ struct NextAgentInspector: View {
             placeholder("Saved history", "This conversation is kept for reference and can't be resumed.") {
                 Button("Open saved history") { do { NSWorkspace.shared.open(try model.savedHistoryDirectory(s.id)) } catch { model.ui.errorMessage = error.localizedDescription } }
             }
+        } else if s.provider.usesNativeFeed {
+            if s.isHibernated, !workspaceView.isOnFinishedGoal(s) {
+                hibernated(s)
+            } else {
+                AgentSessionFeedView(model: model, session: s)
+                    .id(s.id)
+            }
         } else if terminals.views[s.id] != nil, !terminals.shows(s.id, in: workspace?.id) {
             placeholder("Showing in another window", "This agent's terminal is open in another ymux window.") {
                 Button("Show Here") { if let window = workspace?.id { terminals.host(s.id, in: window) } }
@@ -132,6 +139,8 @@ struct NextAgentInspector: View {
             TerminalSurface(terminal: view, owns: { [weak terminals, workspace] in terminals?.shows(s.id, in: workspace?.id) ?? true }).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if s.isHibernated, !workspaceView.isOnFinishedGoal(s) {
             hibernated(s)
+        } else if workspaceView.lostConversationIDs.contains(s.id), !workspaceView.isOnFinishedGoal(s) {
+            lostConversation(s)
         } else if s.canAttachTerminal || !s.threadID.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
@@ -155,6 +164,25 @@ struct NextAgentInspector: View {
             }.padding(14).frame(maxHeight: .infinity, alignment: .top)
         }
     }
+    private func lostConversation(_ s: Session) -> some View {
+        let problem = workspaceView.claudeStartProblems[s.id] ?? "This agent's saved conversation is gone and can't be resumed."
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(theme.attentionColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Conversation unavailable").font(.callout.weight(.medium))
+                    Text(problem).font(.caption).foregroundStyle(theme.attentionColor).textSelection(.enabled)
+                }
+                Spacer()
+                if s.coordinatorGoalID != nil {
+                    Button("Start New Lead") { AgentActions.startNewLead(model, s) }.controlSize(.small)
+                        .help("Replaces this lead. The goal's discussion, workers and updates stay.")
+                }
+            }.padding(.horizontal, 14).padding(.vertical, 8)
+            Divider()
+            ScrollView { latest(s).padding(14) }
+        }
+    }
     /// Opening a hibernated agent doesn't start it (#390); Resume does, and so does a key typed here,
     /// which isn't passed on.
     private func hibernated(_ s: Session) -> some View {
@@ -165,7 +193,7 @@ struct NextAgentInspector: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(waking ? "Resuming…" : "Hibernated").font(.callout.weight(.medium))
                     TimelineView(.everyMinute) { _ in
-                        Text(waking ? "Claude Code is starting with this conversation." : workspaceView.hibernationNote(s) ?? "").font(.caption).foregroundStyle(.secondary)
+                        Text(waking ? "\(s.provider.title) is starting with this conversation." : workspaceView.hibernationNote(s) ?? "").font(.caption).foregroundStyle(.secondary)
                     }
                     if let problem, !waking { Text(problem).font(.caption).foregroundStyle(theme.attentionColor).textSelection(.enabled) }
                 }
@@ -173,7 +201,7 @@ struct NextAgentInspector: View {
                 if waking { ProgressView().controlSize(.small) }
                 else if workspaceView.lostConversationIDs.contains(s.id), s.coordinatorGoalID != nil {
                     Button("Start New Lead") { AgentActions.startNewLead(model, s) }.controlSize(.small).help("Replaces this lead. The goal's discussion, workers and updates stay.")
-                } else { Button("Resume") { AgentActions.resume(model, s) }.controlSize(.small).disabled(!AgentActions.canResume(model, s)).help("Start Claude Code with this conversation. Any key here does the same.") }
+                } else { Button("Resume") { AgentActions.resume(model, s) }.controlSize(.small).disabled(!AgentActions.canResume(model, s)).help("Start \(s.provider.title) with this conversation. Any key here does the same.") }
             }.padding(.horizontal, 14).padding(.vertical, 8)
             Divider()
             ScrollView { latest(s).padding(14) }
@@ -281,7 +309,7 @@ struct NextAgentInspector: View {
                 Button("New side chat") {
                     guard let goalID = s.sideChatGoalID else { return }
                     model.ui.perform { _ = try await model.ui.openSideChat(goalID, fresh: true) }
-                }.disabled(!model.view.canStartNewWork)
+                }.disabled(!model.view.canStartSideChat)
             }.controlSize(.small).disabled(workspaceView.sideChatGoal(s)?.status == "done").disabled(!idle)
             if let draft = s.sideChatDraft { SideChatDraftBox(model: model, sessionID: s.id, draft: draft).id(draft) }
         }.padding(.horizontal, 14).padding(.vertical, 8)
@@ -319,10 +347,16 @@ struct NextAgentInspector: View {
         Button("Refresh status") { AgentActions.refresh(model, s) }.disabled(!AgentActions.canRefresh(model, s))
         if s.isHibernated {
             Button("Resume") { AgentActions.resume(model, s) }.disabled(!AgentActions.canResume(model, s))
-        } else if s.provider == .claude, !s.isHistoryOnly {
+        } else if s.provider.supportsHibernation, !s.isHistoryOnly {
             let blocker = model.hibernateNowBlocker(s.id)
             Button("Hibernate Now") { AgentActions.hibernate(model, s) }.disabled(blocker != nil)
             if let blocker { Text(blocker) }
+        }
+        if s.provider == .agy, !s.isHistoryOnly, !s.archived {
+            let busy = s.activeTurn != nil || workspaceView.attention.contains { $0.sessionID == s.id }
+            Button("Open in Antigravity TUI") {
+                model.ui.perform { try await model.openInNativeTUI(s.id) }
+            }.disabled(busy)
         }
         if terminals.views[s.id] != nil {
             Button("Detach terminal") { terminals.detach(s.id) }.disabled(!AgentActions.canDetach(terminals, s))

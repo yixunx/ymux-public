@@ -240,7 +240,7 @@ class FakeRelease:
             (self.root / 'dist').mkdir(exist_ok=True)
             (self.root / 'dist' / d.YMUXD_ASSET).write_bytes(b'\x7fELF ymuxd')
         elif args[:2] == ['docker', 'run']:
-            out = '' if args[-1] == 'agy-status' else self.version
+            out = self.version
         elif args[:2] == ['git', 'status'] or args[:2] == ['git', 'fetch']:
             pass
         elif args[:2] == ['git', 'branch']:
@@ -334,7 +334,6 @@ class ReleaseYmuxdTests(unittest.TestCase):
             self.assertLess(fake.index(['docker', 'info']), fake.index(['build_app']))
             self.assertLess(fake.index(['docker', 'run']), min(i for i, c in enumerate(fake.commands) if c[0] == 'submit'))
             sums = (work / 'SHA256SUMS').read_text().splitlines()
-            self.assertTrue(any(command[-2:] == ['/ymuxd', 'agy-status'] for command in fake.commands))
             self.assertEqual(sums[1], f'{hashlib.sha256(binary).hexdigest()}  {d.YMUXD_ASSET}')
             self.assertTrue(sums[0].endswith(f'  {d.APP_ASSET}'))
             self.assertEqual(set(fake.assets), {d.APP_ASSET, 'SHA256SUMS', d.YMUXD_ASSET, d.FULL_ASSET})
@@ -500,7 +499,7 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
                 if '--show-bin-path' not in args:
                     builds.append((list(args), env))
                     if args[-1] == 'ymux':
-                        (Path(tmp) / 'ymux').write_bytes(binaries[len(builds) // 2 - 1])
+                        (Path(tmp) / 'ymux').write_bytes(binaries[len(builds) - 1])
                 return subprocess.CompletedProcess(args, 0, tmp if capture else None, '')
             with patch.object(d, 'run', side_effect=run):
                 d.compile_release()
@@ -509,9 +508,9 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
     def test_compiling_ahead_builds_what_the_release_will_and_checks_both_variants(self):
         builds = self.compile_release([b'ymux', b'ymux YmuxPhone'])
         # The full app last: a release builds it first and finds it as it needs it.
-        self.assertEqual([env.get('YMUX_NO_PHONE') for _, env in builds], ['1', '1', None, None])
-        for (args, _), product in zip(builds, ['ymux-agy', 'ymux'] * 2):
-            self.assertEqual(args, ['swift', 'build', '-c', 'release', '--scratch-path', d.RELEASE_SCRATCH, '--product', product])
+        self.assertEqual([env.get('YMUX_NO_PHONE') for _, env in builds], ['1', None])
+        for args, _ in builds:
+            self.assertEqual(args, ['swift', 'build', '-c', 'release', '--scratch-path', d.RELEASE_SCRATCH, '--product', 'ymux'])
         with self.assertRaisesRegex(RuntimeError, 'has the phone module'):
             self.compile_release([b'ymux YmuxPhone', b'ymux YmuxPhone'])
 
@@ -528,7 +527,6 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
                     (root / 'ThirdParty' / name).write_text(name)
                 katex_fixture(root)
                 bin_dir = root / 'bin'; bin_dir.mkdir()
-                (bin_dir / 'ymux-agy').write_bytes(b'helper')
                 (bin_dir / 'ymux').write_bytes(b'mach-o with YmuxPhone' if phone else b'mach-o without it')
                 def run(*args, capture=False, check=True, env=None):
                     args = [str(a) for a in args]
@@ -536,7 +534,6 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
                     return subprocess.CompletedProcess(args, 0, out if capture else None, '' if capture else None)
                 bundled = []
                 def staged(app, target, bundle):
-                    self.assertEqual((app / 'Contents/MacOS/ymux-agy').read_bytes(), b'helper')
                     resources = app / 'Contents/Resources'
                     bundled.extend(sorted(str(f.relative_to(resources)) for f in resources.rglob('*') if f.is_file() and 'KaTeX' in str(f)))
                 with patch.object(d, 'ROOT', root), patch.object(d, 'run', side_effect=run), patch.object(d, 'identity', return_value='ID'), \
@@ -568,7 +565,6 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
                     (root / 'ThirdParty' / name).write_text(name)
                 katex_fixture(root)
                 bin_dir = root / 'bin'; bin_dir.mkdir()
-                (bin_dir / 'ymux-agy').write_bytes(b'helper')
                 (bin_dir / 'ymux').write_bytes(b'mach-o with YmuxPhone' if phone else b'mach-o without it')
                 def run(*args, capture=False, check=True, env=None):
                     args = [str(a) for a in args]
@@ -600,7 +596,6 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
                 (root / 'ThirdParty' / name).write_text(name)
             katex_fixture(root)
             bin_dir = root / 'bin'; bin_dir.mkdir()
-            (bin_dir / 'ymux-agy').write_bytes(b'helper')
             (bin_dir / 'ymux').write_bytes(b'mach-o without the phone module')
             def run(*args, capture=False, check=True, env=None):
                 args = [str(a) for a in args]
@@ -618,8 +613,7 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
             builds = [(a, e) for a, e in commands if a[:2] == ['swift', 'build']]
             self.assertTrue(builds)
             signed = [a[-1] for a, _ in commands if a[0] == 'codesign']
-            self.assertTrue(signed[0].endswith('/Contents/MacOS/ymux-agy'))
-            self.assertTrue(signed[1].endswith('.app'))
+            self.assertTrue(signed[0].endswith('.app'))
             for args, env in builds:
                 self.assertEqual(env['YMUX_NO_PHONE'], '1')
                 self.assertEqual(args[args.index('--scratch-path') + 1], d.RELEASE_SCRATCH)

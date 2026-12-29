@@ -40,14 +40,15 @@ struct GoalTabPicker: View {
         let artifactsTitle = labels[0]
         let hasReviews = !labels[1].isEmpty
         let reviewsTitle = labels[1]
-        let shortcuts = "Discussion ⌘2 · Canvas ⌘3 · Artifacts ⌘4 · the goal's first review ⌥⌘4"
+        let shortcuts = [("Discussion", ShortcutAction.focusDiscussion), ("Canvas", .focusCanvas), ("Artifacts", .focusArtifacts), ("the goal's first review", .showReview)]
+            .compactMap { name, action in Shortcuts.keys(action).map { name + " " + $0 } }.joined(separator: " · ")
         let counts = (hasReviews ? [artifactsTitle, reviewsTitle] : [artifactsTitle]).joined(separator: " · ")
         WorkspaceTabPicker(title: "Goal tabs", selection: $tab) {
             ForEach(GoalTab.allCases.filter { $0 != .reviews || hasReviews }, id: \.self) { tab in
                 Text(showsCounts && tab == .artifacts ? artifactsTitle : showsCounts && tab == .reviews ? reviewsTitle : tab.rawValue).tag(tab)
             }
         }
-        .help(showsCounts ? shortcuts : counts + "\n" + shortcuts)
+        .help(showsCounts ? shortcuts : counts + (shortcuts.isEmpty ? "" : "\n" + shortcuts))
     }
 }
 
@@ -174,7 +175,7 @@ struct NextGoalPage: View {
             // The whole page counts as Discussion for focus (the Needs-you panel, find bar).
             .keyboardRegion(.discussion, outline: false)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
-            // ⌘J: the composer takes this goal's reply target and focus, like Reply.
+            // ⇧⌘J: the composer takes this goal's reply target and focus, like Reply.
             .onReceive(NotificationCenter.default.publisher(for: .composerReply)) { note in
                 guard note.object as? String == goalID, workspace.receivesRequests else { return }
                 tab = .discussion; replyRequest += 1
@@ -321,6 +322,9 @@ struct NeedsYouPanel: View {
         // A problem that says what the note says takes the note's place, with its buttons (#295).
         let noteKind = note == nil ? nil : requests.noteKind
         let noteCovered = noteKind.map { kind in problems.contains { $0.kind == kind } } ?? false
+        // The lead's connection warning already has its reason and recovery actions below.
+        let leadWarning = note != nil && note == workspaceView.claudeStartProblems[goal.managerID] &&
+            inputs.contains { $0.id == goal.managerID && $0.provider == .agy }
         let hasRequests = !actions.isEmpty || !inputs.isEmpty || !problems.isEmpty
         if hasRequests || note != nil {
             let tint = theme.attentionPanelOpacity()
@@ -360,10 +364,19 @@ struct NeedsYouPanel: View {
                 }
                 // Many questions or expanded actions scroll inside the panel instead of
                 // pushing the discussion off the page (#109).
+                let inputIDs = Set(inputs.filter { !leadWarning || $0.id != goal.managerID }.map(\.id))
+                let nativeApprovals = workspaceView.attention.filter { inputIDs.contains($0.sessionID) && $0.method == "agy/requestPermission" }
+                let nativeSessionIDs = Set(nativeApprovals.map(\.sessionID))
+                let panelMaxHeight = nativeApprovals.isEmpty ? layout.maxRowsHeight : max(layout.maxRowsHeight, min(360, pageHeight * 0.44))
                 let rows = VStack(alignment: .leading, spacing: layout.rowSpacing) {
-                    ForEach(inputs) { session in
-                        row(icon: "bubble.left.and.exclamationmark.bubble.right", text: workspaceView.agentName(session) + " is asking a question", context: nil, layout: layout) {
-                            Button("Answer") { model.ui.openConversation(session.id) }.attentionProminent(theme)
+                    ForEach(nativeApprovals) { request in
+                        ApprovalCardView(model: model, request: request, showViewAgent: true)
+                    }
+                    ForEach(inputs.filter { (!leadWarning || $0.id != goal.managerID) && !nativeSessionIDs.contains($0.id) }) { session in
+                        let agy = session.provider == .agy
+                        let action = agy ? (workspaceView.claudeStartProblems[session.id] == nil ? " needs tool approval" : " disconnected from ymux") : " is asking a question"
+                        row(icon: "bubble.left.and.exclamationmark.bubble.right", text: workspaceView.agentName(session) + action, context: nil, layout: layout) {
+                            Button(agy ? "View agent" : "Answer") { model.ui.openConversation(session.id) }.attentionProminent(theme)
                         }
                     }
                     let visible = Array(actions.prefix(NeedsYouLayout.listed(actions.count, showAll: showAll)))
@@ -397,15 +410,15 @@ struct NeedsYouPanel: View {
                     }
                 }
                 ScrollView {
-                    rows.padding(.trailing, rowsHeight > layout.maxRowsHeight ? 12 : 0)
+                    rows.padding(.trailing, rowsHeight > panelMaxHeight ? 12 : 0)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(rowsHeight, layout.maxRowsHeight))
+                .frame(height: min(rowsHeight, panelMaxHeight))
                 if let note, !noteCovered {
                     withButtons(HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
-                        Text(note).foregroundStyle(.secondary)
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(leadWarning ? theme.attentionColor : theme.secondaryTextColor)
+                        Text(note).foregroundStyle(leadWarning ? theme.textColor : theme.secondaryTextColor)
                     }) { noteButtons }.font(.callout)
                 }
                 if let error { Text(error).font(.caption).foregroundStyle(theme.dangerColor) }
@@ -435,11 +448,18 @@ struct NeedsYouPanel: View {
     /// What the attention note offers: for a lead whose terminal needs the user, or that isn't
     /// connected, its terminal and Restart lead (#405, #406); otherwise asking for an update.
     @ViewBuilder private var noteButtons: some View {
-        if model.view.leadNeedsTerminal(goal) {
+        if model.view.lostConversationIDs.contains(goal.managerID), let owner = model.view.goalOwner(goal) {
+            if !(model is RemoteHost) {
+                Button("Start New Lead") { AgentActions.startNewLead(model, owner) }
+                    .help("Replaces this lead. The goal's discussion, workers and updates stay.")
+            }
+        } else if model.view.leadNeedsTerminal(goal) {
             Button("Open terminal") { model.ui.openConversation(goal.managerID) }
-            Button("Restart lead") { let id = goal.id; model.ui.perform { try await model.restartGoalLead(id) } }
-                .disabled(model.view.goalOwner(goal).map { model.view.restartingAgents.contains($0.id) } ?? true)
-                .help("Ends the lead agent's process and starts it again on the same conversation. Anything open in its terminal, such as a dialog or text you haven't sent, closes. ymux then sends the messages waiting for it.")
+            if !(model is RemoteHost) {
+                Button("Restart lead") { let id = goal.id; model.ui.perform { try await model.restartGoalLead(id) } }
+                    .disabled(model.view.goalOwner(goal).map { model.view.restartingAgents.contains($0.id) } ?? true)
+                    .help("Ends the lead agent's process and starts it again on the same conversation. Anything open in its terminal, such as a dialog or text you haven't sent, closes. ymux then sends the messages waiting for it.")
+            }
         } else {
             Button("Ask for an update") { run { try model.requestGoalReview(goal.id) } }
                 .disabled(goal.reviewState == "sending")
@@ -534,7 +554,7 @@ struct NeedsYouPanel: View {
     }
     private func run(_ operation: () throws -> Void) { do { try operation(); error = nil } catch { self.error = error.localizedDescription } }
     /// How long the goal has waited and where it is among the goals that need you,
-    /// so after ⌘J you know where you are in the list: "waiting 3h · 4 of 20".
+    /// so after ⇧⌘J you know where you are in the list: "waiting 3h · 4 of 20".
     @ViewBuilder private var queuePlace: some View {
         // Every host's goals share the sidebar's sections, so the place counts them all (#274).
         let rows = RemoteHosts.shared.needsYouRows(fallback: model.projection)
@@ -1103,10 +1123,10 @@ private struct ComposerSendButton: View {
         let agent = target.flatMap { id in workspaceView.session(id) }
         let title = agent?.activeTurn != nil ? "Steer" : "Send"
         Button(title, action: send)
-            .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
+            .keyboardShortcut(focused ? Shortcuts.button(.send) : nil)
             .buttonStyle(.borderedProminent).controlSize(.small)
             .disabled(empty || NextComposer.agentBlocker(model, target: target) != nil)
-            .help(title + " · ⌘↩")
+            .help(Shortcuts.help(title, .send))
     }
 }
 

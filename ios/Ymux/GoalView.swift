@@ -143,9 +143,13 @@ struct GoalView: View {
                         .font(.callout).foregroundStyle(.orange).accessibilityIdentifier("backgroundProblem")
                 }
             }
-            if !goal.humanActions.isEmpty {
+            let approvals = goal.pendingApprovals ?? []
+            if !goal.humanActions.isEmpty || !approvals.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Needs you").font(.headline)
+                    ForEach(approvals) { approval in
+                        PhoneApprovalCard(model: model, approval: approval)
+                    }
                     ForEach(goal.humanActions, id: \.self) { action in
                         VStack(alignment: .leading, spacing: 8) {
                             MentionText(action)
@@ -428,6 +432,113 @@ extension HostClient.Command {
         case .replyToAction(var p): p.text = text; return .replyToAction(p)
         case .messageManager(var p): p.text = text; return .messageManager(p)
         default: return self
+        }
+    }
+}
+
+/// Native approval card shown inside a goal's Needs you section on iPhone.
+struct PhoneApprovalCard: View {
+    let model: AppModel
+    let approval: HostAPI.PendingApproval
+    @State private var sending = false
+    @State private var error: String?
+    @State private var showSimilar = false
+    @State private var selectedPattern = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.shield.fill").foregroundStyle(.orange)
+                Text(approval.agentName).font(.subheadline.weight(.semibold))
+                Text("·").foregroundStyle(.secondary)
+                Text(approval.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+
+            if let cmd = approval.command, !cmd.isEmpty {
+                Text(cmd)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
+            } else if let path = approval.path, !path.isEmpty {
+                Text(path)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
+            } else if !approval.detail.isEmpty {
+                Text(approval.detail).font(.caption.monospaced())
+            }
+
+            if approval.bypassSandbox == true {
+                Label("Runs outside sandbox", systemImage: "exclamationmark.triangle")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
+            if let reason = approval.reason, !reason.isEmpty {
+                Text(reason).font(.caption).foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                Button("Allow once") { respond("allow_once") }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(sending)
+                if approval.supportsRuleBuilder == true, let suggestions = approval.suggestions, !suggestions.isEmpty {
+                    Button(showSimilar ? "Hide rules" : "Allow similar") {
+                        showSimilar.toggle()
+                        if selectedPattern.isEmpty { selectedPattern = suggestions.first?.pattern ?? "" }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(sending)
+                }
+                Button("Deny", role: .destructive) { respond("deny") }
+                    .buttonStyle(.bordered)
+                    .disabled(sending)
+                if sending { ProgressView().controlSize(.small) }
+            }
+
+            if showSimilar, let suggestions = approval.suggestions, !suggestions.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker("Rule", selection: $selectedPattern) {
+                        ForEach(suggestions) { item in
+                            Text("\(item.label): \(item.pattern)").tag(item.pattern)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    if let warn = approval.chainedWarning {
+                        Text(warn).font(.caption2).foregroundStyle(.orange)
+                    }
+                    HStack(spacing: 8) {
+                        Button("This session") { respond("allow_session", rule: selectedPattern) }
+                            .buttonStyle(.bordered)
+                            .disabled(sending || selectedPattern.isEmpty)
+                        Button("Forever") { respond("allow_forever", rule: selectedPattern) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(sending || selectedPattern.isEmpty)
+                    }
+                }
+                .padding(.top, 4)
+            }
+
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("phone-approval-" + approval.id)
+    }
+
+    private func respond(_ decision: String, rule: String? = nil) {
+        sending = true
+        error = nil
+        Task {
+            error = await model.answerApproval(attentionID: approval.id, decision: decision, rule: rule)
+            sending = false
         }
     }
 }

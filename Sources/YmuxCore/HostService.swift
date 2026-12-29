@@ -159,6 +159,7 @@ public struct HostCaller: Sendable, Equatable {
         case appState(HostAPI.AppRef), appSetState(HostAPI.AppSetState), appReload(HostAPI.AppReload)
         case restartInfo, restart(HostAPI.Restart)
         case sessionPrompt(HostAPI.SessionPrompt)
+        case sessionFeed(HostAPI.SessionFeedRequest), sessionInterrupt(HostAPI.SessionInterruptRequest)
         case triggers, decideTrigger(HostAPI.TriggerDecision), runTriggerOnce(HostAPI.TriggerRunOnce)
         // Version 2.
         case workspace, answer(HostAPI.AttentionAnswer), setStarred(HostAPI.GoalStar)
@@ -179,7 +180,7 @@ public struct HostCaller: Sendable, Equatable {
         var onlyReads: Bool {
             switch self {
             case .hello, .subscribe, .goalsList, .goalGet, .discussion, .projects, .models, .attachment, .scheduledGoals, .runningAgents, .triggers,
-                 .manager, .managerList, .managerDiscussion, .managerAttachment, .appState, .restartInfo, .workspace, .reviewAvailability: true
+                 .manager, .managerList, .managerDiscussion, .managerAttachment, .appState, .restartInfo, .workspace, .reviewAvailability, .sessionFeed: true
             default: false
             }
         }
@@ -253,6 +254,8 @@ public struct HostCaller: Sendable, Equatable {
             case .hostRestartInfo: request = .restartInfo
             case .hostRestart: request = .restart(try params(HostAPI.Restart.self))
             case .sessionPrompt: request = .sessionPrompt(try params(HostAPI.SessionPrompt.self))
+            case .sessionFeed: request = .sessionFeed(try params(HostAPI.SessionFeedRequest.self))
+            case .sessionInterrupt: request = .sessionInterrupt(try params(HostAPI.SessionInterruptRequest.self))
             case .triggerList: request = .triggers
             case .triggerDecide: request = .decideTrigger(try params(HostAPI.TriggerDecision.self))
             case .triggerRunOnce: request = .runTriggerOnce(try params(HostAPI.TriggerRunOnce.self))
@@ -322,6 +325,8 @@ public struct HostCaller: Sendable, Equatable {
         case .reviewAvailability(let query):
             return HostAPI.ReviewAvailability(available: model.reviewGuide(query.guideID) != nil)
         case .workspace: return workspaceFeed.workspace()
+        case .sessionFeed(let p): return try await sessionFeed(p)
+        case .sessionInterrupt(let p): return try await sessionInterrupt(p)
         case .answer(let p): return try await workspaceFeed.answer(p)
         case .setStarred(let p): return try workspaceFeed.setStarred(p)
         case .goalsList: return goalsList()
@@ -446,7 +451,7 @@ public struct HostCaller: Sendable, Equatable {
     private func attachTerminal(_ p: HostAPI.TerminalAttach, outbox: HostOutbox) async throws -> HostAPI.TerminalAttached {
         guard let backend = ptyBackend else { throw HostAPI.Failure(.rejected, "This host shows its agents' terminals in its own window") }
         guard let session = model.state.sessions.first(where: { $0.id == p.sessionID && !$0.archived }) else { throw HostAPI.Failure(.notFound, "No such agent") }
-        if session.provider == .agy, !features.contains(HostAPI.Feature.agyHarness.rawValue) { throw HostAPI.Failure(.rejected, "Update this host to attach Antigravity terminals.") }
+        if session.provider == .agy { throw HostAPI.Failure(.rejected, "Antigravity uses the native session feed instead of a remote PTY terminal.") }
         if session.provider == .pi, !features.contains(HostAPI.Feature.piHarness.rawValue) { throw HostAPI.Failure(.rejected, "Update this host to attach Pi terminals.") }
         guard (2...1000).contains(p.columns), (2...1000).contains(p.rows) else { throw HostAPI.Failure(.badRequest, "A terminal is 2 to 1000 columns and rows") }
         if backend.process(session.id) == nil {
@@ -533,6 +538,10 @@ public struct HostCaller: Sendable, Equatable {
         summary.actionChoices = goal.status == "done" ? nil : Self.wireChoices(goal)
         // #396: the goal's agents, for its page; done goals have none at work.
         if goal.status != "done", !withheldFeatures.contains(HostAPI.Feature.sessionPrompt.rawValue) { summary.agents = agentStatuses(goal, agents ?? AgentContext(model)) }
+        if goal.status != "done", !withheldFeatures.contains(HostAPI.Feature.nativeApprovals.rawValue) {
+            let approvals = wirePendingApprovals(goal)
+            if !approvals.isEmpty { summary.pendingApprovals = approvals }
+        }
         summary.busy = s.background ? s.busy : nil
         summary.backgroundProblem = s.backgroundProblem
         summary.closedInBackground = s.closedInBackground ? true : nil
@@ -1049,6 +1058,81 @@ public struct HostCaller: Sendable, Equatable {
         }
         batchDurations.append(ProcessInfo.processInfo.systemUptime - start)
         if batchDurations.count > 1000 { batchDurations.removeFirst(500) }
+    }
+
+    /// Returns the current native timeline snapshot for a protocol-driven session (`session.feed`).
+    private func sessionFeed(_ p: HostAPI.SessionFeedRequest) async throws -> HostAPI.SessionFeedSnapshot {
+        guard let session = model.state.sessions.first(where: { $0.id == p.sessionID }) else {
+            throw HostAPI.Failure(.notFound, "No such agent")
+        }
+        if session.provider == .agy, model.view.attachesTerminalWhenShown(session), model.canStartWork(provider: .agy) {
+            _ = try? await model.ensureAgyACP(session.id)
+        }
+        let state = model.liveOutput.feedState(for: session.id)
+        return HostAPI.SessionFeedSnapshot(
+            sessionID: session.id,
+            revision: state.revision,
+            items: state.items,
+            steps: state.steps.isEmpty ? nil : state.steps,
+            activeStatus: state.activeStatus
+        )
+    }
+
+    /// Interrupts a running agent turn (`session.interrupt`).
+    private func sessionInterrupt(_ p: HostAPI.SessionInterruptRequest) async throws -> HostAPI.CommandResult {
+        _ = try requestID(p.requestID)
+        guard model.state.sessions.contains(where: { $0.id == p.sessionID && !$0.archived }) else {
+            throw HostAPI.Failure(.notFound, "No such agent")
+        }
+        try await model.interrupt(p.sessionID)
+        return HostAPI.CommandResult(outcome: "interrupted", duplicate: false)
+    }
+
+    /// Builds provider-agnostic native approval items for any agent belonging to `goal` (v1 iPhone & v2).
+    private func wirePendingApprovals(_ goal: Goal) -> [HostAPI.PendingApproval] {
+        let inputIDs = Set(model.view.goalInputSessions(goal).map(\.id))
+        guard !inputIDs.isEmpty else { return [] }
+        return model.attention.compactMap { req in
+            guard inputIDs.contains(req.sessionID), req.method == "agy/requestPermission" else { return nil }
+            let agentName = model.view.session(req.sessionID).map { model.view.agentName($0) } ?? "Agent"
+            let rawOptions = (req.params["options"] as? [Object] ?? []).map { opt in
+                HostAPI.PendingApproval.Option(
+                    id: string(opt["id"]),
+                    label: string(opt["label"]),
+                    style: string(opt["style"]).isEmpty ? "secondary" : string(opt["style"])
+                )
+            }
+            let rawSuggestions = (req.params["suggestions"] as? [Object] ?? []).map { sug in
+                HostAPI.PendingApproval.RuleSuggestion(
+                    id: string(sug["id"]),
+                    label: string(sug["label"]),
+                    pattern: string(sug["pattern"])
+                )
+            }
+            let cmd = string(req.params["command"])
+            let path = string(req.params["path"])
+            let reason = string(req.params["reason"])
+            let warning = string(req.params["chainedWarning"])
+            return HostAPI.PendingApproval(
+                id: req.id,
+                sessionID: req.sessionID,
+                agentName: agentName,
+                method: req.method,
+                title: string(req.params["toolTitle"]).isEmpty ? req.title : string(req.params["toolTitle"]),
+                detail: string(req.params["tool"]),
+                command: cmd.isEmpty ? nil : cmd,
+                path: path.isEmpty ? nil : path,
+                bypassSandbox: req.params["bypassSandbox"] as? Bool,
+                reason: reason.isEmpty ? nil : reason,
+                supportsRuleBuilder: req.params["supportsRuleBuilder"] as? Bool,
+                suggestions: rawSuggestions.isEmpty ? nil : rawSuggestions,
+                chainedWarning: warning.isEmpty ? nil : warning,
+                options: rawOptions.isEmpty ? [
+                    .init(id: "allow_once", label: "Allow once", style: "primary"),
+                    .init(id: "deny", label: "Deny", style: "destructive")
+                ] : rawOptions
+            )
+        }
     }
 
     func send<Message: Encodable & Sendable>(_ message: Message) {

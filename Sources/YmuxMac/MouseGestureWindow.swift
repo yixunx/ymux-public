@@ -2,6 +2,15 @@ import AppKit
 
 /// Lets focus-dependent layout wait out a mouse gesture without changing its event routing.
 public final class MouseGestureWindow: NSWindow {
+    /// Let AppKit continue to the main menu before a focused web view can
+    /// claim a workspace shortcut for asynchronous handling.
+    public var prefersMainMenu: ((NSEvent) -> Bool)?
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if attachedSheet == nil, prefersMainMenu?(event) == true { return false }
+        return super.performKeyEquivalent(with: event)
+    }
+
     private struct Press {
         let button: Int
         let timestamp: TimeInterval

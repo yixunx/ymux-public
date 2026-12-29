@@ -8,7 +8,7 @@ import YmuxMac
 /// the current goal and agent in `validateCommand(_:)`.
 enum MenuCommand: String {
     case focusSidebar, focusDiscussion, focusCanvas, focusArtifacts, focusAgent, focusReply
-    case nextNeedsYou, previousNeedsYou, inboxToggle, inboxSnooze, back, forward, goTo, openGoalManager, newManagerConversation, newGoalOptions
+    case nextSidebarItem, previousSidebarItem, nextNeedsYou, previousNeedsYou, inboxToggle, inboxSnooze, back, forward, goTo, openGoalManager, newManagerConversation, closeManagerConversation, newGoalOptions
     case toggleGoalDone, chooseReplyTarget, completeReplyTarget, askAside, requestUpdate, showLead
     case rename, toggleReviewHidden, snoozePreset, snoozeCustom, resume, projects, moveUnder, changeIcon, moveUp, moveDown, newGoalInProject, openGoalInObsidian
     case interrupt, previousTab, nextTab, details, inbox, changeModel, togglePin
@@ -19,9 +19,8 @@ enum MenuCommand: String {
 }
 
 extension AppDelegate {
-    private func item(_ title: String, _ command: MenuCommand, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = [.command]) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: #selector(runCommand(_:)), keyEquivalent: key)
-        item.keyEquivalentModifierMask = modifiers
+    private func item(_ title: String, _ command: MenuCommand) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(runCommand(_:)), keyEquivalent: "")
         item.target = self
         item.identifier = NSUserInterfaceItemIdentifier(command.rawValue)
         return item
@@ -33,10 +32,14 @@ extension AppDelegate {
         parent.submenu = menu
         return parent
     }
-    private func key(_ scalar: Int) -> String { String(UnicodeScalar(UInt16(scalar)).map(Character.init) ?? " ") }
-
     func installMenu() {
+        installMenu { [weak self] in (NSApp.keyWindow, self?.workspaces ?? []) }
+    }
+
+    func installMenu(windowContext: @escaping () -> (key: NSWindow?, workspaces: [WorkspaceWindow])) {
         let main = MainMenu(); NSApp.mainMenu = main
+        // Every item whose shortcut the user can change (#519); `sync` gives each its keys.
+        var shortcuts: [(item: NSMenuItem, action: ShortcutAction)] = []
         func top(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
             let parent = NSMenuItem(); main.addItem(parent)
             let menu = NSMenu(title: title); parent.submenu = menu
@@ -44,7 +47,7 @@ extension AppDelegate {
             return menu
         }
         let about = NSMenuItem(title: "About \(AppVersion.name)", action: #selector(showAbout), keyEquivalent: ""); about.target = self
-        let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ","); settings.target = self
+        let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings as () -> Void), keyEquivalent: ","); settings.target = self
         _ = top(AppVersion.name, [about, settings, .separator(), NSMenuItem(title: "Quit ymux", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")])
 
         let edit = top("Edit", [])
@@ -60,50 +63,54 @@ extension AppDelegate {
         edit.addItem(withTitle: "Find Next", action: #selector(EmbeddedTerminalView.findNextInTerminal(_:)), keyEquivalent: "g")
         edit.addItem(withTitle: "Find Previous", action: #selector(EmbeddedTerminalView.findPreviousInTerminal(_:)), keyEquivalent: "g").keyEquivalentModifierMask = [.command, .shift]
 
-        // View. ⌥⌘1–⌥⌘3 are the original tab shortcuts, kept as aliases of ⌘2–⌘4.
-        let zoomInEquals = item("Zoom In", .zoomIn, "=")
+        // View. Its Discussion, Canvas and Artifacts are second shortcuts for Go's (⌥⌘1–⌥⌘3 and ⌘2–⌘4).
+        let zoomInEquals = item("Zoom In", .zoomIn)
+        shortcuts.append((zoomInEquals, .zoomInEquals))
         zoomInEquals.isHidden = true; zoomInEquals.allowsKeyEquivalentWhenHidden = true
         _ = top("View", [
-            item("Hide Sidebar", .toggleSidebar, "s", [.command, .control]),
-            item("Hide Agent Panel", .toggleInspector, "i", [.command, .option]),
+            item("Hide Sidebar", .toggleSidebar),
+            item("Hide Agent Panel", .toggleInspector),
             // Also the sidebar toolbar's grouping menu (#290).
             submenu("Group Goals By", [item("Status", .groupByStatus), item("Project", .groupByProject)]),
             .separator(),
-            item("Discussion", .showDiscussion, "1", [.command, .option]),
-            item("Canvas", .showCanvas, "2", [.command, .option]),
-            item("Artifacts", .showArtifacts, "3", [.command, .option]),
-            item("Review", .showReview, "4", [.command, .option]),
+            item("Discussion", .showDiscussion),
+            item("Canvas", .showCanvas),
+            item("Artifacts", .showArtifacts),
+            item("Review", .showReview),
             .separator(),
-            item("Zoom In", .zoomIn, "+"), zoomInEquals,
-            item("Zoom Out", .zoomOut, "-"),
-            item("Fit Canvas to Window", .zoomFit, "0"),
+            item("Zoom In", .zoomIn), zoomInEquals,
+            item("Zoom Out", .zoomOut),
+            item("Fit Canvas to Window", .zoomFit),
         ])
 
-        let nextNeedsYou = item("Next Thing That Needs You", .nextNeedsYou, "j")
-        let previousNeedsYou = item("Previous Thing That Needs You", .previousNeedsYou, "j", [.command, .shift])
+        let nextNeedsYou = item("Next Thing That Needs You", .nextNeedsYou)
+        let previousNeedsYou = item("Previous Thing That Needs You", .previousNeedsYou)
         let nextGoal = item("Next Goal", .nextNeedsYou)
-        let previousGoal = item("Previous Goal", .previousNeedsYou, "b")
+        let previousGoal = item("Previous Goal", .previousNeedsYou)
+        shortcuts += [(nextGoal, .inboxNextGoal), (previousGoal, .inboxPreviousGoal)]
         // Keep the original menu equivalents as aliases while Inbox shows the new ones.
         nextNeedsYou.allowsKeyEquivalentWhenHidden = true
         previousNeedsYou.allowsKeyEquivalentWhenHidden = true
         _ = top("Go", [
-            item("Sidebar", .focusSidebar, "1"),
-            item("Discussion", .focusDiscussion, "2"),
-            item("Canvas", .focusCanvas, "3"),
-            item("Artifacts", .focusArtifacts, "4"),
-            item("Agent", .focusAgent, "5"),
-            item("Reply", .focusReply, "r"),
+            item("Sidebar", .focusSidebar),
+            item("Discussion", .focusDiscussion),
+            item("Canvas", .focusCanvas),
+            item("Artifacts", .focusArtifacts),
+            item("Agent", .focusAgent),
+            item("Reply", .focusReply),
             .separator(),
+            item("Next Sidebar Item", .nextSidebarItem),
+            item("Previous Sidebar Item", .previousSidebarItem),
             nextGoal, previousGoal, nextNeedsYou, previousNeedsYou,
-            item("Inbox", .inboxToggle, "i", [.command, .shift]),
-            item("Snooze Inbox Item…", .inboxSnooze, "s", [.command, .shift]),
+            item("Inbox", .inboxToggle),
+            item("Snooze Inbox Item…", .inboxSnooze),
             .separator(),
-            item("Back", .back, "["),
-            item("Forward", .forward, "]"),
+            item("Back", .back),
+            item("Forward", .forward),
             .separator(),
-            item("Go to Goal, Project, Agent or Page…", .goTo, "p"),
+            item("Go to Goal, Project, Agent or Page…", .goTo),
             .separator(),
-            item("New Goal Options", .newGoalOptions, "\t", [.control]),
+            item("New Goal Options", .newGoalOptions),
         ])
 
         // Snooze ▸ lists the common times when it opens (#331); Resume Now replaces it on a snoozed goal.
@@ -114,11 +121,11 @@ extension AppDelegate {
         let artifactsMenu = NSMenu(title: "Artifacts"); artifactsMenu.delegate = self; artifacts.submenu = artifactsMenu
         self.artifactsMenu = artifactsMenu
         _ = top("Goal", [
-            item("Mark Goal as Done", .toggleGoalDone, "d", [.command, .shift]),
+            item("Mark Goal as Done", .toggleGoalDone),
             item("Reply to a Request…", .chooseReplyTarget),
-            item("Mark Request Done", .completeReplyTarget, "d"),
+            item("Mark Request Done", .completeReplyTarget),
             .separator(),
-            item("Ask Aside", .askAside, "k", [.command, .shift]),
+            item("Ask Aside", .askAside),
             item("Ask for an Update", .requestUpdate),
             item("Show Lead Agent", .showLead),
             item("Open in Obsidian", .openGoalInObsidian),
@@ -133,8 +140,8 @@ extension AppDelegate {
             item("Move Under Another Goal…", .moveUnder),
             item("Change Icon…", .changeIcon),
             .separator(),
-            item("Move Up", .moveUp, key(NSUpArrowFunctionKey), [.command, .option]),
-            item("Move Down", .moveDown, key(NSDownArrowFunctionKey), [.command, .option]),
+            item("Move Up", .moveUp),
+            item("Move Down", .moveDown),
             .separator(),
             item("New Goal in This Project", .newGoalInProject),
         ])
@@ -143,9 +150,9 @@ extension AppDelegate {
         let reportsToMenu = NSMenu(title: "Reports To"); reportsToMenu.delegate = self; reportsTo.submenu = reportsToMenu
         self.reportsToMenu = reportsToMenu
         _ = top("Agent", [
-            item("Interrupt", .interrupt, "."),
-            item("Previous Agent Tab", .previousTab, "[", [.command, .shift]),
-            item("Next Agent Tab", .nextTab, "]", [.command, .shift]),
+            item("Interrupt", .interrupt),
+            item("Previous Agent Tab", .previousTab),
+            item("Next Agent Tab", .nextTab),
             .separator(),
             item("Details…", .details),
             item("Inbox…", .inbox),
@@ -166,37 +173,97 @@ extension AppDelegate {
         ])
 
         let workspace = top("Workspace", [])
-        let createGoal = workspace.addItem(withTitle: "New goal…", action: #selector(newGoal), keyEquivalent: "n"); createGoal.target = self
-        // Update when the active window or its mode changes, even if the menu never opens.
-        updateInboxMenu = { active in
-            nextGoal.isHidden = !active
-            previousGoal.isHidden = !active
-            nextNeedsYou.isHidden = active
-            previousNeedsYou.isHidden = active
-            // AppKit treats the same key equivalent on a hidden item as a conflict too.
-            nextGoal.keyEquivalent = ""
-            createGoal.keyEquivalentModifierMask = active ? [.command, .option] : [.command]
-            createGoal.keyEquivalent = "n"
-            if active { nextGoal.keyEquivalent = "n" }
-        }
-        workspace.addItem(item("New Goal Manager Conversation", .newManagerConversation, "t"))
-        workspace.addItem(item("Open Goal manager", .openGoalManager, "g", [.command, .option]))
-        for (title, action) in [("Show Goal manager in panel", #selector(showManager)), ("Reconnect Codex", #selector(reconnectCodex)), ("New manager…", #selector(newManager)), ("New worker…", #selector(newWorker))] {
+        let createGoal = workspace.addItem(withTitle: "New goal…", action: #selector(newGoal), keyEquivalent: ""); createGoal.target = self
+        workspace.addItem(item("New Goal Manager Conversation", .newManagerConversation))
+        let closeConversation = item("Close Goal Manager Conversation", .closeManagerConversation)
+        workspace.addItem(closeConversation)
+        workspace.addItem(item("Open Goal manager", .openGoalManager))
+        // The Goal manager opens in the agent panel, beside the page (#398).
+        for (title, action, shortcut) in [("Show Goal manager in panel", #selector(showManager), ShortcutAction.showManager), ("Reconnect Codex", #selector(reconnectCodex), .reconnectCodex),
+                                          ("New manager…", #selector(newManager), .newManager), ("New worker…", #selector(newWorker), .newWorker)] {
             let item = workspace.addItem(withTitle: title, action: action, keyEquivalent: ""); item.target = self
-            // In the agent panel, beside the page (#398).
-            if action == #selector(showManager) { item.keyEquivalent = "m"; item.keyEquivalentModifierMask = [.command, .shift] }
+            shortcuts.append((item, shortcut))
         }
 
         let windows = top("Window", [])
         NSApp.windowsMenu = windows
-        // ⌘1 (Go → Sidebar) also brings the workspace forward.
+        // Go → Sidebar also brings the workspace forward.
         let show = windows.addItem(withTitle: "Show workspace", action: #selector(showWorkspace), keyEquivalent: ""); show.target = self
-        let another = windows.addItem(withTitle: "New Window", action: #selector(newWindow), keyEquivalent: "N"); another.target = self
-        windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windows.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let another = windows.addItem(withTitle: "New Window", action: #selector(newWindow), keyEquivalent: ""); another.target = self
+        let minimize = windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "")
+        let closeWindow = windows.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "")
+        windows.delegate = self
+        shortcuts += [(show, .showWorkspace), (another, .newWindow), (minimize, .minimizeWindow), (closeWindow, .closeWindow)]
 
         // A Help menu turns on macOS menu search (⇧⌘/).
-        NSApp.helpMenu = top("Help", [item("Keyboard Shortcuts", .shortcuts, "/")])
+        NSApp.helpMenu = top("Help", [item("Keyboard Shortcuts…", .shortcuts)])
+
+        // The rest are commands with the action's name. AppKit names other items after their selector, which can
+        // look like an action too.
+        func addCommands(_ menu: NSMenu) {
+            for item in menu.items {
+                if let submenu = item.submenu { addCommands(submenu) }
+                guard item.action == #selector(runCommand(_:)), let id = item.identifier?.rawValue, let action = ShortcutAction(rawValue: id), !shortcuts.contains(where: { $0.item === item }), item !== nextGoal, item !== previousGoal else { continue }
+                shortcuts.append((item, action))
+            }
+        }
+        addCommands(main)
+        // Their items hide when they don't apply, which AppKit would take for not having a key yet.
+        for (item, action) in shortcuts where action == .resume || action == .toggleReviewHidden { item.allowsKeyEquivalentWhenHidden = true }
+
+        // Two actions can have the same keys when they're for different places, as ⌘N is New goal and, in
+        // Inbox, Next Goal. AppKit runs the first item it finds with the keys, even one that's hidden or
+        // disabled, so only the action for where you are holds them.
+        var inInbox = false, onClosablePage = false
+        let sync = {
+            var taken: Set<KeyCombo> = []
+            func give(_ item: NSMenuItem, _ combo: KeyCombo?) {
+                let free = combo.map { taken.insert($0.canonical).inserted } ?? true
+                item.setShortcut(free ? combo : nil)
+            }
+            func applies(_ action: ShortcutAction) -> Bool {
+                switch action.scope {
+                case .inbox: inInbox
+                case .outsideInbox: !inInbox
+                case .managerPage: onClosablePage
+                case .otherWindows: !onClosablePage
+                default: true
+                }
+            }
+            let now = Shortcuts.shared.overrides
+            for (item, action) in shortcuts where applies(action) { give(item, now.combo(action)) }
+            give(createGoal, now.combo(inInbox ? .inboxNewGoal : .newGoal))
+            for (item, action) in shortcuts where !applies(action) { give(item, item === nextGoal || item === previousGoal ? nil : now.combo(action)) }
+        }
+        shortcutObserver = NotificationCenter.default.addObserver(forName: .shortcutsChanged, object: nil, queue: nil) { _ in MainActor.assumeIsolated { sync() } }
+        // Update when the active window or its mode changes, even if the menu never opens.
+        updateInboxMenu = { active in
+            inInbox = active
+            nextGoal.isHidden = !active
+            previousGoal.isHidden = !active
+            nextNeedsYou.isHidden = active
+            previousNeedsYou.isHidden = active
+            sync()
+        }
+        // AppKit validates Workspace before matching a key, but opening Window alone
+        // doesn't validate Workspace. Both paths must move ⌘W, even away from a
+        // disabled item, before AppKit looks it up.
+        updateCloseMenu = { [weak self] in
+            let (key, workspaces) = windowContext()
+            let id = self?.closableManagerID(in: key, workspaces: workspaces)
+            if onClosablePage != (id != nil) { onClosablePage = id != nil; sync() }
+            if closeConversation.isEnabled != (id != nil) { closeConversation.isEnabled = id != nil }
+            return id
+        }
+        _ = updateCloseMenu?()
+    }
+
+    private func closableManagerID(in keyWindow: NSWindow?, workspaces: [WorkspaceWindow]) -> String? {
+        guard let keyWindow, keyWindow.attachedSheet == nil,
+              let workspace = workspaces.first(where: { $0.window === keyWindow }),
+              let page = workspace.commands.destination, page.isManager,
+              let model, model.view.goalManagers.count > 1 else { return nil }
+        return model.view.goalManager(page.managerID)?.id
     }
 
     // MARK: Running and validating commands
@@ -226,6 +293,8 @@ extension AppDelegate {
         case .showReview: commands.send(.focus(.review))
         case .focusAgent: commands.send(.focus(.agent))
         case .focusReply: commands.send(.focus(.reply))
+        case .nextSidebarItem, .previousSidebarItem:
+            if !commands.inbox.active { commands.sidebarMemory.controller?.arrow(down: command == .nextSidebarItem) }
         case .nextNeedsYou: commands.send(.needsYou(forward: true))
         case .previousNeedsYou: commands.send(.needsYou(forward: false))
         case .inboxToggle: commands.send(.inboxToggle)
@@ -234,6 +303,8 @@ extension AppDelegate {
         case .forward: commands.send(.history(forward: true))
         case .goTo: showQuickSwitcher()
         case .newManagerConversation: commands.send(.newManagerConversation)
+        case .closeManagerConversation:
+            if let id = updateCloseMenu?() { model.ui.perform { try await model.closeManagerConversation(id) } }
         case .openGoalManager: commands.send(.goalManagerPage)
         case .newGoalOptions: NotificationCenter.default.post(name: .newGoalOptions, object: nil)
         case .toggleGoalDone:
@@ -298,7 +369,7 @@ extension AppDelegate {
         case .groupByStatus, .groupByProject:
             if !commands.sidebarShown { commands.send(.toggleSidebar) }
             UserDefaults.standard.set((command == .groupByProject ? SidebarGrouping.project : .status).rawValue, forKey: SidebarGrouping.key)
-        case .shortcuts: KeyboardShortcutsPanel.shared.show(appearance: model.view.state.settings.workspaceTheme.appearance)
+        case .shortcuts: showSettings(.shortcuts)
         }
     }
 
@@ -313,6 +384,7 @@ extension AppDelegate {
     func validateCommand(_ item: NSMenuItem) -> Bool {
         guard let raw = item.identifier?.rawValue, let command = MenuCommand(rawValue: raw), let model else { return false }
         if command == .shortcuts { return true }
+        if command == .closeManagerConversation { return updateCloseMenu?() != nil }
         // Snooze ▸ has no action of its own, so it's shown and enabled with Resume Now (#331):
         // one or the other, and Snooze only on an open goal.
         if command == .resume, let parent = snoozeMenu?.supermenu?.items.first(where: { $0.submenu === snoozeMenu }) {
@@ -333,6 +405,7 @@ extension AppDelegate {
             if let goal { return goal.status != "done" }
             // Quick chat always has a composer, even before its first session (#345).
             return commands.destination == .quickChat || (commands.destination?.isManager == true && model.view.topManager != nil)
+        case .nextSidebarItem, .previousSidebarItem: return !commands.inbox.active && commands.sidebarMemory.controller != nil
         case .nextNeedsYou:
             item.title = commands.inbox.isPaused ? "Back to Inbox Item" : commands.inbox.active ? "Next Goal" : "Next Thing That Needs You"
             return commands.inbox.active || RemoteHosts.shared.hasNeedsYouItems(local: model.view)
@@ -419,13 +492,14 @@ extension AppDelegate {
             let current = SidebarGrouping(rawValue: UserDefaults.standard.string(forKey: SidebarGrouping.key) ?? "") ?? .status
             item.state = (current == .project) == (command == .groupByProject) ? .on : .off
             return true
-        case .shortcuts: return true
+        case .shortcuts, .closeManagerConversation: return true
         }
     }
 
     // MARK: Submenus that list the current goal's artifacts, snooze times and the agent's managers
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === NSApp.windowsMenu { _ = updateCloseMenu?(); return }
         menu.removeAllItems()
         guard let model else { return }
         if menu === snoozeMenu {
@@ -471,62 +545,5 @@ extension AppDelegate {
         guard let model, let agent = currentAgent, let id = sender.representedObject as? String,
               let manager = model.view.session(id) else { return }
         AgentActions.assign(model, agent, to: manager)
-    }
-}
-
-/// Help → Keyboard Shortcuts (⌘/): a plain list of the workspace's keys.
-@MainActor final class KeyboardShortcutsPanel {
-    static let shared = KeyboardShortcutsPanel()
-    private var panel: NSPanel?
-    static let sections: [(String, [(String, String)])] = [
-        ("Go", [("⌘1", "Sidebar (also brings the window forward)"), ("⌘2 · ⌥⌘1", "Discussion"), ("⌘3 · ⌥⌘2", "Canvas (Overview outside a goal)"), ("⌘4 · ⌥⌘3", "Artifacts"), ("⌥⌘4", "The goal's first review"), ("⌘5", "Agent terminal"), ("⌘R", "Reply box, answering the goal's first request"),
-                ("⌘J · ⇧⌘J", "Next / previous thing that needs you"), ("⌘[ · ⌘] · ⌘← · ⌘→", "Back / forward through goals, tabs, reviews and their steps (⌘← ⌘→ not while typing)"), ("⌘P", "Go to a goal, project, agent or page"), ("⌘T", "New Goal Manager Conversation"), ("⌥⌘G", "Open the most recently used Goal manager conversation")]),
-        ("New goal", [("⌃Tab", "Between the title or context and the Project / Model / Next-action chips"), ("Tab · ⇧Tab · ← →", "Next / previous chip"),
-                      ("↩ · Space · ↓", "Open the chip's picker or menu"), ("Esc", "Back to the text"), ("Tab · ⇧Tab", "From Next action into \"What do you need to do first?\" and back"), ("⌘↩", "Create")]),
-        ("Goal", [("⇧⌘D", "Mark goal done / reopen"), ("⌘D", "Mark the reply's request done"), ("⇧⌘K", "Ask aside"), ("⌥⌘↑ · ⌥⌘↓", "Move goal up / down (sidebar focused)"), ("⌘N", "New goal outside Inbox")]),
-        ("Reply box", [("⌘↩", "Send"), ("⌥⇧⌘V", "Paste as text, even for a long paste"), ("⌘R", "Answer the next request, then none, then the first again"), ("Esc", "Back to where you were; the draft stays"), ("⌘J", "Next request, keeping this draft")]),
-        ("Inbox", [("⇧⌘I", "One goal at a time: everything it needs from you, next to its page; again to leave it"), ("⌘N · ⌘J", "Next goal; one with something open goes to the end of the queue"), ("⌘B · ⇧⌘J", "Previous goal, including handled ones"), ("⌘N · ⌘B · ⌘J · ⇧⌘J", "On another goal or page: back to the Inbox item that was paused"), ("⌘[ · ⌘←", "Back through visited pages and cards, then leave Inbox"), ("⌘] · ⌘→", "Forward through Inbox history while Inbox is open"), ("⌘D", "Done, with Undo for a few seconds, then the goal's next request; of several reviews, approves the one on the page"), ("⌘1, then ↑ ↓ · ↩", "Choose one of the goal's requests, or of a request's reviews"),
-                   ("⇧⌘S", "Snooze its goal"), ("⌥⌘N", "New goal in the agent panel, a side goal of the item's goal"), ("⌥⌘O", "Open the goal you just made from the item"), ("⌃⌘S", "Collapse the card to a bar, or bring it back"), ("Esc", "Leave Inbox mode (not while typing)")]),
-        ("Review", ReviewShortcuts.list.filter { $0.0 != "⌥⌘4" }),
-        ("Agent", [("⌘.", "Interrupt"), ("⇧⌘M", "Show Goal manager in the panel beside this page (Esc to return)"), ("⇧⌘[ · ⇧⌘]", "Previous / next agent tab"), ("↑ ↓ · ↩", "Choose and submit an agent's question or approval")]),
-        ("Window", [("⇧⌘N", "New window (also in the Dock icon's menu)")]),
-        ("View", [("⌃⌘S", "Show or hide the sidebar"), ("⌥⌘I", "Show or hide the agent panel"), ("⌘+ · ⌘− · ⌘0", "Zoom the canvas in, out, to fit")]),
-        ("Help", [("⇧⌘/", "Search the menus"), ("⌘/", "This list")]),
-    ]
-    /// `appearance` is the workspace theme's, so the list matches the window (#213).
-    func show(appearance: NSAppearance?) {
-        let presentation: WindowPresentation = NSApp.isActive ? .userInitiated : .automatic
-        if let panel { panel.appearance = appearance; presentation.show(panel); return }
-        let panel = AuxiliaryPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 640), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        panel.title = "Keyboard Shortcuts"; panel.isReleasedWhenClosed = false
-        panel.appearance = appearance
-        panel.contentView = NSHostingView(rootView: KeyboardShortcutsList { [weak panel] in panel?.close() })
-        panel.center(); self.panel = panel
-        presentation.show(panel)
-    }
-}
-private struct KeyboardShortcutsList: View {
-    let close: () -> Void
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(KeyboardShortcutsPanel.sections, id: \.0) { section in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(section.0).font(.headline)
-                            ForEach(section.1, id: \.0) { row in
-                                HStack(alignment: .firstTextBaseline) {
-                                    Text(row.0).font(.body.monospaced()).frame(width: 170, alignment: .leading)
-                                    Text(row.1).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Divider()
-            HStack { Text("Every action is also in the menu bar; ⇧⌘/ searches it.").font(.caption).foregroundStyle(.secondary); Spacer(); Button("Done", action: close).keyboardShortcut(.defaultAction) }.padding(12)
-        }
-        .background { Button("", action: close).keyboardShortcut(.cancelAction).hidden() }
     }
 }

@@ -36,7 +36,7 @@ remote_sum="$(remote 'mkdir -p "$HOME/.local/bin" && cat > "$HOME/.local/bin/ymu
 # A rename: a running ymuxd keeps the file it started from.
 remote 'mv -f "$HOME/.local/bin/ymuxd.new" "$HOME/.local/bin/ymuxd" && "$HOME/.local/bin/ymuxd" version'
 
-# The same host-side runner as Settings → Remote hosts → Update ymuxd. Hook
+# The same host-side runner as Settings → Remote Hosts → Update ymuxd. Hook
 # failure is reported by the runner and must not prevent starting the new ymuxd.
 if remote '"$HOME/.local/bin/ymuxd" update-agents'; then
     :

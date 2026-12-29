@@ -4,14 +4,7 @@ import XCTest
 final class KeyboardNavigationTests: XCTestCase {
     // MARK: Back / forward gestures (#190)
 
-    func testCommandArrowsAndMouseButtonsGoBackAndForward() {
-        XCTAssertEqual(BackForwardGesture.key(code: 123, command: true, otherModifiers: false), false)
-        XCTAssertEqual(BackForwardGesture.key(code: 124, command: true, otherModifiers: false), true)
-        // Plain arrows, ⌥⌘/⇧⌘ arrows (select to line start, …) and other ⌘ keys aren't navigation.
-        XCTAssertNil(BackForwardGesture.key(code: 123, command: false, otherModifiers: false))
-        XCTAssertNil(BackForwardGesture.key(code: 124, command: true, otherModifiers: true))
-        XCTAssertNil(BackForwardGesture.key(code: 126, command: true, otherModifiers: false))
-        XCTAssertNil(BackForwardGesture.key(code: 33, command: true, otherModifiers: false))
+    func testMouseButtonsGoBackAndForward() {
         XCTAssertEqual(BackForwardGesture.mouseButton(3), false)
         XCTAssertEqual(BackForwardGesture.mouseButton(4), true)
         XCTAssertNil(BackForwardGesture.mouseButton(2))
@@ -25,13 +18,13 @@ final class KeyboardNavigationTests: XCTestCase {
         XCTAssertNil(BackForwardGesture.swipe(deltaX: 0))
     }
 
-    // MARK: ⌘J
+    // MARK: ⇧⌘J
 
     private func item(_ key: String, _ seconds: TimeInterval) -> NeedsYouItem {
         NeedsYouItem(kind: .action(goalID: key, action: "act"), date: Date(timeIntervalSince1970: seconds))
     }
 
-    /// ⌘J goes down the sidebar's rows, one goal at a time, at each goal's oldest
+    /// ⇧⌘J goes down the sidebar's rows, one goal at a time, at each goal's oldest
     /// request; questions outside any goal first, goals not in the rows last.
     func testNeedsYouStopsFollowTheSidebarRows() {
         let question = NeedsYouItem(kind: .attention(sessionID: "loose", attentionID: "1"), date: Date(timeIntervalSince1970: 50))
@@ -58,7 +51,7 @@ final class KeyboardNavigationTests: XCTestCase {
     }
 
     func testAnsweredGoalStillMovesToTheNextOne() {
-        // You answered b, so it left the list; ⌘J continues below where it was.
+        // You answered b, so it left the list; ⇧⌘J continues below where it was.
         let before = ["a", "b", "c", "d"]
         XCTAssertEqual(NeedsYouCycle.step(["a", "c", "d"], anchor: "b", previous: before), 1)
         XCTAssertEqual(NeedsYouCycle.step(["a", "c", "d"], anchor: "b", previous: before, forward: false), 0)

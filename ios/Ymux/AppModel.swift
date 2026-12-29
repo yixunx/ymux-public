@@ -482,6 +482,21 @@ import YmuxProtocol
         catch { return .noAnswer }
     }
 
+    /// Answers a native approval request surfaced on a goal (`attention.answer`).
+    func answerApproval(attentionID: String, decision: String, rule: String? = nil) async -> String? {
+        guard connection == .connected else { return "Connect to your Mac to respond." }
+        var body: [String: HostAPI.JSONValue] = ["decision": .string(decision)]
+        if let rule, !rule.isEmpty { body["rule"] = .string(rule) }
+        do {
+            _ = try await client.answerAttention(attentionID: attentionID, response: .object(body))
+            return nil
+        } catch let failure as HostAPI.Failure {
+            return failure.message
+        } catch {
+            return "Could not reach your Mac. Try again."
+        }
+    }
+
     // MARK: Restarting the Mac's ymux (#289)
 
     /// What restarting ymux on the Mac would do now. Nil for a Mac that can't (or offline).

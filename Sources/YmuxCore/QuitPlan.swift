@@ -31,7 +31,7 @@ public struct QuitPlan: Equatable, Sendable {
     ///   - subagentsOnly: how many of `working` have ended their own turn but not a Codex subagent's (#462).
     ///   - remoteHosts: whether any remote host is set up.
     public init(working: [AgentProvider], open: [AgentProvider], codexConnected: Bool, forRemoteGoals: Int = 0, subagentsOnly: Int = 0, remoteHosts: Bool = false) {
-        interrupt = open.contains(where: \.terminalHosted) || (codexConnected && open.contains(.codex))
+        interrupt = open.contains(where: { $0 != .codex }) || (codexConnected && open.contains(.codex))
         let total = working.count, codex = working.filter { $0 == .codex }.count, claude = working.filter { $0 == .claude }.count, pi = working.filter { $0 == .pi }.count
         guard total > 0 else { question = nil; return }
         var notes = ""

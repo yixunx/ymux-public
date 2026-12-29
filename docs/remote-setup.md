@@ -50,7 +50,7 @@ Check it with `coder ssh <workspace> -- 'bash -lc env' | grep -i proxy`. A chang
 
 ## 5. Add the host in ymux
 
-ymux → Settings → Remote hosts → **Add Remote Host…**:
+ymux → Settings → Remote Hosts → **Add Remote Host…**:
 
 - **Name**: what the sidebar shows, for example `Work Coder`.
 - **Connect command**: `coder ssh <workspace> -- '~/.local/bin/ymuxd' connect`, with your workspace's name. Keep the quotes around `~/.local/bin/ymuxd`: without them the Mac's shell would turn `~` into the Mac's home folder. The editor warns about an unquoted one.
@@ -89,7 +89,7 @@ npm install --global --prefix "$HOME/.local/share/pi-agent" @earendil-works/pi-c
 
 After adding a model to a host's CLI configuration (for example `~/.pi/agent/models.json`), use **Settings → Models → Refresh capabilities** on the Mac. It refreshes the Mac first, then all connected hosts whose ymuxd supports model refresh, in parallel. The button stays on **Loading…** until those requests finish or time out. Results name each host, including offline hosts, older ymuxd versions that need updating, and failures; one host's failure does not stop the others.
 
-To refresh just one host, use **Settings → Remote hosts → Refresh models** in its row. This only reloads the host's models: it does not copy ymuxd, run `update-agents`, restart the daemon, or ask for confirmation. Enable the desired model and effort in **Settings → Models** as well: a host offers a Pi choice only when its own catalog contains it and the Mac enables it. Host-only Pi models appear with the host's name and start disabled.
+To refresh just one host, use **Settings → Remote Hosts → Refresh models** in its row. This only reloads the host's models: it does not copy ymuxd, run `update-agents`, restart the daemon, or ask for confirmation. Enable the desired model and effort in **Settings → Models** as well: a host offers a Pi choice only when its own catalog contains it and the Mac enables it. Host-only Pi models appear with the host's name and start disabled.
 
 A running agent keeps the model list it received when it started. Refreshing the catalog makes the new choices available to agents started afterwards; start a new agent to give it the refreshed list. If a model comes from an environment variable, ymuxd must already have that variable in its environment; refresh does not reload a running daemon's environment.
 
@@ -110,7 +110,7 @@ Add it to your dotfiles' install script (Coder runs it each time the workspace s
 3. **New goal** (⌘N) → choose the host in the host chip above the title (⇧Tab from the title, then ←/→) → create a small goal ("Say hello and stop"). The goal shows in the sidebar with the cloud mark and its lead posts in the discussion.
 4. Open the goal's agent panel (the inspector): the lead's terminal attaches and shows the agent. Type in it, and switch to another goal and back: it attaches again. A done goal's terminal stays detached until you press Attach or reopen the goal.
 5. Reply in the goal's discussion; the lead answers. Paste an image into a reply: it shows in the discussion after it's sent.
-6. ⌘J goes through things that need you on both hosts; ⌘P finds the remote goal.
+6. ⇧⌘J goes through things that need you on both hosts; ⌘P finds the remote goal.
 7. Quit and reopen ymux: the host's goals show at once from the cache, then reconnect. Quitting doesn't stop the host's agents: the quit question counts and interrupts only this Mac's sessions, and the host's turns keep running while the Mac is away (#328).
 
 ## When something is wrong

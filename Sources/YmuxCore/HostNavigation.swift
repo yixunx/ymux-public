@@ -1,6 +1,6 @@
 import Foundation
 
-/// ⌘J, ⌘P and back/forward across this Mac's goals and its remote hosts' (remote plan,
+/// ⇧⌘J, ⌘P and back/forward across this Mac's goals and its remote hosts' (remote plan,
 /// step 6c). Hosts are listed in the order the window resolves a goal: this Mac first,
 /// then each remote host in Settings order. A goal belongs to the first host that has
 /// it, as `NextWorkspaceView.host(of:local:)` and `RemoteHosts.host(forGoal:)` decide, so
@@ -35,7 +35,7 @@ public enum HostNavigation {
         return owned
     }
 
-    /// ⌘J's items on every host, oldest first. This Mac's are `local.needsYouItems()`
+    /// ⇧⌘J's items on every host, oldest first. This Mac's are `local.needsYouItems()`
     /// unchanged; a remote host's carry its `hostID`. A remote question is kept only when
     /// its agent belongs to a goal that host shows (`pageGoalID(ofSession:)`): a remote
     /// agent is reached through its goal's page.
@@ -56,7 +56,7 @@ public enum HostNavigation {
         return NeedsYouCycle.ordered(items)
     }
 
-    /// ⌘J's stops on every host, down the sidebar's rows that need you. `rows` are the
+    /// ⇧⌘J's stops on every host, down the sidebar's rows that need you. `rows` are the
     /// merged sidebar's (`MergedSidebar.needsYouRows`), where every host's goals share
     /// the sections (#274): the groups (#373) on all hosts, then Needs you on all hosts.
     public static func needsYouStops(local: WorkspaceView, remotes: [Remote], rows: [String]) -> [NeedsYouStop] {

@@ -310,7 +310,7 @@ public enum SidebarOrder {
     }
 
     /// The goals that need you, in the order the merged sidebar shows them: the groups
-    /// (#373), then Needs you, each a goal and then its subgoals. ⌘J goes down this list. With
+    /// (#373), then Needs you, each a goal and then its subgoals. ⇧⌘J goes down this list. With
     /// one host it's that host's `WorkspaceProjection.needsYouRows`.
     public static func needsYouRows(_ hosts: [Host]) -> [String] {
         var rows: [String] = []

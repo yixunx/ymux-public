@@ -2,7 +2,7 @@ import Foundation
 
 /// Transient startup progress, independent of the transport/terminal identity.
 public struct SessionRestorationProgress: Equatable {
-    public let total: Int
+    public internal(set) var total: Int
     public internal(set) var restored = 0
     public internal(set) var failed = 0
     public var status: String { "\(restored)/\(total) sessions restored" }

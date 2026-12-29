@@ -118,14 +118,14 @@ import Combine
     }
     /// Whether a new agent on the app's default model can start now.
     public var canStartNewWork: Bool { canStartWork(provider: (try? resolveModel(nil))?.provider ?? .codex) }
+    /// Whether at least one enabled model's provider can start a new session now.
+    public var canStartAnyWork: Bool { view.canStartAnyWork }
     /// Why a new agent of this provider can't start, when the user has to do something about it.
     package func providerProblem(_ provider: AgentProvider) -> String? {
         switch provider {
         case .claude:
             return FileManager.default.isExecutableFile(atPath: claudeExecutable) ? nil : "Claude Code isn't installed at \(claudeExecutable). Install it, set its path in Settings → Advanced, or choose a Codex model."
         case .agy:
-            guard let agyHelper else { return AgyCatalog.helperUnavailable }
-            guard FileManager.default.isExecutableFile(atPath: agyHelper.path) else { return "The Antigravity helper is missing. Reinstall ymux." }
             return FileManager.default.isExecutableFile(atPath: agyExecutable) ? nil : "Antigravity isn't installed at \(agyExecutable). Install agy 1.6.4 or newer or set its path in Settings → Advanced."
         case .pi:
             return FileManager.default.isExecutableFile(atPath: piExecutable) ? nil : "Pi isn't installed at \(piExecutable). Install @earendil-works/pi-coding-agent 1.5.2 or newer, set its path in Settings → Advanced, and configure its login or API key in pi."
@@ -186,11 +186,16 @@ import Combine
     /// A reconcile waits for the projection's next rebuild, which waits for a pause in typing (#485).
     var backgroundReconcileWaits = false
     var backgroundReconcileFollowsProjection = false
-    // Shared terminal CLI state. Historical names retain the existing observer/test contracts.
-    /// The desktop app supplies its signed helper. ymuxd includes the same entry points.
-    public var agyHelper: URL? { didSet { agyProblemCache = nil; viewCache = nil } }
+    // Antigravity direct ACP state (replaces legacy 7-channel helper).
     var agyConfigDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/config")
-    var agySessions: [String: AgyConnection] = [:]
+    var agySettingsURL = AgySettingsSync.defaultSettingsURL
+    var agyMCPDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity-cli/mcp")
+    public var cleansLegacyAgyConfig = false
+    var agyLegacyCleaned = false
+    var agyACPSessions: [String: AgyACPSession] = [:]
+    var agyConnecting: [String: Task<AgyACPSession, Error>] = [:]
+    var agySessionRules: [String: [AgyApprovalRule]] = [:]
+    // Shared terminal CLI state for Claude Code and Pi.
     var claudeTransport: ClaudeTransport?
     var claudePlugins: [String: URL] = [:]
     var claudeReady: Set<String> = [] { didSet { viewCache = nil } }
@@ -291,10 +296,12 @@ import Combine
     /// A server host (ymuxd) lets its goals' leads ask the Mac for a local task (#313,
     /// docs/local-tasks.md): the tool, the `localTask.*` methods and feature `goal.localTasks`.
     public var offersLocalTasks = false
-    /// The home folder moves map checkouts under and look for clones in. Tests use their own;
-    /// `YMUX_MOVE_HOME` sets it for a process (an isolated end-to-end check on one machine).
+    /// ymuxd reads and updates this host's file. The Mac uses the Settings snapshot.
+    var repositoryFoldersFile: URL?
     /// Host-local ymuxd configuration takes precedence over Mac-style saved settings.
     public var moveRepositoryFolderOverrides: [String]?
+    /// The home folder moves map checkouts under and look for clones in. Tests use their own;
+    /// `YMUX_MOVE_HOME` sets it for a process (an isolated end-to-end check on one machine).
     public var moveHome = ProcessInfo.processInfo.environment["YMUX_MOVE_HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil } ?? FileManager.default.homeDirectoryForCurrentUser
     /// Codex's home for moved conversations; nil is `$CODEX_HOME`, else `~/.codex`.
     public var codexHomeOverride: URL?
@@ -343,11 +350,9 @@ import Combine
     /// The PR description's API deadline. Tests shorten it for a stuck gh process.
     var reviewPRAPITimeout = ReviewPullRequestDescription.apiTimeout
     @Published public var waitingSessionIDs: Set<String> = [] { didSet { viewCache = nil } }
-    /// Background work (shells, subagents, monitors) a Claude session left
-    /// running when its last turn ended, as its plugin reported at `Stop`.
-    /// Claude resumes by itself when that work finishes, so the session is
-    /// still working although no turn is active (#135). Transient: a new
-    /// Claude process starts without the old one's background work.
+    /// Terminal agents can resume themselves after a turn (#135). The
+    /// historical name matches the host protocol. Both Claude and agy put
+    /// their process-local background tasks here, keyed by session ID.
     @Published public var claudeBackgroundTasks: [String: [String]] = [:] { didSet { viewCache = nil } }
     /// Claude Code's task IDs for `claudeBackgroundTasks`, in the same order, so
     /// a task's end notification can remove it before the next `Stop` (#253).
@@ -595,10 +600,10 @@ import Combine
         tellClients(.connected)
         // A settled agent on a finished goal would only sit idle: a Claude process
         // (#158) or a loaded Codex thread with its MCP servers (#210). Both start on demand.
-        let restorable = state.sessions.filter { !$0.archived && !$0.isHistoryOnly && !$0.threadID.isEmpty && !$0.isHibernated }
-        deferredThreads = Set(state.sessions.filter { $0.provider == .codex && !$0.isHistoryOnly && !$0.threadID.isEmpty && ($0.archived || waitsForFinishedGoal($0)) }.map(\.id))
         // A session ymux stopped restoring stays as it is until someone asks (#445).
-        let ordered = Self.restoreOrder(restorable.filter { !waitsForFinishedGoal($0) && restoreFailures[$0.id]?.stopped != true }, goals: state.goals ?? [], selectedID: prioritizedSessionIDs.first)
+        let restorable = state.sessions.filter { shouldRestoreAutomatically($0) && !restoreStopped($0.id) }
+        deferredThreads = Set(state.sessions.filter { $0.provider == .codex && !$0.isHistoryOnly && !$0.threadID.isEmpty && ($0.archived || waitsForFinishedGoal($0)) }.map(\.id))
+        let ordered = Self.restoreOrder(restorable, goals: state.goals ?? [], selectedID: prioritizedSessionIDs.first)
         // One whose restore failed last time goes after the others, one at a time, so that
         // if it takes the connection down again, it alone is blamed and the rest are back.
         var pending = ordered.filter { restoreFailures[$0] == nil }
@@ -618,15 +623,15 @@ import Combine
         func restore(_ id: String) async -> Bool {
             defer { self.restoringSessionIDs.remove(id) }
             do {
-                try await self.refresh(id)
-                progress.restored += 1
+                if try await self.restoreIfNeeded(id) { progress.restored += 1 }
+                else { progress.total -= 1 }
             } catch {
                 guard self.client.connected, !self.hostDraining else { return false }
                 progress.failed += 1
                 self.errorMessage = "Session recovery (\(self.sessionName(id))): \(error.localizedDescription)"
             }
             guard self.client.connected, !self.hostDraining else { return false }
-            self.sessionRestoration = progress
+            self.sessionRestoration = progress.total > 0 ? progress : nil
             return true
         }
         await withTaskGroup(of: Void.self) { group in
@@ -653,6 +658,20 @@ import Combine
             try await Task.sleep(nanoseconds: 100_000_000)
         }
     }
+    func shouldRestoreAutomatically(_ session: Session) -> Bool {
+        !session.archived && !session.isHistoryOnly && !session.threadID.isEmpty && !session.isHibernated && !waitsForFinishedGoal(session) && !lostConversationIDs.contains(session.id)
+    }
+    /// A conversation can close both in the queue and while its provider starts.
+    /// Drop it from progress without reporting a failure, even if the backend threw.
+    @discardableResult func restoreIfNeeded(_ id: String) async throws -> Bool {
+        guard let session = view.session(id), shouldRestoreAutomatically(session), !restoreStopped(id) else { return false }
+        func stillNeeded() -> Bool {
+            guard let current = view.session(id), current.provider == session.provider else { return false }
+            return shouldRestoreAutomatically(current)
+        }
+        do { try await refresh(id) } catch where !stillNeeded() { return false }
+        return stillNeeded()
+    }
     /// Restore order after a restart: the selected session, running turns and
     /// active goal owners first, then everything else by most recent activity.
     static func restoreOrder(_ sessions: [Session], goals: [Goal], selectedID: String?) -> [String] {
@@ -673,6 +692,11 @@ import Combine
     @discardableResult public func refresh(_ id: String) async throws -> Object {
         guard let s = state.sessions.first(where: { $0.id == id }) else { return [:] }
         guard !s.isHistoryOnly else { throw YmuxError.message("This session is saved history. Create a new session to start work.") }
+        if s.provider == .agy {
+            let r = try await refreshAgyACP(s)
+            try recoverInterruptedGoalOwner(sessionID: id, thread: object(r["thread"]))
+            return r
+        }
         if s.provider.terminalHosted {
             // There's nothing to look up, and it's started for work or by Resume (#390).
             if s.isHibernated { return ["thread": ["id": s.threadID, "status": ["type": "idle"], "turns": [] as [Object]] as Object] }
@@ -681,7 +705,16 @@ import Combine
             return r
         }
         guard !s.threadID.isEmpty else { throw YmuxError.message("Thread creation was not confirmed. Archive this placeholder and create a new session.") }
+        // Closing a manager archives it without changing its revision. A late read
+        // must neither resume/replace that thread nor undo the close's unsubscribe.
+        // Compare with the original state: reuse explicitly refreshes an archived worker.
+        func currentThread() -> Session? {
+            guard let current = view.session(id), current.archived == s.archived, !current.isHistoryOnly,
+                  current.provider == .codex, current.threadID == s.threadID else { return nil }
+            return current
+        }
         await unloadingThreads[id]?.value
+        guard currentThread() != nil else { return [:] }
         let counts = client.connected && !hostDraining
         restoresInFlight.insert(id); defer { restoresInFlight.remove(id) }
         let r: Object
@@ -689,15 +722,17 @@ import Combine
             r = try await ThreadRecovery.restore(
                 session: s, hasReceipt: state.receipts.contains { $0.representsInput && $0.sessionID == id && $0.time >= (s.threadStartedAt ?? .distantPast) },
                 read: { try await self.client.call("thread/read", ["threadId": s.threadID, "includeTurns": false]) },
-                resume: { try await self.resumeWithRecentTurns(s) },
-                start: { try await self.startThread(s) })
+                resume: { guard currentThread() != nil else { return [:] }; return try await self.resumeWithRecentTurns(s) },
+                start: { guard currentThread() != nil else { return [:] }; return try await self.startThread(s) })
         } catch {
+            guard currentThread() != nil else { return [:] }
             if counts { noteRestoreFailure(id, error) }
             throw error
         }
+        guard let current = currentThread() else { return [:] }
         restoreFailures[id] = nil
         deferredThreads.remove(id)
-        guard let current = state.sessions.first(where: { $0.id == id }), current.revision == s.revision, current.reportedTurnID == s.reportedTurnID else { return [:] }
+        guard current.revision == s.revision, current.reportedTurnID == s.reportedTurnID else { return [:] }
         let threadID = string(object(r["thread"])["id"])
         guard !threadID.isEmpty else { throw YmuxError.message("Codex did not return a thread ID during recovery") }
         if let i = state.sessions.firstIndex(where: { $0.id == id }) { state.sessions[i].threadID = threadID }
@@ -865,9 +900,11 @@ import Combine
         try await wake(id, for: caller == "human" ? .user : .work)
         guard var i = state.sessions.firstIndex(where: { $0.id == id }) else { throw YmuxError.message("Unknown session") }
         guard !inFlight.contains(id), !switchingModels.contains(id) else { throw YmuxError.message("Another action or model change is being dispatched") }
-        // Agents cannot refresh a terminal themselves. A disconnected Claude
-        // session reconnects first; its plugin then settles any unfinished turn.
-        if caller != "human", state.sessions[i].provider.terminalHosted, !state.sessions[i].archived, !claudeReady.contains(id) {
+        // Agents cannot refresh a terminal themselves. A disconnected Claude, Pi, or
+        // Antigravity session reconnects first and settles any unfinished turn.
+        if caller != "human", !state.sessions[i].archived,
+           (state.sessions[i].provider.terminalHosted && !claudeReady.contains(id))
+            || (state.sessions[i].provider == .agy && agyACPSessions[id]?.connected != true) {
             _ = try await refresh(id)
             guard let current = state.sessions.firstIndex(where: { $0.id == id }) else { throw YmuxError.message("Unknown session") }
             i = current
@@ -961,7 +998,10 @@ import Combine
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         try ensureSessionNotMoving(id)
         guard !inFlight.contains(id), !switchingModels.contains(id), state.sessions.first(where: { $0.id == id })?.archived == false else { throw YmuxError.message("Wait for pending actions before steering") }
-        if let session = state.sessions.first(where: { $0.id == id }), [.pi, .agy].contains(session.provider) {
+        if let session = state.sessions.first(where: { $0.id == id }), session.provider == .agy {
+            return try await steerAgyTurn(id, text: text, human: true)
+        }
+        if let session = state.sessions.first(where: { $0.id == id }), session.provider == .pi {
             return try await queuedTerminalDelivery(id, text: text, deliverAs: "steer", human: true)
         }
         if let session = state.sessions.first(where: { $0.id == id }), session.provider == .claude {
@@ -1035,6 +1075,10 @@ import Combine
     }
     /// Whether the turn was still running.
     private func interruptOwnTurn(_ s: Session, turn: String) async throws -> Bool {
+        if s.provider == .agy {
+            try await interruptAgyTurn(s.id)
+            return true
+        }
         if s.provider.terminalHosted {
             _ = try await claudeCommand(s.id, operation: "interrupt")
             return true
@@ -1103,9 +1147,10 @@ import Combine
         let deadline = Date().addingTimeInterval(timeout)
         var interrupted: [Session] = [], failure: Error?
         do {
-            for session in active where session.provider.terminalHosted || client.connected {
+            for session in active where session.provider != .codex || client.connected {
                 let remaining = deadline.timeIntervalSinceNow
                 guard remaining > 0 else { throw YmuxError.message("Agents did not confirm interruption before the quit deadline.") }
+                if session.provider == .agy { try await interruptAgyTurn(session.id); continue }
                 if session.provider.terminalHosted { _ = try await claudeCommand(session.id, operation: "interrupt", timeout: remaining); continue }
                 do { _ = try await client.call("turn/interrupt", ["threadId": session.threadID, "turnId": session.activeTurn!], timeout: remaining) }
                 // It ended by itself, before this or while ymux was away.
@@ -1128,6 +1173,7 @@ import Combine
     }
     public func recordQuit() throws {
         stopMaintenance()
+        stopAllAgyACPSessions()
         // Retain thread/turn IDs and receipts so reconnect can reconcile instead
         // of treating an unconfirmed interrupt as a completed or cancelled turn.
         for i in state.sessions.indices where state.sessions[i].activeTurn != nil {
@@ -1141,6 +1187,11 @@ import Combine
     public func canArchiveSettledSession(_ s: Session) -> Bool {
         tracking.access(.host)
         return !s.archived && archiveBlockers(s, beforeDetaching: true).isEmpty
+    }
+    /// The menu command, with its shortcut as set on this Mac. A remote host doesn't know the Mac's.
+    private var nextNeedsYouHint: String {
+        let keys = state.settings.clientModels == nil ? state.settings.shortcuts.combo(.nextNeedsYou) : nil
+        return "Go → Next Thing That Needs You" + (keys.map { " (\($0.display))" } ?? "")
     }
     private func archiveBlockers(_ s: Session, beforeDetaching: Bool) -> [String] {
         if s.isGoalManager || (s.manager && s.parentID == nil && s.coordinatorGoalID == nil && s.archived && !s.isHistoryOnly) {
@@ -1162,10 +1213,10 @@ import Combine
         }
         let requests = attention.filter { $0.sessionID == s.id }
         if requests.contains(where: { $0.title == "Approval needed" }) {
-            reasons.append("An approval is waiting. Review it in the terminal or open it with ⌘J.")
+            reasons.append("An approval is waiting. Review it in the terminal or open it with \(nextNeedsYouHint).")
         }
         if requests.contains(where: { $0.title != "Approval needed" }) {
-            reasons.append("The session is waiting for input. Respond in the terminal or open the request with ⌘J.")
+            reasons.append("The session is waiting for input. Respond in the terminal or open the request with \(nextNeedsYouHint).")
         }
         if externalTerminalIsOpen(s.id) {
             reasons.append("Its external terminal is open. Close that terminal window.")
@@ -1231,6 +1282,7 @@ import Combine
     public func prepareTerminal(_ id: String) async throws {
         guard state.sessions.first(where: { $0.id == id })?.isHistoryOnly != true else { throw YmuxError.message("This session is saved history; create a fresh session instead") }
         await loadTerminalEnvironment()
+        if let s = state.sessions.first(where: { $0.id == id }), s.provider == .agy { _ = try await ensureAgyACP(s.id); return }
         if let s = state.sessions.first(where: { $0.id == id }), s.provider.terminalHosted { try await prepareClaude(s); return }
         guard canStartWork else { throw YmuxError.message(hostDraining ? "Waiting for Codex to finish shutdown and reconnect" : "Wait for Codex to reconnect") }
         // initialize can succeed while the server is draining. Resume is the
@@ -1240,6 +1292,7 @@ import Combine
         try await prepareTerminalRelay(id)
     }
     public func openTerminal(_ id: String) async throws {
+        if state.sessions.first(where: { $0.id == id })?.provider == .agy { try await openAgyInNativeTUI(id); return }
         if state.sessions.first(where: { $0.id == id })?.provider.terminalHosted == true { throw YmuxError.message("Use the embedded terminal so ymux can keep this agent connected") }
         try await prepareTerminal(id)
         guard let s = state.sessions.first(where: { $0.id == id }), !s.threadID.isEmpty, canStartWork else { throw YmuxError.message("Connect a valid session first") }
@@ -1258,6 +1311,7 @@ import Combine
         }
     }
     public func embeddedTerminalCommand(_ id: String) throws -> String {
+        if let s = state.sessions.first(where: { $0.id == id }), s.provider == .agy { throw YmuxError.message("Antigravity uses the native session panel. Use Open in Antigravity TUI from the session menu when idle.") }
         if let s = state.sessions.first(where: { $0.id == id }), s.provider.terminalHosted { return try terminalCLITerminalCommand(s) }
         guard let s = state.sessions.first(where: { $0.id == id }), !s.archived, !s.threadID.isEmpty, canStartWork else { throw YmuxError.message("Connect a valid session first") }
         guard !externalTerminalIsOpen(id) else { throw YmuxError.message("Close this session's external terminal before attaching here") }
@@ -1432,7 +1486,12 @@ import Combine
         }
     }
     public func answer(_ request: Attention, response: Object) async throws {
-        guard !request.method.hasPrefix("claude/") else { throw YmuxError.message("Answer in the Claude Code terminal") }
+        guard !request.method.hasPrefix("claude/") && !request.method.hasPrefix("pi/") else { throw YmuxError.message("Answer in the agent's terminal") }
+        if request.method == "agy/requestPermission" {
+            guard attention.contains(where: { $0.id == request.id }) else { throw YmuxError.message("This request is stale") }
+            try answerAgyPermission(request, response: response)
+            return
+        }
         guard request.generation == generation, attention.contains(where: { $0.id == request.id }) else { throw YmuxError.message("This request is stale") }
         if terminalIsOpen(request.sessionID) { throw YmuxError.message("Answer in the terminal panel, or detach it before answering here") }
         try await client.respond(request.wireID, result: response)
@@ -1446,7 +1505,10 @@ import Combine
     private func pendingAttention(_ session: Session) -> [[String: String]] {
         attention.filter { $0.sessionID == session.id }.map { request in
             var details = ["type": request.title, "method": request.method]
-            if session.provider == .agy { details["tool"] = request.params["tool"] as? String }
+            if session.provider == .agy {
+                details["tool"] = request.params["tool"] as? String
+                details["message"] = request.params["message"] as? String
+            }
             return details
         }
     }
@@ -1535,7 +1597,7 @@ import Combine
                       worker.revision == args["expected_revision"] as? Int else { throw YmuxError.message("Inspect your archived worker's current revision before reusing it") }
                 // Codex can check the thread after a host restart. A terminal CLI can't connect
                 // while archived, so reuseWorker checks its saved turn before the next send resumes it.
-                if !worker.provider.terminalHosted { try await refresh(sid) }
+                if worker.provider == .codex { try await refresh(sid) }
                 value = try goalTool(name, managerID: manager.id, args: args)
             case "ymux_read_inbox", "ymux_wait_for_updates":
                 try acknowledgeInbox(manager.id, ids: args["acknowledge_ids"] as? [String] ?? [])
@@ -1545,6 +1607,9 @@ import Combine
                 } else { value = inboxResult(manager.id, sources: sources, reason: "read"); noteGoalEventsShown(manager.id); noteManagerInboxRead(manager.id, value as? Object ?? [:]) }
             case "ymux_send_message": value = try await deliverMessage(from: manager.id, to: string(args["session_id"]), text: string(args["message"]), delivery: args["delivery"] as? String ?? "auto")
             case "ymux_list_projects": value = await listProjectsTool(args: args)
+            case "ymux_list_repository_folders", "ymux_set_repository_folders":
+                let environment = await loadTerminalEnvironment()
+                value = try repositoryFoldersTool(name, args: args, environment: environment)
             case "ymux_set_project_archived": value = try setProjectArchivedTool(args: args)
             case "ymux_create_project", "ymux_list_project_icons", "ymux_set_project_icon": value = try projectIconTool(name, args: args)
             case "ymux_list_sessions":
@@ -1659,9 +1724,12 @@ import Combine
     public static var tools: [Object] {
         func tool(_ name: String, _ description: String, _ props: Object, _ required: [String]) -> Object { ["name": name, "description": description, "inputSchema": ["type": "object", "properties": props, "required": required, "additionalProperties": false]] }
         let text: Object = ["type": "string"]
+        let folders: Object = ["type": "array", "items": text]
         return [
             tool("ymux_list_models", "List enabled provider/model/effort combinations; default: true marks the one used when you omit all three. Choose a suitable combination for each new worker or manager based on task difficulty.", [:], []),
             tool("ymux_list_projects", "List the catalog's projects: id, name, notesPath, workspaces, icon, goal (PROJECT.md's goal line), last_activity (newest goal discussion entry or agent activity in it; last_activity_source folder means ymux has no record and it's the folder's date) and open_goals. Archived projects are left out unless include_archived is true; they then have archived: true.", ["include_archived": ["type": "boolean"]], []),
+            tool("ymux_list_repository_folders", "Show this host's Repository folders, source, git_root and effective_agy_folders. Goal moves look here for Git clones. New and resumed Antigravity sessions add these folders to the workspace and shell sandbox (--add-dir and trustedWorkspaces), or just $GIT_ROOT if set when the list is empty. This expands access without restricting agents to these folders. Change them only when the user asks.", [:], []),
+            tool("ymux_set_repository_folders", "Only when the user asks, update this host's Git clone search for goal moves and the extra workspace and sandbox folders for new or resumed Antigravity sessions (--add-dir and trustedWorkspaces). This adds access without restricting agents to these folders. Use add and/or remove for individual paths, or folders alone to replace the whole list. folders: [] restores defaults (Antigravity adds only $GIT_ROOT if set). Use absolute or ~/ paths to existing directories other than /. You can remove missing paths.", ["folders": folders, "add": folders, "remove": folders], []),
             tool("ymux_create_project", "Create a project folder with PROJECT.md, LOGS.md and template-seeded AGENTS.md plus CLAUDE.md under the configured root. Pass icon: the ID from ymux_list_project_icons that best fits the project's subject, so the sidebar shows it instead of a keyword guess. An unknown icon creates nothing.", ["name": text, "goal": text, "icon": text], ["name", "goal"]),
             tool("ymux_set_project_archived", "Archive (archived: true) or unarchive (false) a catalog project, only when the user asks. Archiving hides it from New goal, quick chat and ymux_list_projects; its folder, notes and goals stay as they are, and its open goals keep working. A goal created in an archived project, or given it as a project, unarchives it.", ["project_id": text, "archived": ["type": "boolean"]], ["project_id", "archived"]),
             tool("ymux_list_project_icons", "List the project icons (id and title) to choose from for ymux_create_project or ymux_set_project_icon.", [:], []),

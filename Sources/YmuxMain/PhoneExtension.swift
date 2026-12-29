@@ -26,7 +26,10 @@ import YmuxPhone
         #if YMUX_PHONE
         let phone = PhoneAccess(model: model, ymuxVersion: version)
         phone.restarter = restarter
-        return [SettingsPane(id: "phone", title: "Phone", systemImage: "iphone") { AnyView(PhoneSettings(phone: phone)) }]
+        return [SettingsPane(id: "phone", title: "Phone", systemImage: "iphone", tint: .green, keywords: "iphone ios mobile", entries: [
+            SettingsEntry("Allow phone connections", "iphone ios tailscale pairing qr code"),
+            SettingsEntry("Keep this Mac awake while on power", "sleep phone iphone"),
+        ]) { AnyView(PhoneSettings(phone: phone)) }]
         #else
         return []
         #endif

@@ -64,7 +64,8 @@ extension WorkspaceView {
     /// Allocating a row doesn't touch any provider. Blank thread IDs are excluded from startup restoration.
     func blankManager(like manager: Session) -> Session {
         var s = Session(projectID: manager.projectID, title: "Goal manager", workspace: manager.workspace, manager: true, readOnly: manager.readOnly)
-        s.modelChoice = defaultModelChoice ?? manager.modelChoice
+        let preferred = defaultModelChoice.flatMap { canStartWork(provider: $0.provider) ? $0 : nil }
+        s.modelChoice = preferred ?? manager.modelChoice
         s.x = 200 + Double(state.sessions.count % 3) * 300; s.y = 120
         return s
     }
@@ -107,7 +108,8 @@ extension WorkspaceView {
         guard inFlight.insert(id).inserted else { throw YmuxError.message("The conversation is starting.") }
         defer { inFlight.remove(id) }
         var s = manager
-        s.modelChoice = try resolveModel(nil) ?? s.modelChoice
+        let preferred = (try? resolveModel(nil)).flatMap { canStartWork(provider: $0.provider) ? $0 : nil }
+        s.modelChoice = preferred ?? s.modelChoice
         guard canStartWork(provider: s.provider) else { throw YmuxError.message("The goal manager can't take messages right now (\(connectionStatus))") }
         let result = try await startThread(s)
         let thread = string(object(result["thread"])["id"])

@@ -41,14 +41,16 @@ extension CaptureHarness {
         await wait(1)
         try? "[\"before\",\"after-all\"]".write(to: config, atomically: true, encoding: .utf8)
         check(!host.piModelCatalog.contains { $0.model == "fixture/after-all" }, "Added model absent before Refresh capabilities")
-        let refresh = controls().first
+        // The page's only push button; its menus are pop-up buttons, and its other controls aren't NSButtons.
+        func refreshButton() -> NSButton? { controls().first { !($0 is NSPopUpButton) } }
+        let refresh = refreshButton()
         refresh?.performClick(nil)
         await wait(0.2)
         check(refresh?.isEnabled == false, "Refresh capabilities stays disabled while remote discovery is pending")
         await snapshot("models-loading")
-        await until { host.view.availableModelChoices.contains { $0.model == "fixture/after-all" } && controls().first?.isEnabled == true }
+        await until { host.view.availableModelChoices.contains { $0.model == "fixture/after-all" } && refreshButton()?.isEnabled == true }
         check(host.view.availableModelChoices.contains { $0.model == "fixture/after-all" }, "Refresh capabilities offers newly configured Pi model on host")
-        check(controls().first?.isEnabled == true, "Refresh capabilities finishes after remote result")
+        check(refreshButton()?.isEnabled == true, "Refresh capabilities finishes after remote result")
         await wait(1)
         await snapshot("models-results")
         NextSettingsWindow.shared.show(model: model, tab: .remoteHosts)

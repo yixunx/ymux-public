@@ -332,7 +332,7 @@ public enum LocalTaskRowStatus: Int, Comparable, Sendable {
     private func drive(_ key: String) async {
         while !Task.isCancelled {
             guard let run = local.state.localTaskRuns?.first(where: { $0.id == key }), !run.stage.isFinal else { return }
-            guard let host = host(run.hostID) else { try? fail(key, YmuxError.message("\(run.hostName) isn't in Settings → Remote hosts any more.")); return }
+            guard let host = host(run.hostID) else { try? fail(key, YmuxError.message("\(run.hostName) isn't in Settings → Remote Hosts any more.")); return }
             do {
                 // The local goal is watched whether or not the host is reachable.
                 if run.stage == .running {

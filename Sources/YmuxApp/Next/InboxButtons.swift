@@ -105,13 +105,14 @@ struct InboxButtonLabel: View {
     }
 }
 
+/// A button's key hint; nothing when its action has no shortcut.
 private struct InboxShortcut: View {
-    let key: String
+    let key: String?
     @Environment(\.inboxShortcutColor) private var ink
     var body: some View {
-        if let ink {
+        if let key, let ink {
             Text(key).font(.system(size: 11)).foregroundStyle(ink)
-        } else {
+        } else if let key {
             Text(key).font(.system(size: 11)).opacity(0.7)
         }
     }
@@ -124,9 +125,9 @@ private struct InboxShortcut: View {
     }
     static func doneHelp(_ item: InboxItem, _ session: InboxSession?) -> String {
         if let approval = session?.approval(item) {
-            return "Approves the review on the page (⌘D), and stays. The request is marked done when you've approved all \(approval.total)" + (approval.approved > 0 ? " (\(approval.approved) so far)." : ".")
+            return "Approves the review on the page\(Shortcuts.hint(.completeReplyTarget)), and stays. The request is marked done when you've approved all \(approval.total)" + (approval.approved > 0 ? " (\(approval.approved) so far)." : ".")
         }
-        return item.isReview ? "Approve (⌘D): marks the review request done. Comments you sent went to the lead." : "Mark it done (⌘D); Undo for a few seconds"
+        return item.isReview ? "Approve\(Shortcuts.hint(.completeReplyTarget)): marks the review request done. Comments you sent went to the lead." : "Mark it done\(Shortcuts.hint(.completeReplyTarget)); Undo for a few seconds"
     }
     /// Why a request with several reviews has no Approve now.
     static func approveHint(_ item: InboxItem, _ session: InboxSession?) -> String? {
@@ -139,6 +140,10 @@ private struct InboxShortcut: View {
         if !done.completes, let name { return "Approved: " + name }
         return (done.guideID == nil ? "Done: " : "Approved: ") + GoalMentionHosts.shared.plain(done.action, on: RemoteHosts.shared.host(forGoal: done.goalID))
     }
+    /// Exit's tooltip: how to leave, and what the sidebar's shortcut does to the card.
+    static func exitHelp(_ sidebar: String) -> String {
+        "Back to the sidebar (" + (Shortcuts.keys(.inboxToggle).map { $0 + " or " } ?? "") + "Esc)." + (Shortcuts.keys(.toggleSidebar).map { " \($0) \(sidebar)." } ?? "")
+    }
     /// Going on parks this review until its lead acts.
     static func parks(_ item: InboxItem?, _ session: InboxSession?) -> Bool {
         guard let item, let session else { return false }
@@ -146,11 +151,11 @@ private struct InboxShortcut: View {
     }
     static func nextHelp(_ item: InboxItem?, _ session: InboxSession?) -> String {
         if parks(item, session) {
-            return "Wait for the lead, and the next thing that needs you (⌘N). \(item?.hasSeveralReviews == true ? "The request" : "The review") comes back when the lead answers or stops."
+            return "Wait for the lead, and the next thing that needs you\(Shortcuts.hint(.inboxNextGoal)). \(item?.hasSeveralReviews == true ? "The request" : "The review") comes back when the lead answers or stops."
         }
-        return session?.currentOutcome != nil || item == nil ? "The next goal that needs you (⌘N)" : "The next goal that needs you (⌘N); this one stays in the queue until you've answered everything it asks"
+        return session?.currentOutcome != nil || item == nil ? Shortcuts.help("The next goal that needs you", .inboxNextGoal) : "The next goal that needs you\(Shortcuts.hint(.inboxNextGoal)); this one stays in the queue until you've answered everything it asks"
     }
-    static let previousHelp = "Back to what you looked at before (⌘B); nothing changes about this one"
+    static var previousHelp: String { "Back to what you looked at before\(Shortcuts.hint(.inboxPreviousGoal)); nothing changes about this one" }
 }
 
 /// What handles the request: Done (or Approve) and Reply. The bar also includes Snooze.
@@ -178,7 +183,7 @@ struct InboxHandling: View {
     }
     @ViewBuilder private func done(fills: Bool = false) -> some View {
         if inbox.canDone {
-            Button { inbox.done() } label: { InboxButtonLabel(title: InboxLabels.done(item), symbol: "checkmark", key: "⌘D", fills: fills).frame(maxWidth: fills ? .infinity : nil) }
+            Button { inbox.done() } label: { InboxButtonLabel(title: InboxLabels.done(item), symbol: "checkmark", key: Shortcuts.keys(.completeReplyTarget), fills: fills).frame(maxWidth: fills ? .infinity : nil) }
                 .buttonStyle(InboxButtonStyle(level: .attention, compact: compact))
                 .help(InboxLabels.doneHelp(item, inbox.session)).accessibilityIdentifier("inbox-done")
         }
@@ -208,10 +213,10 @@ struct InboxGoalControls: View {
     private var shortcut: String? {
         let choices = inbox.choices(item)
         if grouped {
-            return "⌘1 · ↑ ↓ · ↩" + (choices.map { " · 1–\(min($0.options.count, 9))" } ?? "")
+            return (Shortcuts.keys(.focusSidebar).map { $0 + " · " } ?? "") + "↑ ↓ · ↩" + (choices.map { " · 1–\(min($0.options.count, 9))" } ?? "")
         }
         guard showsSnooze, let choices, !choices.allowsSeveral else { return nil }
-        return "⌘1 · 1–\(min(choices.options.count, 9))"
+        return (Shortcuts.keys(.focusSidebar).map { $0 + " · " } ?? "") + "1–\(min(choices.options.count, 9))"
     }
 
     var body: some View {
@@ -220,7 +225,7 @@ struct InboxGoalControls: View {
             HStack(spacing: 6) {
                 if let shortcut {
                     Text(shortcut).font(.caption).foregroundStyle(theme.inboxInk(.secondaryText, over: theme.color(.sidebar))).lineLimit(1)
-                        .help(grouped ? "⌘1 puts the keyboard in this list; the arrows move, Return opens" : "⌘1 puts the keyboard on this card; then a number answers")
+                        .help((Shortcuts.keys(.focusSidebar) ?? "Go → Sidebar") + (grouped ? " puts the keyboard in this list; the arrows move, Return opens" : " puts the keyboard on this card; then a number answers"))
                         .accessibilityHidden(true)
                 }
                 Spacer(minLength: 4)
@@ -245,7 +250,7 @@ struct InboxSnooze: View {
             InboxButtonLabel(title: title, symbol: "clock", trailingSymbol: "chevron.down")
         }
         .menuStyle(.button).menuIndicator(.hidden).buttonStyle(InboxButtonStyle(level: compact ? .quiet : .secondary, compact: compact))
-        .help("Snoozes the goal with everything that waits on it (⇧⌘S for another time)").accessibilityIdentifier("inbox-snooze")
+        .help("Snoozes the goal with everything that waits on it" + (Shortcuts.keys(.inboxSnooze).map { " (\($0) for another time)" } ?? "")).accessibilityIdentifier("inbox-snooze")
     }
 }
 
@@ -276,11 +281,11 @@ struct InboxNavigation: View {
                 Image(systemName: "arrow.uturn.backward").font(.system(size: 11, weight: .semibold))
                 Text(title).fixedSize()
                 if !compact { Spacer(minLength: 2) }
-                if key { InboxShortcut(key: "⌘N").fixedSize() }
+                if key { InboxShortcut(key: Shortcuts.keys(.inboxNextGoal)).fixedSize() }
             }.frame(maxWidth: compact ? nil : .infinity)
         }
         .buttonStyle(InboxButtonStyle(level: .accent, compact: compact))
-        .help("Back to the item that was paused (⌘N); it isn't passed over").accessibilityLabel("Back to the Inbox item").accessibilityIdentifier("inbox-back")
+        .help("Back to the item that was paused\(Shortcuts.hint(.inboxNextGoal)); it isn't passed over").accessibilityLabel("Back to the Inbox item").accessibilityIdentifier("inbox-back")
     }
     @ViewBuilder private var moves: some View {
         switch shape {
@@ -306,7 +311,7 @@ struct InboxNavigation: View {
                 Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
                 if let title { Text(title).fixedSize() }
                 if fills { Spacer(minLength: 2) }
-                if key { InboxShortcut(key: "⌘B").fixedSize() }
+                if key { InboxShortcut(key: Shortcuts.keys(.inboxPreviousGoal)).fixedSize() }
             }.frame(maxWidth: fills ? .infinity : nil)
         }
         .buttonStyle(InboxButtonStyle(level: .secondary, compact: compact)).disabled(!inbox.canGoBack)
@@ -315,7 +320,7 @@ struct InboxNavigation: View {
     private func next(title: String?, key: Bool, fills: Bool) -> some View {
         Button { inbox.next() } label: {
             HStack(spacing: 5) {
-                if key { InboxShortcut(key: "⌘N").fixedSize() }
+                if key { InboxShortcut(key: Shortcuts.keys(.inboxNextGoal)).fixedSize() }
                 if fills { Spacer(minLength: 2) }
                 if let title { Text(title).fixedSize() }
                 Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))

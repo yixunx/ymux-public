@@ -303,20 +303,6 @@ final class EmbeddedTerminalView: NSView, NSTextInputClient {
     /// At quit: stop reporting, but keep the surface. Process exit closes the
     /// pty, and the kernel hangs it up so the child gets SIGHUP (#208).
     func abandonForQuit() { ended = true; onExit = nil }
-    func writeAgyInput(_ text: String) throws {
-        guard !ended, let surface else { throw YmuxError.message("Antigravity's terminal is closed.") }
-        // Ghostty text: sends literal bytes to this PTY, bypassing the clipboard,
-        // keyboard focus, and the extra bracketed-paste wrapping in surface_text.
-        let encoded = text.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\u{1b}", with: "\\x1b")
-            .replacingOccurrences(of: "\r", with: "\\r")
-            .replacingOccurrences(of: "\n", with: "\\n")
-            .replacingOccurrences(of: "\t", with: "\\t")
-        let action = "text:" + encoded
-        guard action.withCString({ ghostty_surface_binding_action(surface, $0, UInt(action.utf8.count)) }) else {
-            throw YmuxError.message("Ghostty couldn't send the Antigravity input.")
-        }
-    }
     /// The active grid only for draft checks, otherwise the screen including scrollback.
     func screenText(active: Bool = false) -> String {
         guard let surface else { return "" }
@@ -597,10 +583,6 @@ final class EmbeddedTerminalView: NSView, NSTextInputClient {
     func isRunning(_ id: String) -> Bool { views[id].map { !$0.ended } ?? false || attaching[id] != nil }
     func screenText(_ id: String) -> String? { views[id]?.screenText() }
     func activeScreenText(_ id: String) -> String? { views[id]?.screenText(active: true) }
-    func writeAgyInput(_ id: String, text: String) throws {
-        guard let view = views[id] else { throw YmuxError.message("Antigravity's terminal isn't attached.") }
-        try view.writeAgyInput(text)
-    }
     func stop(_ id: String) { detach(id) }
     func stopAll() { detachAll() }
     /// `plan` is the core's when it launches Claude; otherwise (showing a Claude terminal)

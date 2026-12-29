@@ -115,6 +115,8 @@ struct SidebarSheetHosts: ViewModifier {
 
 /// What the sidebar keeps while Inbox mode shows its card in its place (#376).
 @MainActor final class SidebarMemory: ObservableObject {
+    /// The window's menu uses the mounted outline, including its current expansion state.
+    weak var controller: SidebarOutlineController?
     /// The goals whose subgoals show, by `SidebarOrder` key; not kept across launches.
     @Published var expanded: Set<String> = []
 }
@@ -224,7 +226,7 @@ struct DiscussionNavRow: View {
                 .frame(width: 20)
                 .foregroundStyle(running ? theme.workingColor : theme.secondaryTextColor)
                 .overlay(alignment: .topTrailing) {
-                    if running && description == nil {
+                    if running {
                         Image(systemName: "play.fill").font(.system(size: 7, weight: .bold))
                             .foregroundStyle(theme.workingColor).offset(x: 3, y: -4)
                     }
@@ -233,7 +235,6 @@ struct DiscussionNavRow: View {
             HStack(spacing: 4) {
                 (Text(title) + Text(description.map { " (" + $0 + ")" } ?? "").foregroundColor(theme.secondaryTextColor))
                     .lineLimit(1).truncationMode(.tail).fontWeight(unseen || inboxCount > 0 ? .semibold : nil)
-                if running && description != nil { ProgressView().controlSize(.mini) }
                 Spacer(minLength: 4)
                 if inboxCount > 0 {
                     Text(inboxCount > 99 ? "99+" : String(inboxCount)).font(.caption).monospacedDigit()
