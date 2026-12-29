@@ -758,7 +758,7 @@ public enum GoalAttentionKind: String {
             throw YmuxError.message("Choose an active goal and inspect your archived worker for its current revision")
         }
         let worker = state.sessions[i]
-        guard !inFlight.contains(id), !terminalIsOpen(id), worker.terminalPID == nil, !attention.contains(where: { $0.sessionID == id }) else {
+        guard !inFlight.contains(id), !terminalIsOpen(id), worker.terminalPID == nil, !isHeldUp(id) else {
             throw YmuxError.message("Wait for pending actions to finish, resolve requests and close the worker's terminals before reusing it")
         }
         // Closing a terminal or restarting ymux can leave a finished worker Unknown.
@@ -783,7 +783,7 @@ public enum GoalAttentionKind: String {
     func cleanupGoalWorkers() {
         for worker in state.sessions where !worker.archived && !worker.manager && worker.goalArchiveRevision == worker.revision && worker.goalID != nil {
             guard state.goals?.contains(where: { $0.id == worker.goalID && $0.status == "done" }) == true,
-                  worker.activity == "Idle", worker.activeTurn == nil, !inFlight.contains(worker.id), !attention.contains(where: { $0.sessionID == worker.id }), !backgroundWorkKeepsRunning(worker.id),
+                  worker.activity == "Idle", worker.activeTurn == nil, !inFlight.contains(worker.id), !isHeldUp(worker.id), !backgroundWorkKeepsRunning(worker.id),
                   !externalTerminalIsOpen(worker.id), worker.terminalPID == nil else { continue }
             let before = state
             do { try retireWorker(worker.id, expectedRevision: worker.revision) } catch { state = before; errorMessage = "Goal cleanup: " + error.localizedDescription }
@@ -982,7 +982,7 @@ public enum GoalAttentionKind: String {
             manager = current
         }
         guard canStartWork(provider: manager.provider), manager.activity == "Idle", manager.activeTurn == nil, !claudeStartingTurns.contains(manager.id), !inFlight.contains(manager.id), !sendingReviewsTo.contains(manager.id), !switchingModels.contains(manager.id), !updateIsHeld(manager.id),
-              !attention.contains(where: { $0.sessionID == manager.id }), !manager.threadID.isEmpty else { return }
+              !isHeldUp(manager.id), !manager.threadID.isEmpty else { return }
         let owned = goals(for: manager.id).filter { goalIsEffectivelyActive($0) }
         guard !owned.contains(where: { $0.reviewState == "sending" }) else { return }
         let saving = Set((state.supervisorUpdates ?? []).filter { savingReviewFeedback.contains($0.id) }.compactMap(\.goalID))
@@ -1321,13 +1321,13 @@ extension WorkspaceView {
     }
     public func goalWorkers(_ id: String) -> [Session] { goalHierarchyIndex.workers[id] ?? [] }
     public func goalWork(_ goal: Goal) -> [Session] {
-        goalFamily(goal).flatMap { goalAssociatedSessions($0) }.filter { worker in !worker.archived && worker.activity == "Running" && worker.activeTurn != nil && !attention.contains(where: { $0.sessionID == worker.id }) }
+        goalFamily(goal).flatMap { goalAssociatedSessions($0) }.filter { worker in !worker.archived && worker.activity == "Running" && worker.activeTurn != nil && !isHeldUp(worker.id) }
     }
     /// Agents whose open turn stands still until the user answers a question or a dialog, such as
     /// a permission prompt in their terminal. `goalWork` leaves them out. A request left over from a
     /// turn that isn't running holds nothing up.
     func goalTurnsAwaitingAnswer(_ goal: Goal) -> [Session] {
-        goalInputSessions(goal).filter { $0.activity == "Running" && $0.activeTurn != nil }
+        goalInputSessions(goal).filter { $0.activity == "Running" && $0.activeTurn != nil && isHeldUp($0.id) }
     }
     /// The sessions a due check of an external wait is holding for. A session inside
     /// `ymux_wait_for_updates` isn't doing anything: a worker may be waiting for this

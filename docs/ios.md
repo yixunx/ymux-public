@@ -98,6 +98,7 @@ xcrun devicectl device install app --device <udid> build/DerivedData/Build/Produ
 - `/stopping?title=…`: how many of the goal's agents Stop Them Too is stopping;
 - `/archived?name=…[&on=0|1]`: whether that project is archived (`archived` or `active`), setting it first with `on`. The fixture archives "Tax return 2024" (#298), which `ArchivedProjectsUITests` uses;
 - `/needs-you-working?on=1`: add goals that need you while an agent works on them (#293), `on=0` to remove them;
+- `/agent-requests?on=1`: add "Build the fence", whose agents ask for a command, two edits, two questions and something only the terminal answers (`on=0` removes it); `/agent-answer?session=…` is the answer that agent got, in JSON, or `none`;
 - `/turn?session=…&on=0|1`: the session with that title ends its turn (`idle`) or starts one (`running`), for the working line (#302);
 - `/manager?text=…`: the goal manager's entries with exactly that text, then `entries=` (all of them) and `clears=`;
 - `/manager-images`: how many images the goal manager's discussion links and how many of their files exist, as `links/files`, then `paths` when the manager's last message carried their absolute paths (#325), else `no paths`;
@@ -160,6 +161,8 @@ Keep scroll loops cheap: `for _ in 0..<n where !row.isHittable { app.swipeUp() }
 `FinishGoalUITests` (#269) uses the fixture's "Repot the herbs", whose lead and a worker have turns, another worker is starting and a worker of its finished subgoal "Pick the pots" has a turn (the fixture has no Codex, so they never settle). Mark as Done asks with the Mac's words; Cancel leaves the goal open; Let Them Finish marks it done and stops nothing (`/stopping` 0); with the features withheld there's no question; Stop Them Too stops every agent it listed. `PhoneActionsUITests`' Mark as Done on a goal with nothing running checks there's no question.
 
 `AgentsUITests` (#396) adds the fixture's "Paint the shed" with `/agents?on=1`: an idle Claude lead, a working worker, one waiting for an approval, a hibernated one, one with a plugin from before #396 and a Codex worker. Stand-in plugins (`connectFixtureTerminalAgent`) answer as Claude Code does, and `/prompts?session=…` says what an agent received (`count=N last=<base64>`). It checks the row and the list's states, that a typed prompt (spaces at both ends, two lines, a `<ymux-…>` tag, quotes, an emoji) arrives byte for byte, Claude Code's refusal of `/compact`, the working agent's `queued`, the older plugin's blocker, opening the list from the More menu (#397), and neither for an older Mac. `AgentsTests` covers the list's order, summary and words.
+
+`AgentRequestsUITests` adds "Build the fence" with `/agent-requests?on=1` and answers from Needs you: a command (Allow once, with what **Always allow** saves in words), an edit with its diff (Deny) and two questions, one with several answers, each checked with `/agent-answer`; then a request that only the terminal answers, which has no buttons.
 
 `ManagerTabUITests.testNewSwitchAndCloseConversation` uses two conversations, checks message isolation against the fixture and switches through the title menu, then closes a conversation from the toolbar and an empty one from the menu. It attaches the `09_` screenshots when `TEST_RUNNER_YMUX_SHOTS=1`.
 

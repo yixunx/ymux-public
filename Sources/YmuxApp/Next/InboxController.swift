@@ -217,10 +217,18 @@ import YmuxProtocol
         switch item.kind {
         case .action(_, let action), .reviews(_, let action): return GoalMentionHosts.shared.plain(action, on: host(item))
         case .review(_, let guide, let request): return view.reviewGuide(guide)?.name ?? request.map { GoalMentionHosts.shared.plain($0, on: host(item)) } ?? "a review"
-        case .attention(let session, _): return "Question from " + (view.session(session).map { view.agentName($0) } ?? "an agent")
+        case .attention(let session, _):
+            // Once it's answered it's gone, and with it which of the two it was.
+            let kind = agentRequest(item).map { $0.title == "Approval needed" ? "Approval for " : "Question from " } ?? "Request from "
+            return kind + (view.session(session).map { view.agentName($0) } ?? "an agent")
         case .localTask(let goalID, let id): return view.goal(goalID)?.localTasks?.first { $0.id == id }?.title ?? "a local task"
         case .problem(let goalID, let key): return view.goal(goalID)?.backgroundProblems?.first { $0.key == key }?.reason ?? "a background problem"
         }
+    }
+    /// The agent's request an item is about, while it's open.
+    func agentRequest(_ item: InboxItem) -> Attention? {
+        guard case .attention(_, let id) = item.kind else { return nil }
+        return view(item)?.attention.first { $0.id == id }
     }
     /// The review an approval is for.
     func reviewName(_ done: InboxSession.PendingDone) -> String? { done.guideID.flatMap { view(done.item)?.reviewGuide($0)?.name } }

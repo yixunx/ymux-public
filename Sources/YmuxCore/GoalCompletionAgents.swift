@@ -17,7 +17,7 @@ extension WorkspaceView {
     /// counted: nothing of it is known to be running.
     public func agentIsRunning(_ s: Session) -> Bool {
         s.activeTurn != nil || s.activity == "Running" || s.activity == "Creating" || waitingSessionIDs.contains(s.id)
-            || hasBackgroundWork(s) || attention.contains { $0.sessionID == s.id }
+            || hasBackgroundWork(s) || isHeldUp(s.id)
     }
     /// The lead and workers of the goal and its subgoals that would keep running if it
     /// were marked done now. Side chats and the goal manager aren't the goal's agents.
@@ -33,7 +33,7 @@ extension WorkspaceView {
     }
     /// What a running agent is doing, in Mark as Done's question.
     public func runningAgentActivity(_ s: Session) -> String {
-        if attention.contains(where: { $0.sessionID == s.id }) { return "Waiting for your answer" }
+        if isHeldUp(s.id) { return "Waiting for your answer" }
         if s.activeTurn != nil || s.activity == "Running" { return "Working" }
         if let tasks = claudeBackgroundTasks[s.id], !s.archived {
             return tasks.count == 1 ? "Background task: " + tasks[0] : "\(tasks.count) background tasks"

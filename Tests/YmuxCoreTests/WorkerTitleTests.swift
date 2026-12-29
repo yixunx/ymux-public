@@ -61,19 +61,22 @@ final class WorkerTitleTests: XCTestCase {
         }
         XCTAssertEqual(c.state.receipts.count, 1)
     }
-    @MainActor func testCurrentApplicationPolicyPreservesInputContextAndExecutionSettings() {
-        let worker = Session(projectID: "meta", title: "Worker", workspace: "/tmp", readOnly: true)
+    @MainActor func testWithSessionPolicyPreservesInputContextAndExecutionSettingsWithoutInjectingTurnPolicy() {
+        var worker = Session(projectID: "meta", title: "Worker", workspace: "/tmp", readOnly: true)
+        worker.handoffContext = "Handoff summary"
         let original: Object = ["threadId": "saved-thread", "input": [["type": "text", "text": "literal user input"]], "expectedTurnId": "active-turn", "permissions": "existing-profile", "approvalPolicy": "on-request", "model": "existing-model", "collaborationMode": ["mode": "plan"], "additionalContext": ["external": ["kind": "untrusted", "value": "external evidence"]]]
         let result = Coordinator.withSessionPolicy(original, session: worker)
         for key in original.keys where key != "additionalContext" { XCTAssertEqual(jsonText(result[key]!), jsonText(original[key]!)) }
         let context = object(result["additionalContext"])
         XCTAssertEqual(jsonText(context["external"]!), jsonText(object(original["additionalContext"])["external"]!))
-        XCTAssertEqual(object(context["ymux.session-policy.00"])["kind"] as? String, "application")
-        XCTAssertEqual(object(context["ymux.session-policy.00"])["value"] as? String, Coordinator.instructions(for: worker))
+        XCTAssertEqual(object(context["ymux.handoff"])["kind"] as? String, "application")
+        XCTAssertEqual(object(context["ymux.handoff"])["value"] as? String, "Handoff summary")
+        XCTAssertTrue(context.keys.filter { $0.hasPrefix("ymux.session-policy") }.isEmpty, "Stable instructions go via developerInstructions, not per-turn additionalContext")
     }
-    @MainActor func testLongManagerPolicyIsDeliveredCompletelyInBoundedOrderedParts() {
+    @MainActor func testLongManagerContextChunksInBoundedOrderedParts() {
         let manager = Session(projectID: "meta", title: "Manager", workspace: "/tmp", manager: true)
-        let context = object(Coordinator.withSessionPolicy([:], session: manager)["additionalContext"])
+        var context: Object = [:]
+        Coordinator.addContext(Coordinator.instructions(for: manager), prefix: "ymux.chunk", to: &context)
         let parts = context.keys.sorted().map { object(context[$0]) }
         XCTAssertGreaterThan(parts.count, 1)
         XCTAssertTrue(parts.allSatisfy { ($0["kind"] as? String) == "application" && string($0["value"]).count <= 2500 })

@@ -25,10 +25,10 @@ import YmuxProtocol
         try c.persist()
         return Setup(c: c, service: HostService(model: c, hostName: "test-host", ymuxVersion: "9.9.9"), lead: lead, goal: goal)
     }
-    private func connected(_ s: Setup, pipe: MemoryPipe = MemoryPipe(), timeout: TimeInterval = 5) async throws -> HostClient {
+    private func connected(_ s: Setup, pipe: MemoryPipe = MemoryPipe(), timeout: TimeInterval = 5, restoring: HostClient.Snapshot? = nil) async throws -> HostClient {
         pipes.append(pipe)
         s.service.serve(pipe.host, caller: .human(via: "test"))
-        let client = HostClient(timeout: timeout)
+        let client = restoring.map { HostClient(restoring: $0, timeout: timeout) } ?? HostClient(timeout: timeout)
         try await client.connect(pipe.client)
         return client
     }
@@ -179,6 +179,17 @@ import YmuxProtocol
         XCTAssertEqual(status(s), "snoozed")
         XCTAssertTrue(try s.service.setStatus(HostAPI.GoalStatusChange(goalID: s.goal.id, status: "snoozed", until: until, requestID: id())).duplicate)
         XCTAssertFalse(try s.service.setStatus(HostAPI.GoalStatusChange(goalID: s.goal.id, status: "snoozed", until: until.addingTimeInterval(60), requestID: id())).duplicate)
+    }
+
+    /// A cache full of old outcomes drops those: whoever sent a command still waits to read its own.
+    func testAFullCacheKeepsTheNewestOutcomes() async throws {
+        let s = try fixture(), limit = 200, old = HostClient.Outcome.done(HostAPI.CommandResult(outcome: "updated", duplicate: false, goalID: s.goal.id))
+        let saved = HostClient.Snapshot(hello: nil, goals: [:], details: [:], discussions: [:], watched: [], queue: [],
+                                        outcomes: Dictionary(uniqueKeysWithValues: (0..<limit).map { _ in (id(), old) }), updatedAt: nil, projects: [], models: [])
+        let client = try await connected(s, restoring: saved), sent = (0..<20).map { _ in id() }
+        for (i, request) in sent.enumerated() { await client.send(.setStatus(HostAPI.GoalStatusChange(goalID: s.goal.id, status: i % 2 == 0 ? "done" : "active", requestID: request))) }
+        let kept = await client.outcomes
+        XCTAssertEqual(kept.count, limit); XCTAssertEqual(sent.filter { kept[$0] == nil }, [])
     }
 
     // MARK: Attachments

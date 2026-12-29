@@ -4,9 +4,10 @@ import YmuxPrompts
 /// ymux's own share of an agent's context (#118). A long goal's lead re-reads
 /// the same goal, discussion and inbox after every trigger, and each read used
 /// to repeat everything. Reads now abbreviate content the same thread already
-/// received, and the role policy is sent per turn only when the thread lacks it.
-/// Both are remembered per thread until its next compaction, which drops tool
-/// output; the memory is in-process, so a restart sends everything once again.
+/// received, and stable role instructions live in Codex's `developerInstructions`
+/// (refreshed at idle turn boundaries via `thread/unsubscribe` + `thread/resume`
+/// when they change). Read memory is per thread until its next compaction, which
+/// drops tool output; the memory is in-process, so a restart sends reads once again.
 @MainActor extension Coordinator {
     nonisolated static let repeatedReadMinimum = 200
     /// Larger results may be clipped in the provider's history, so they are not remembered.
@@ -23,7 +24,6 @@ import YmuxPrompts
 
     func noteCodexCompaction(_ index: Int, threadID: String, turnID: String) {
         compactionTurns[state.sessions[index].id] = turnID
-        invalidateApplicationContext(index, threadID: threadID, cause: .compacted, viaTurnOnly: true)
         forgetDeliveredContext(threadID: threadID)
         forgetContext(index)
     }
@@ -36,7 +36,6 @@ import YmuxPrompts
         for i in state.sessions.indices where state.sessions[i].seenReview?.threadID == threadID { state.sessions[i].seenReview = nil; forgot = true }
         for i in state.sessions.indices where state.sessions[i].readGuides?.threadID == threadID { state.sessions[i].readGuides = nil; forgot = true }
         if forgot { saveUI() }
-        if threadPolicies[threadID]?.viaTurn == true { threadPolicies[threadID] = nil }
     }
 
     /// Only Codex reports compaction, which is what makes the memory safe.
@@ -90,49 +89,108 @@ import YmuxPrompts
     func currentInstructions(_ session: Session) -> String {
         Self.instructions(for: session, routing: routingInstructions(for: session))
     }
-    /// True when the thread started with the current policy as developer
-    /// instructions, or received it per turn since its last compaction.
+    /// Fingerprint persisted for a Codex thread whose `developerInstructions` were
+    /// already confirmed (not an older `viaTurn` per-turn fallback).
+    func persistedCodexPolicyDigest(_ session: Session) -> String? {
+        guard let history = session.contextHistory,
+              history.held.threadID == session.threadID,
+              history.viaTurn != true,
+              history.loss == nil else { return nil }
+        return history.held.digest
+    }
+    /// True when the Codex thread already holds the current instructions in its
+    /// `developerInstructions` (either recorded in memory or persisted from an
+    /// earlier ymux run).
     func threadHoldsPolicy(_ session: Session) -> Bool {
-        session.provider == .codex && !session.threadID.isEmpty
-            && threadPolicies[session.threadID]?.fingerprint == Self.fingerprint(currentInstructions(session))
+        guard session.provider == .codex, !session.threadID.isEmpty else { return false }
+        guard Self.hasInstructions(session) else { return true }
+        let expected = Self.fingerprint(currentInstructions(session))
+        return (threadPolicies[session.threadID] ?? persistedCodexPolicyDigest(session)) == expected
     }
-    func notePolicy(_ session: Session, threadID: String, viaTurn: Bool) {
-        guard session.provider == .codex, !threadID.isEmpty, Self.hasInstructions(session), !viaTurn || !session.isStandalone else { return }
-        threadPolicies[threadID] = (Self.fingerprint(currentInstructions(session)), viaTurn)
+    func notePolicy(_ session: Session, threadID: String) {
+        guard session.provider == .codex, !threadID.isEmpty, Self.hasInstructions(session) else { return }
+        let text = currentInstructions(session)
+        let digest = Self.fingerprint(text)
+        threadPolicies[threadID] = digest
+        if let index = state.sessions.firstIndex(where: { $0.id == session.id && $0.threadID == threadID }),
+           state.sessions[index].contextHistory?.held.threadID != threadID {
+            noteApplicationContext(
+                index,
+                threadID: threadID,
+                sent: SentApplicationContext(digest: digest, parts: applicationContextParts(state.sessions[index]), bytes: text.utf8.count),
+                turnID: nil,
+                viaTurn: false,
+                didSend: false
+            )
+        }
     }
-    /// Capture the policy actually offered, before awaiting Codex. Other Codex
-    /// application context (inbox and handoff) is per-prompt.
-    func codexContextOffered(_ session: Session, params: Object, sendsPolicy: Bool) -> SentApplicationContext? {
-        guard observesApplicationContext(session) else { return nil }
-        let entries = object(params["additionalContext"])
-        let text = sendsPolicy
-            ? entries.keys.sorted().filter { $0.hasPrefix("ymux.session-policy.") }.map { string(object(entries[$0])["value"]) }.joined()
-            : currentInstructions(session)
-        guard !text.isEmpty else { return nil }
-        return SentApplicationContext(digest: Self.fingerprint(text), parts: applicationContextParts(session), bytes: text.utf8.count)
+    /// Records the initial `developerInstructions` baseline on `contextHistory` once
+    /// the session holds its real Codex `threadID`.
+    func noteCodexBaselineContextIfNeeded(_ session: Session) {
+        guard session.provider == .codex, !session.threadID.isEmpty, Self.hasInstructions(session),
+              let index = state.sessions.firstIndex(where: { $0.id == session.id && $0.threadID == session.threadID }),
+              state.sessions[index].contextHistory?.held.threadID != session.threadID,
+              let digest = threadPolicies[session.threadID] else { return }
+        let text = currentInstructions(state.sessions[index])
+        noteApplicationContext(
+            index,
+            threadID: session.threadID,
+            sent: SentApplicationContext(digest: digest, parts: applicationContextParts(state.sessions[index]), bytes: text.utf8.count),
+            turnID: nil,
+            viaTurn: false,
+            didSend: false
+        )
+    }
+    /// Refreshes a Codex thread's `developerInstructions` at an idle turn boundary when
+    /// the stable instructions changed or were not yet confirmed on the thread.
+    /// Unsubscribes first so Codex reloads the thread config instead of rejoining an
+    /// already-loaded in-memory thread with stale `developerInstructions` (verified on
+    /// Codex `app-server` 0.180.0). Never runs during an active turn or steer.
+    func refreshCodexDeveloperInstructionsIfNeeded(_ session: Session) async throws {
+        guard session.provider == .codex, !session.threadID.isEmpty, Self.hasInstructions(session),
+              session.activeTurn == nil else { return }
+        if threadHoldsPolicy(session) {
+            noteCodexBaselineContextIfNeeded(session)
+            return
+        }
+        await unloadingThreads[session.id]?.value
+        // Unload from in-memory cache so `thread/resume` applies the new `developerInstructions`.
+        _ = try? await client.call("thread/unsubscribe", ["threadId": session.threadID], timeout: 10)
+        do {
+            _ = try await resumeWithoutTurns(session)
+        } catch {
+            guard client.connected, !error.localizedDescription.contains("timed out") else { throw error }
+            _ = try await fullResume(session)
+        }
+        let latest = state.sessions.first(where: { $0.id == session.id }) ?? session
+        guard latest.threadID == session.threadID else { return }
+        let text = currentInstructions(latest)
+        let digest = Self.fingerprint(text)
+        threadPolicies[session.threadID] = digest
+        if let index = state.sessions.firstIndex(where: { $0.id == session.id && $0.threadID == session.threadID }) {
+            let old = state.sessions[index].contextHistory.flatMap { $0.held.threadID == session.threadID ? $0 : nil }
+            noteApplicationContext(
+                index,
+                threadID: session.threadID,
+                sent: SentApplicationContext(digest: digest, parts: applicationContextParts(latest), bytes: text.utf8.count),
+                turnID: nil,
+                viaTurn: false,
+                didSend: old != nil && (old?.held.digest != digest || old?.viaTurn == true || old?.loss != nil)
+            )
+        }
     }
 
-    func noteCodexContextAccepted(_ session: Session, offered: SentApplicationContext?, sendsPolicy: Bool, turnID: String) {
-        let policy = threadPolicies[session.threadID]
-        if sendsPolicy { notePolicy(session, threadID: session.threadID, viaTurn: true) }
-        guard let offered, let index = state.sessions.firstIndex(where: { $0.id == session.id }) else { return }
-        let unseenSinceLaunch = observedCodexContextThreads.insert(session.threadID).inserted
-        if !sendsPolicy, state.sessions[index].contextHistory?.held.threadID == session.threadID { return }
-        noteApplicationContext(index, threadID: session.threadID, sent: offered, turnID: turnID,
-                               viaTurn: sendsPolicy || policy?.viaTurn == true, didSend: sendsPolicy,
-                               lostOnRestart: unseenSinceLaunch && policy == nil)
-    }
-
-    /// Turn parameters carrying the role policy only when the thread lacks it.
-    func turnParameters(_ params: Object, session: Session) -> (params: Object, sendsPolicy: Bool) {
-        let sends = !threadHoldsPolicy(session)
-        var params = Self.withSessionPolicy(params, session: session, includePolicy: sends, routing: routingInstructions(for: session))
+    /// Turn parameters carrying only transient per-turn context (handoff, manager inbox,
+    /// other managers, and pre-#464 older lead routing). Stable instructions travel via
+    /// `developerInstructions` on `thread/start` and idle `thread/resume`.
+    func turnParameters(_ params: Object, session: Session) -> Object {
+        var params = Self.withSessionPolicy(params, session: session)
         var context = object(params["additionalContext"])
         if let note = managerInboxPrompt(session) { Self.addContext(note, prefix: "ymux.manager-inbox", to: &context) }
         if let note = otherManagerContext(session) { Self.addContext(note, prefix: "ymux.other-managers", to: &context) }
         if let routing = olderLeadRouting(session) { Self.addContext(routing, prefix: "ymux.routing", to: &context) }
         if !context.isEmpty { params["additionalContext"] = context }
-        return (params, sends && !session.isStandalone)
+        return params
     }
     /// The user's routing instructions for a lead whose Codex thread started before the goal_routing
     /// guide (#464): with each prompt while it routes the goal, so its policy stays the same.

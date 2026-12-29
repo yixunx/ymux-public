@@ -99,26 +99,27 @@ final class ContextBudgetTests: XCTestCase {
         XCTAssertNotNil((mail["messages"] as? [Object])?.first?["text"])
     }
 
-    @MainActor func testTurnPolicyIsSentOnlyWhenTheThreadLacksIt() throws {
+    @MainActor func testTurnParametersOmitPolicyAndDeveloperInstructionsSurviveCompaction() throws {
         let (c, dir, _, worker) = try fixture(); defer { try? FileManager.default.removeItem(at: dir) }
         func policyKeys() -> Int {
             let session = c.state.sessions.first { $0.id == worker }!
-            return object(c.turnParameters(["threadId": session.threadID], session: session).params["additionalContext"]).keys.filter { $0.hasPrefix("ymux.session-policy") }.count
+            return object(c.turnParameters(["threadId": session.threadID], session: session)["additionalContext"]).keys.filter { $0.hasPrefix("ymux.session-policy") }.count
         }
-        XCTAssertGreaterThan(policyKeys(), 0, "A resumed thread may hold stale developer instructions")
-        c.notePolicy(c.state.sessions[1], threadID: "worker-thread", viaTurn: false)
-        XCTAssertEqual(policyKeys(), 0, "A thread started with current developer instructions needs no copy")
+        XCTAssertEqual(policyKeys(), 0, "Codex never injects ymux.session-policy into per-turn additionalContext")
+        XCTAssertFalse(c.threadHoldsPolicy(c.state.sessions[1]), "An untracked thread needs developerInstructions refresh")
+        c.notePolicy(c.state.sessions[1], threadID: "worker-thread")
+        XCTAssertTrue(c.threadHoldsPolicy(c.state.sessions[1]), "A thread started with current developer instructions holds it")
         c.client.onNotification?("thread/compacted", ["threadId": "worker-thread", "turnId": "x"])
-        XCTAssertEqual(policyKeys(), 0, "Developer instructions survive compaction")
+        XCTAssertTrue(c.threadHoldsPolicy(c.state.sessions[1]), "Developer instructions survive compaction")
         c.state.sessions[1].parentID = "another-manager"
-        XCTAssertGreaterThan(policyKeys(), 0, "Changed policy is sent")
-        c.notePolicy(c.state.sessions[1], threadID: "worker-thread", viaTurn: true)
-        XCTAssertEqual(policyKeys(), 0)
+        XCTAssertFalse(c.threadHoldsPolicy(c.state.sessions[1]), "Changed policy triggers idle developerInstructions refresh")
+        c.notePolicy(c.state.sessions[1], threadID: "worker-thread")
+        XCTAssertTrue(c.threadHoldsPolicy(c.state.sessions[1]))
         c.client.onNotification?("thread/compacted", ["threadId": "worker-thread", "turnId": "y"])
-        XCTAssertGreaterThan(policyKeys(), 0, "Compaction may drop per-turn context")
+        XCTAssertTrue(c.threadHoldsPolicy(c.state.sessions[1]), "Developer instructions survive subsequent compaction too")
         c.state.sessions[1].modelChoice = ModelChoice(provider: .claude, model: "sonnet", effort: "")
-        c.notePolicy(c.state.sessions[1], threadID: "worker-thread", viaTurn: false)
-        XCTAssertGreaterThan(policyKeys(), 0, "Only Codex threads are tracked")
+        c.notePolicy(c.state.sessions[1], threadID: "worker-thread")
+        XCTAssertFalse(c.threadHoldsPolicy(c.state.sessions[1]), "Only Codex threads are tracked here")
     }
 
     @MainActor func testSessionListingSummarizesInternalMarkupButInspectKeepsOriginal() async throws {

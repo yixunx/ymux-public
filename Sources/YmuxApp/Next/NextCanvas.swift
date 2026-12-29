@@ -549,7 +549,7 @@ struct NextCanvasCard: View {
         let phase = workspaceView.phase(of: session)
         // A lead ymux replaced says why (#314).
         if session.archived, let reason = session.replacedReason { return "Replaced: " + reason }
-        if phase == .needsYou { return workspaceView.attention.first { $0.sessionID == session.id }?.title ?? "Waiting for your answer" }
+        if phase == .needsYou { return workspaceView.requestTitle(session.id) ?? "Waiting for your answer" }
         if phase == .running && !session.intent.isEmpty || size.height >= 150 { return session.intent.isEmpty ? nil : session.intent }
         let last = recentOutput.split(whereSeparator: \.isNewline).last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map(String.init)
         return last ?? (session.intent.isEmpty ? nil : session.intent)

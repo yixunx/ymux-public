@@ -46,22 +46,28 @@ import YmuxProtocol
         let common: Object = ["binding": "binding", "threadId": s.threadID]
         return try await w.c.terminalCLIRequest(s.id, operation: operation, body: common.merging(fields) { _, new in new })
     }
-    /// What each session holds after its first prompt.
+    /// What each session holds after its initial system-prompt delivery.
     private func hold(_ w: World) async throws {
         for s in w.c.state.sessions {
-            if s.provider == .codex { w.c.notePolicy(s, threadID: s.threadID, viaTurn: true); continue }
-            _ = try await request(w, s, "ready")
-            let offered = try await request(w, s, "prompt", ["text": "Hello"])
-            _ = try await request(w, s, "context", ["text": string(offered["context"]), "contextParts": string(offered["contextParts"]), "turnId": "t", "receipt": "1"])
+            if s.provider == .codex { w.c.notePolicy(s, threadID: s.threadID); continue }
+            if s.provider == .claude {
+                w.c.state.settings.claudeExecutable = "/usr/bin/true"
+                _ = try w.c.claudeArguments(s)
+                _ = try await request(w, s, "ready")
+                continue
+            }
+            let ready = try await request(w, s, "ready")
+            _ = try await request(w, s, "context", ["text": string(ready["context"]), "contextParts": string(ready["contextParts"]), "turnId": "t", "receipt": "1"])
         }
     }
-    /// Whether the next prompt sends the application context again, as the provider's side decides it:
-    /// the plugins compare the text with what they hold, and a reconnect compares the digest.
+    /// Whether the session's stable system prompt needs a refresh now.
     private func resends(_ w: World, _ s: Session, held: String, line: UInt = #line) async throws -> Bool {
-        if s.provider == .codex { return w.c.turnParameters([:], session: s).sendsPolicy }
-        let differs = string(try await request(w, s, "prompt", ["text": "Next"])["context"]) != held
-        let dropped = try await request(w, s, "ready")["heldContext"] == nil
-        XCTAssertEqual(differs, dropped, "the plugin and a reconnect agree: \(s.provider) \(s.id)", line: line)
+        if s.provider == .codex { return !w.c.threadHoldsPolicy(s) }
+        if s.provider == .claude { return w.c.claudeNeedsSystemPromptRefresh(s) }
+        let poll = try await request(w, s, "poll", ["contextDigest": Coordinator.contextDigest(held)])
+        let differs = poll["context"] != nil
+        let dropped = try await request(w, s, "ready")["appliedContextDigest"] == nil
+        XCTAssertEqual(differs, dropped, "pi poll and reconnect agree: \(s.provider) \(s.id)", line: line)
         return differs
     }
     private func guide(_ w: World, _ s: Session, _ topic: String) async -> (ok: Bool, text: String) {
@@ -117,13 +123,13 @@ import YmuxProtocol
             let sent = try c.sendMessage(from: "lead", to: "front", text: "Please decide")
             if provider == .codex {
                 let params = c.turnParameters([:], session: w.front)
-                XCTAssertFalse(params.sendsPolicy)
-                XCTAssertTrue(jsonText(params.params).contains("1 messages from other sessions"))
+                XCTAssertTrue(object(params["additionalContext"]).keys.filter { $0.hasPrefix("ymux.session-policy") }.isEmpty)
+                XCTAssertTrue(jsonText(params).contains("1 messages from other sessions"))
             } else {
                 for _ in 0..<2 {
                     let typed = try await request(w, w.front, "prompt", ["text": "Hi"])
                     XCTAssertTrue(string(typed["promptContext"]).contains("1 messages from other sessions"))
-                    XCTAssertEqual(string(typed["context"]), held)
+                    if provider == .claude { XCTAssertNil(typed["context"]) } else { XCTAssertEqual(string(typed["context"]), held) }
                 }
                 let lead = try await request(w, w.lead, "prompt", ["text": "Hi"])
                 XCTAssertNil(lead["promptContext"], "only the goal manager has one")
@@ -132,7 +138,7 @@ import YmuxProtocol
                 let turn = Task { try await c.providerTurn(w.front, text: "From the app", human: true) }
                 var command: Object?
                 for _ in 0..<500 where command == nil { command = c.claudeCommands["front"]?.first; if command == nil { try await Task.sleep(nanoseconds: 1_000_000) } }
-                XCTAssertEqual(string(command?["context"]), held)
+                if provider == .claude { XCTAssertNil(command?["context"]) } else { XCTAssertEqual(string(command?["context"]), held) }
                 XCTAssertTrue(string(command?["promptContext"]).contains("1 messages from other sessions"))
                 _ = try await request(w, w.front, "ack", ["id": string(command?["id"]), "result": ["turn": ["id": "t2"]]])
                 _ = try await turn.value
@@ -191,13 +197,13 @@ import YmuxProtocol
         for part in [Coordinator.reviewCommentsGuide, Coordinator.backgroundGoalGuide, Coordinator.ownerRouting] { XCTAssertTrue(text.contains(part), String(part.prefix(60))) }
         for topic in ["review_comments", "background_goals", "goal_routing"] { XCTAssertFalse(text.contains(topic), topic) }
         XCTAssertTrue(text.contains("topic pr_review"), "it has that one")
-        c.notePolicy(w.lead, threadID: w.lead.threadID, viaTurn: true)
+        c.notePolicy(w.lead, threadID: w.lead.threadID)
         try c.setGoalRoutingInstructions(routing)
-        XCTAssertFalse(jsonText(c.turnParameters([:], session: w.lead).params).contains(routing))
+        XCTAssertFalse(jsonText(c.turnParameters([:], session: w.lead)).contains(routing))
         c.state.goals![0].projectIDs = []
         let turn = c.turnParameters([:], session: w.lead)
-        XCTAssertFalse(turn.sendsPolicy)
-        XCTAssertTrue(string(object(object(turn.params["additionalContext"])["ymux.routing.000"])["value"]).contains(routing))
+        XCTAssertTrue(object(turn["additionalContext"]).keys.filter { $0.hasPrefix("ymux.session-policy") }.isEmpty)
+        XCTAssertTrue(string(object(object(turn["additionalContext"])["ymux.routing.000"])["value"]).contains(routing))
         XCTAssertNil(c.guideReminder(c.state.goals!, reader: "lead", reviews: true), "it can't read them")
 
         // A new thread, also after /clear, has the topics; a fork keeps its source's tools and text.
@@ -220,20 +226,25 @@ import YmuxProtocol
         }
     }
 
-    /// A record an earlier version saved still reads, and the changed text goes out exactly once.
+    /// A record an earlier version saved still reads, and the changed text refreshes once.
     func testARecordFromBeforeDecodesAndResendsOnce() async throws {
         for provider in [AgentProvider.claude, .pi] {
             let w = try world(provider, version: "2.0"), c = w.c
+            c.state.settings.claudeExecutable = "/usr/bin/true"
             let parts = #"{"version":"1.0","policy":"old","conditions":{"routesGoal":false,"backgroundGoal":true,"reviewsGoal":false,"scheduledGoals":true,"remoteHosts":true},"routing":"old","model":"m1","handoff":"h","inbox":"i"}"#
             let history = #"{"held":{"threadID":"lead-thread","digest":"old"},"viaTurn":true,"lastReceipt":"binding:1.1","parts":\#(parts)}"#
             c.state.sessions[1].contextHistory = try JSONDecoder().decode(ApplicationContextHistory.self, from: Data(history.utf8))
             c.state.sessions[1].claudeHeldContext = HeldContext(threadID: "lead-thread", digest: "old")
-            let ready = try await request(w, w.lead, "ready")
-            XCTAssertNil(ready["heldContext"], "the changed text goes with the next prompt")
-            let offered = try await request(w, w.lead, "prompt", ["text": "Hello"])
-            _ = try await request(w, w.lead, "context", ["text": string(offered["context"]), "contextParts": string(offered["contextParts"]), "turnId": "t", "receipt": "2"])
+            if provider == .claude {
+                _ = try c.claudeArguments(w.lead)
+                _ = try await request(w, w.lead, "ready")
+            } else {
+                let ready = try await request(w, w.lead, "ready")
+                XCTAssertNil(ready["appliedContextDigest"], "the changed text refreshes on before_agent_start")
+                _ = try await request(w, w.lead, "context", ["text": string(ready["context"]), "contextParts": string(ready["contextParts"]), "turnId": "t", "receipt": "2"])
+            }
             XCTAssertEqual(w.lead.contextHistory?.pending?.map(\.report.reasons), [["ymux was updated (1.0 → 2.0)."]])
-            let again = try await resends(w, w.lead, held: string(offered["context"]))
+            let again = try await resends(w, w.lead, held: c.claudeContext(w.lead))
             XCTAssertFalse(again)
             // An earlier ymux (a downgrade, or a goal moved to an older host) still reads the new record.
             struct OldConditions: Codable { var routesGoal, backgroundGoal, reviewsGoal, scheduledGoals, remoteHosts: Bool }
@@ -307,9 +318,9 @@ import YmuxProtocol
         XCTAssertFalse(Coordinator.needsReviewGuide(update))
     }
 
-    /// A goal's move sets its note before the conversation's first prompt on the new host, which has
-    /// no record of what the conversation holds: one send, and again after a compaction.
-    func testTheHandoffIsDeliveredOnceAndAgainAfterACompaction() async throws {
+    /// A goal's move sets its handoff note in the conversation's system prompt on the new host,
+    /// where it stays intact across compaction without resending in user messages.
+    func testTheHandoffStaysInTheSystemPromptAcrossCompaction() async throws {
         for provider in [AgentProvider.claude, .pi] {
             let w = try world(provider), c = w.c
             c.state.sessions[1].handoffContext = "<ymux_move>\nMoved here\n</ymux_move>"
@@ -319,10 +330,10 @@ import YmuxProtocol
             c.state.goals![0].background = true
             let again = try await resends(w, w.lead, held: held)
             XCTAssertFalse(again)
-            _ = try await request(w, w.lead, "context", provider == .pi ? ["text": NSNull()] : ["text": NSNull(), "compactStartedAt": Date().timeIntervalSince1970 * 1000 + 1000, "compactedAt": Date().timeIntervalSince1970 * 1000 + 2000])
-            XCTAssertNil(w.lead.claudeHeldContext)
-            let after = try await request(w, w.lead, "prompt", ["text": "After"])
-            XCTAssertTrue(string(after["context"]).contains("Moved here"))
+            _ = try await request(w, w.lead, "context", provider == .pi ? ["compacted": true] : ["text": NSNull(), "compactStartedAt": Date().timeIntervalSince1970 * 1000 + 1000, "compactedAt": Date().timeIntervalSince1970 * 1000 + 2000])
+            XCTAssertEqual(w.lead.claudeHeldContext?.digest, Coordinator.contextDigest(held))
+            let afterResend = try await resends(w, w.lead, held: held)
+            XCTAssertFalse(afterResend)
         }
     }
 }

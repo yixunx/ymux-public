@@ -29,10 +29,13 @@ import XCTest
     }
 
     private func accepted(_ model: Coordinator, _ id: String, _ at: Double, reported: Double? = nil) async throws {
-        let fields = model.terminalContextFields(model.state.sessions[0])
-        var body: Object = ["text": string(fields["context"]), "offeredAt": at, "sentAt": reported ?? at,
+        let text = model.claudeContext(model.state.sessions[0])
+        let parts = model.observesApplicationContext(model.state.sessions[0]) ? model.applicationContextParts(model.state.sessions[0]) : nil
+        var body: Object = ["text": text, "offeredAt": at, "sentAt": reported ?? at,
                             "receipt": "\(Int(at)).1", "turnId": "turn"]
-        body["contextParts"] = fields["contextParts"]
+        if let parts, let data = try? JSONEncoder().encode(parts) {
+            body["contextParts"] = String(decoding: data, as: UTF8.self)
+        }
         _ = try await request(model, id, "context", body)
     }
     private func append(_ line: String, to transcript: URL) throws {
@@ -71,47 +74,44 @@ import XCTest
         try append("\n" + usage + "\n", to: transcript)
         let after = try await request(model, id, "prompt", ["text": "after auto-compaction"])
         XCTAssertEqual(after["compactedAt"] as? Double, first + 2000)
-        XCTAssertTrue(string(after["context"]).contains("New text before the actual boundary"))
-        XCTAssertNil(model.state.sessions[0].claudeHeldContext)
-        try await accepted(model, id, first + 3000)
-        XCTAssertEqual(model.state.sessions[0].contextHistory?.pending?.last?.report.reasons, ["The conversation was compacted."])
+        XCTAssertNil(after["context"], "Stable instructions live in Claude's system prompt, not per-turn prompt context")
+        XCTAssertNotNil(model.state.sessions[0].claudeHeldContext, "System prompt survives compaction")
+        XCTAssertNil(model.state.sessions[0].contextHistory?.loss, "Compaction does not mark system prompt context as lost")
 
         try append(try boundary("auto-2", at: first + 4000), to: transcript)
         let next = try await request(model, id, "context-check")
         XCTAssertEqual(next["compactedAt"] as? Double, first + 4000)
-        XCTAssertNil(model.state.sessions[0].claudeHeldContext)
-        try await accepted(model, id, first + 5000)
+        XCTAssertNotNil(model.state.sessions[0].claudeHeldContext)
         let check = try await request(model, id, "context-check")
         XCTAssertEqual(check["compactedAt"] as? Double, first + 4000)
-        XCTAssertNotNil(model.state.sessions[0].claudeHeldContext)
-        XCTAssertEqual(model.state.sessions[0].contextHistory?.pending?.filter { $0.report.reasons == ["The conversation was compacted."] }.count, 2)
     }
 
-    func testHookAndLateBoundaryCountOnceAndSidechainDoesNotCount() async throws {
+    func testHookAndLateBoundaryResetSeenStateAndSidechainDoesNotCount() async throws {
         let dir = root()
         defer { try? FileManager.default.removeItem(at: dir) }
         let (model, transcript, id) = try fixture(dir)
         _ = try await request(model, id, "ready")
         try await accepted(model, id, first)
+        model.state.sessions[0].readGuides = ReadGuides(threadID: "claude-thread", topics: ["background_goals"])
         _ = try await request(model, id, "context", ["text": NSNull(), "compactStartedAt": first + 1000, "compactedAt": first + 1500])
-        XCTAssertNil(model.state.sessions[0].claudeHeldContext)
-        try await accepted(model, id, first + 2000)
+        XCTAssertNil(model.state.sessions[0].readGuides, "Compaction clears per-conversation read guides")
+        XCTAssertNotNil(model.state.sessions[0].claudeHeldContext, "Stable system prompt survives compaction")
         try append(try boundary("manual", at: first + 1400) + boundary("sidechain", at: first + 3000, sidechain: true), to: transcript)
         let check = try await request(model, id, "context-check")
         XCTAssertEqual(check["compactedAt"] as? Double, first + 1500)
-        XCTAssertNotNil(model.state.sessions[0].claudeHeldContext)
-        XCTAssertEqual(model.state.sessions[0].contextHistory?.pending?.map(\.report.reasons), [["The conversation was compacted."]])
+        XCTAssertNil(model.state.sessions[0].contextHistory?.loss)
 
+        model.state.sessions[0].readGuides = ReadGuides(threadID: "claude-thread", topics: ["review_comments"])
         try append(try boundary("before-late-hook", at: first + 4000), to: transcript)
         _ = try await request(model, id, "context-check")
-        try await accepted(model, id, first + 4500)
+        XCTAssertNil(model.state.sessions[0].readGuides)
         _ = try await request(model, id, "context", ["text": NSNull(), "compactStartedAt": first + 3500, "compactedAt": first + 5000])
         let afterLateHook = try await request(model, id, "context-check")
         XCTAssertEqual(afterLateHook["compactedAt"] as? Double, first + 4000)
         XCTAssertNotNil(model.state.sessions[0].claudeHeldContext)
     }
 
-    func testCompactionWhileClosedAndUnreadableTranscript() async throws {
+    func testCompactionWhileClosedClearsSeenStateAndUnreadableTranscriptKeepsSystemPrompt() async throws {
         let dir = root()
         defer { try? FileManager.default.removeItem(at: dir) }
         let transcript: URL
@@ -120,24 +120,25 @@ import XCTest
             transcript = path
             _ = try await request(model, id, "ready")
             try await accepted(model, id, first)
+            model.state.sessions[0].seenDiscussion = SeenDiscussion(threadID: "claude-thread", goalID: "goal", through: "old", also: nil)
             try model.persist()
             model.flushSaves()
         }
         try append(try boundary("offline", at: first + 1000), to: transcript)
         let (reopened, _, id) = try fixture(dir, existing: true)
-        let ready = try await request(reopened, id, "ready")
-        XCTAssertNil(ready["heldContext"])
-        XCTAssertEqual(reopened.state.sessions[0].contextHistory?.loss, .compacted)
-        try await accepted(reopened, id, first + 2000)
+        _ = try await request(reopened, id, "ready")
+        XCTAssertNil(reopened.state.sessions[0].seenDiscussion, "Offline compaction clears seen discussion entries")
+        XCTAssertNil(reopened.state.sessions[0].contextHistory?.loss, "System prompt survives offline compaction")
+        XCTAssertNotNil(reopened.state.sessions[0].claudeHeldContext)
         try FileManager.default.removeItem(at: transcript)
         try FileManager.default.createDirectory(at: transcript, withIntermediateDirectories: false)
-        let unreadable = try await request(reopened, id, "ready")
-        XCTAssertNotNil(unreadable["heldContext"])
+        _ = try await request(reopened, id, "ready")
+        XCTAssertNotNil(reopened.state.sessions[0].claudeHeldContext)
         XCTAssertNil(reopened.state.sessions[0].contextHistory?.loss)
         reopened.flushSaves()
     }
 
-    func testNativeToolAfterMidTurnBoundaryClearsSeenStateAndLateReceiptStaysLost() async throws {
+    func testNativeToolAfterMidTurnBoundaryClearsSeenStateWhilePreservingSystemPrompt() async throws {
         let dir = root()
         defer { try? FileManager.default.removeItem(at: dir) }
         let (model, transcript, id) = try fixture(dir)
@@ -153,9 +154,8 @@ import XCTest
         XCTAssertNil(model.state.sessions[0].seenReview)
         XCTAssertNil(model.state.sessions[0].seenDiscussion)
         XCTAssertEqual(model.state.sessions[0].activeTurn, "running")
-        try await accepted(model, id, first + 1000, reported: first + 3000)
-        XCTAssertNil(model.state.sessions[0].claudeHeldContext, "Receipt time is later than the boundary, but the actual offer was before it")
-        XCTAssertEqual(model.state.sessions[0].contextHistory?.loss, .compacted)
+        XCTAssertNotNil(model.state.sessions[0].claudeHeldContext, "System prompt survives mid-turn compaction")
+        XCTAssertNil(model.state.sessions[0].contextHistory?.loss)
     }
 
     func testLargeTranscriptOnlyReadsAppendedRowsAndMeasuresPromptCost() async throws {

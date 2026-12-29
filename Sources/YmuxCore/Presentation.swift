@@ -94,6 +94,25 @@ public struct AgentFeedState: Equatable, Sendable {
     }
 }
 
+/// Per-session observable publisher for a single native feed session so updating another
+/// session (or Codex/Claude `LiveOutput.text`) never invalidates an unrelated feed panel.
+@MainActor public final class SessionFeedChannel: ObservableObject {
+    #if !canImport(Combine)
+    public let objectWillChange = ObservableObjectPublisher()
+    #endif
+    @Published public private(set) var state: AgentFeedState
+
+    public init(_ state: AgentFeedState = AgentFeedState()) {
+        self.state = state
+    }
+
+    func update(_ next: AgentFeedState) {
+        if state != next {
+            state = next
+        }
+    }
+}
+
 /// Output of running turns, published apart from `Coordinator.state` so that
 /// streaming re-renders only the views that show it.
 @MainActor public final class LiveOutput: ObservableObject {
@@ -106,8 +125,21 @@ public struct AgentFeedState: Equatable, Sendable {
     /// Observed by remote host feed publishers (`HostWorkspaceFeed`) to push `session.feed` deltas.
     package var onFeedChange: ((String, AgentFeedState) -> Void)?
 
+    private var channels: [String: SessionFeedChannel] = [:]
+    private var remoteFeedEpochs: [String: Int] = [:]
+
     public func feed(for sessionID: String) -> [AgentFeedItem] { feeds[sessionID]?.items ?? [] }
     public func feedState(for sessionID: String) -> AgentFeedState { feeds[sessionID] ?? AgentFeedState() }
+
+    /// Returns a stable per-session publisher that only fires when `sessionID`'s feed changes.
+    public func feedChannel(for sessionID: String) -> SessionFeedChannel {
+        if let existing = channels[sessionID] {
+            return existing
+        }
+        let channel = SessionFeedChannel(feeds[sessionID] ?? AgentFeedState())
+        channels[sessionID] = channel
+        return channel
+    }
 
     public func setFeed(_ items: [AgentFeedItem], steps: [AgentFeedStep]? = nil, activeStatus: String?? = nil, for sessionID: String) {
         var current = feeds[sessionID] ?? AgentFeedState()
@@ -119,23 +151,39 @@ public struct AgentFeedState: Equatable, Sendable {
         current.steps = nextSteps
         current.activeStatus = nextStatus
         feeds[sessionID] = current
+        channels[sessionID]?.update(current)
         onFeedChange?(sessionID, current)
     }
 
-    public func applyRemoteFeed(_ snapshot: HostAPI.SessionFeedSnapshot) {
+    public func applyRemoteFeed(_ snapshot: HostAPI.SessionFeedSnapshot, epoch: Int = 0) {
+        let sessionID = snapshot.sessionID
+        if let previousEpoch = remoteFeedEpochs[sessionID] {
+            if epoch < previousEpoch { return }
+            if epoch == previousEpoch,
+               let current = feeds[sessionID],
+               snapshot.revision > 0,
+               current.revision > snapshot.revision {
+                return
+            }
+        }
+        remoteFeedEpochs[sessionID] = epoch
         let next = AgentFeedState(
             revision: snapshot.revision,
             items: snapshot.items,
             steps: snapshot.steps ?? [],
             activeStatus: snapshot.activeStatus
         )
-        if feeds[snapshot.sessionID] != next {
-            feeds[snapshot.sessionID] = next
+        if feeds[sessionID] != next {
+            feeds[sessionID] = next
         }
+        channels[sessionID]?.update(next)
     }
 
     public func clearFeed(for sessionID: String) {
-        guard feeds.removeValue(forKey: sessionID) != nil else { return }
+        remoteFeedEpochs.removeValue(forKey: sessionID)
+        let hadFeed = feeds.removeValue(forKey: sessionID) != nil
+        channels[sessionID]?.update(AgentFeedState())
+        guard hadFeed else { return }
         onFeedChange?(sessionID, AgentFeedState())
     }
 }
@@ -189,12 +237,21 @@ extension WorkspaceView {
     public func hasBackgroundWork(_ session: Session) -> Bool {
         !session.archived && (claudeBackgroundTasks[session.id] != nil || claudeStartingTurns.contains(session.id))
     }
+    /// Whether the agent stands still until the user answers it. Codex can also ask and go on (`Attention.holdsAgent`).
+    public func isHeldUp(_ sessionID: String) -> Bool { attention.contains { $0.sessionID == sessionID && $0.holdsAgent } }
+    /// What the agent asks the user, in a word or two; one that holds it up goes first.
+    public func requestTitle(_ sessionID: String) -> String? {
+        let asked = attention.filter { $0.sessionID == sessionID }
+        return (asked.first(where: \.holdsAgent) ?? asked.first)?.title
+    }
     public func phase(of session: Session) -> AgentPhase {
         if session.isHistoryOnly { return .history }
         if session.archived { return .archived }
-        if attention.contains(where: { $0.sessionID == session.id }) { return .needsYou }
+        if isHeldUp(session.id) { return .needsYou }
         if waitingSessionIDs.contains(session.id) { return .waiting }
         if session.activity == "Running" || hasBackgroundWork(session) { return .running }
+        // Asked without waiting: it shows once the agent has nothing else to do.
+        if attention.contains(where: { $0.sessionID == session.id }) { return .needsYou }
         if session.activity == "Idle" { return .idle }
         return .unknown
     }

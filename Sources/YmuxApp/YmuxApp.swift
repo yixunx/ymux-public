@@ -422,130 +422,31 @@ enum AppVersion {
 }
 
 struct CreationRole: Identifiable { var value: String; var id: String { value } }
-/// A live agent question or approval. ⇧⌘J focuses its first option; ↑/↓ choose
-/// and ↩ submits.
+/// A live agent question or approval: its card, or what little ymux knows about one that only the agent's
+/// terminal can show.
 struct AttentionView: View {
     @LiveModel var model: any WorkspaceHost
     let request: Attention
-    @Environment(\.workspaceKeyboard) private var keyboard
+    var region: FocusRegion = .discussion
     @Environment(\.workspaceTheme) private var theme
-    @State private var answers: [String: String] = [:]
-    @State private var sent = false
-    @State private var choice = 0
-    @FocusState private var focused: Bool
-    private struct Choice { let label: String; let question: String? }
-    private var questions: [Object] { request.params["questions"] as? [Object] ?? [] }
-    /// The options ↑/↓ move between, in screen order.
-    private var choices: [Choice] {
-        switch request.method {
-        case "item/tool/requestUserInput":
-            return questions.flatMap { q in (q["options"] as? [Object] ?? []).map { Choice(label: string($0["label"]), question: string(q["id"])) } }
-        case "item/commandExecution/requestApproval": return [Choice(label: "Approve once", question: nil), Choice(label: "Decline", question: nil)]
-        case "item/fileChange/requestApproval": return [Choice(label: "Decline", question: nil)]
-        case "item/permissions/requestApproval": return [Choice(label: "Decline permissions", question: nil)]
-        default: return []
-        }
-    }
     var body: some View {
-        if request.method == "agy/requestPermission" {
-            ApprovalCardView(model: model, request: request, showViewAgent: false)
+        if let card = request.card {
+            ApprovalCardView(model: model, request: request, card: card, showViewAgent: false, region: region)
+                // Inbox shows the next request in the same place; nothing typed or picked goes with it.
+                .id(request.id)
         } else {
-            standardBody
-        }
-    }
-    @ViewBuilder
-    private var standardBody: some View {
-        let choices = self.choices
-        VStack(alignment: .leading, spacing: 10) {
-            Label(request.title, systemImage: "exclamationmark.bubble.fill").font(.headline).foregroundStyle(theme.attentionColor)
-            if request.method == "item/tool/requestUserInput" {
-                ForEach(Array(questions.enumerated()), id: \.offset) { _, q in
-                    let id = string(q["id"])
-                    Text(string(q["question"])).font(.callout)
-                    if let options = q["options"] as? [Object] { ForEach(Array(options.enumerated()), id: \.offset) { _, o in
-                        let label = string(o["label"])
-                        Button(label) { answers[id] = label }.font(.caption)
-                            .modifier(ChoiceHighlight(on: isHighlighted(id, label, choices)))
-                    } }
-                    TextField("Answer", text: Binding(get: { answers[id] ?? "" }, set: { answers[id] = $0 })).textFieldStyle(.roundedBorder)
+            VStack(alignment: .leading, spacing: 10) {
+                Label(request.title, systemImage: "exclamationmark.bubble.fill").font(.headline).foregroundStyle(theme.attentionColor)
+                if request.method == "agy/connectionFailed" {
+                    Text(string(request.params["message"])).font(.callout).textSelection(.enabled)
+                } else {
+                    Text("Open the session terminal to handle this request.").font(.caption)
+                    // Pi sends the dialog title or tool.
+                    Text(verbatim: request.params["tool"] as? String ?? request.method).font(.caption.monospaced())
                 }
-                Button(sent ? "Sent; awaiting confirmation" : "Submit answers") { submitAnswers() }
-                    .disabled(sent || !allAnswered)
-            } else if request.method == "item/commandExecution/requestApproval" {
-                Text(string(request.params["reason"])).font(.callout)
-                Text(jsonText(request.params)).font(.caption.monospaced()).textSelection(.enabled)
-                HStack {
-                    Button("Approve once") { reply(["decision": "accept"]) }.modifier(ChoiceHighlight(on: isHighlighted(nil, "Approve once", choices)))
-                    Button("Decline") { reply(["decision": "decline"]) }.modifier(ChoiceHighlight(on: isHighlighted(nil, "Decline", choices)))
-                }.disabled(sent)
-            } else if request.method == "item/fileChange/requestApproval" {
-                Text("Review the full file diff in the Codex terminal before approving.").font(.callout)
-                Text(string(request.params["reason"])).font(.caption)
-                Button("Decline") { reply(["decision": "decline"]) }.disabled(sent).modifier(ChoiceHighlight(on: isHighlighted(nil, "Decline", choices)))
-            } else if request.method == "item/permissions/requestApproval" {
-                Text(jsonText(request.params["permissions"] ?? [:])).font(.caption.monospaced()).textSelection(.enabled)
-                Button("Decline permissions") { reply(["permissions": [:], "scope": "turn"]) }.disabled(sent).modifier(ChoiceHighlight(on: isHighlighted(nil, "Decline permissions", choices)))
-                Text("For granting this permission shape, use the Codex terminal.").font(.caption)
-            } else if request.method == "agy/connectionFailed" {
-                Text(string(request.params["message"])).font(.callout).textSelection(.enabled)
-            } else {
-                Text("Open the session terminal to handle this request.").font(.caption)
-                // Pi sends the dialog title or tool. Antigravity sends a filtered preview.
-                let hasPreview = request.method.hasPrefix("pi/") || request.method.hasPrefix("agy/")
-                Text(verbatim: hasPreview ? (request.params["tool"] as? String ?? request.method) : request.method).font(.caption.monospaced())
             }
-            if focused && !choices.isEmpty { Text("↑↓ choose · ↩ submit").font(.caption2).foregroundStyle(.secondary) }
-        }.padding(14).background(theme.attentionColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(focused ? 0.85 : 0), lineWidth: 2))
-        .focusable(!choices.isEmpty && !sent)
-        .focusEffectDisabled()
-        .focused($focused)
-        .onKeyPress(.upArrow) { move(-1); return .handled }
-        .onKeyPress(.downArrow) { move(1); return .handled }
-        .onKeyPress(.return) { activate(); return .handled }
-        .onAppear { takePendingFocus() }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAttention)) { note in if note.object as? String == request.id { takePendingFocus() } }
-        .onChange(of: focused) { _, value in keyboard?.noteSoftFocus(.agent, value) }
-    }
-    private var allAnswered: Bool { !questions.contains { (answers[string($0["id"])] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
-    private func isHighlighted(_ question: String?, _ label: String, _ choices: [Choice]) -> Bool {
-        focused && choices.indices.contains(choice) && choices[choice].label == label && choices[choice].question == question
-    }
-    private func takePendingFocus() {
-        guard keyboard?.pendingAttention == request.id else { return }
-        keyboard?.pendingAttention = nil
-        choice = 0
-        DispatchQueue.main.async { focused = true }
-    }
-    private func move(_ step: Int) { let count = choices.count; guard count > 0 else { return }; choice = (choice + step + count) % count }
-    private func activate() {
-        let choices = self.choices
-        guard !sent, choices.indices.contains(choice) else { return }
-        let picked = choices[choice]
-        switch request.method {
-        case "item/tool/requestUserInput":
-            guard let question = picked.question else { return }
-            answers[question] = picked.label
-            if allAnswered { submitAnswers() }
-            else if let next = choices.firstIndex(where: { ($0.question.flatMap { answers[$0] } ?? "").isEmpty }) { choice = next }
-        case "item/commandExecution/requestApproval": reply(["decision": picked.label == "Approve once" ? "accept" : "decline"])
-        case "item/fileChange/requestApproval": reply(["decision": "decline"])
-        case "item/permissions/requestApproval": reply(["permissions": [:], "scope": "turn"])
-        default: break
+            .padding(14).background(theme.attentionColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
         }
-    }
-    private func submitAnswers() {
-        guard !sent, allAnswered else { return }
-        let response = answers.mapValues { ["answers": [$0]] }
-        model.ui.perform { try await model.answer(request, response: ["answers": response]); sent = true }
-    }
-    private func reply(_ response: Object) { model.ui.perform { try await model.answer(request, response: response); sent = true } }
-}
-/// The option ↑/↓ has selected.
-private struct ChoiceHighlight: ViewModifier {
-    let on: Bool
-    func body(content: Content) -> some View {
-        content.padding(2).background(RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor, lineWidth: on ? 2 : 0))
     }
 }
 

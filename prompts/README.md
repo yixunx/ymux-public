@@ -6,7 +6,7 @@ These Markdown files are the instructions and guides ymux sends. They're compile
 
 ## Sessions
 
-A session gets its instructions with its first prompt, inside `<ymux-application-context>` (Codex: as developer instructions). They're sent again only when the conversation lost them (after a compaction), or when the text changed: a new ymux version, or for the goal manager an edit to the routing instructions. They never depend on a goal's state; what applies only sometimes is in a guide.
+A session gets its stable instructions via its provider's system/developer prompt mechanism (`--append-system-prompt-file` on Claude Code, `developerInstructions` on Codex, `before_agent_start` system prompt sections on Pi, and `_meta.antigravity.systemPrompt.append` on Antigravity; #522). Because they live in the system prompt, they survive compaction and are refreshed at an idle turn boundary only when the text changes: a new ymux version, or for the goal manager an edit to the routing instructions. They never depend on a goal's state; what applies only sometimes is in a guide.
 
 | Session | What it gets | Source |
 | --- | --- | --- |

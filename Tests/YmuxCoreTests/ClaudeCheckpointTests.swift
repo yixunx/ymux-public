@@ -42,8 +42,9 @@ final class ClaudeCheckpointTests: XCTestCase {
             XCTAssertEqual(changed.coordinatorGeneration, 2); XCTAssertTrue(changed.manager)
             XCTAssertEqual(c.goalLedger(goal.id), ledger)
             XCTAssertEqual(c.state.goals?[0].humanActions, ["Review the result"])
-            XCTAssertTrue(string(response["context"]).contains(goal.id))
-            XCTAssertTrue(string(response["context"]).contains("You are the lead of goal"))
+            XCTAssertNil(response["context"], "Stable role instructions travel via --append-system-prompt-file, not per-turn prompt context")
+            XCTAssertTrue(c.claudeContext(changed).contains(goal.id))
+            XCTAssertTrue(c.claudeContext(changed).contains("You are the lead of goal"))
         }
         let restored = try Coordinator(directory: dir)
         let owner = try XCTUnwrap(restored.state.sessions.first { $0.id == sessionID })
@@ -52,32 +53,34 @@ final class ClaudeCheckpointTests: XCTestCase {
         XCTAssertTrue(jsonText(try restored.goalLedgerPage(goalID, managerID: sessionID)).contains("Durable task decision"))
     }
 
-    @MainActor func testHeldContextSurvivesReconnectUntilItChanges() async throws {
+    @MainActor func testSystemPromptDigestSurvivesReconnectAndCompactionUntilItChanges() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         var sessionID = ""
         do {
             let (c, s) = try fixture(dir)
+            c.state.settings.claudeExecutable = "/usr/bin/true"
             sessionID = s.id
-            let first = try await request(c, s, "ready")["heldContext"]; XCTAssertNil(first)
-            _ = try await request(c, s, "context", ["text": c.claudeContext(s)])
+            _ = try c.claudeArguments(s)
+            _ = try await request(c, s, "ready")
+            XCTAssertEqual(c.state.sessions[0].claudeHeldContext, HeldContext(threadID: s.threadID, digest: Coordinator.contextDigest(c.claudeContext(s))))
             try c.persist()
         }
         let restored = try Coordinator(directory: dir)
+        restored.state.settings.claudeExecutable = "/usr/bin/true"
         restored.claudePlugins[sessionID] = dir.appendingPathComponent("binding")
         var s = try XCTUnwrap(restored.state.sessions.first { $0.id == sessionID })
-        var held = try await request(restored, s, "ready")["heldContext"]
-        XCTAssertEqual(string(held), restored.claudeContext(s))
-        // A changed context, or a compaction the plugin reported, is sent again.
+        _ = try restored.claudeArguments(s)
+        _ = try await request(restored, s, "ready")
+        XCTAssertFalse(restored.claudeNeedsSystemPromptRefresh(restored.state.sessions[0]))
+        // Changing context triggers an idle refresh; compaction does not invalidate stable system prompt.
         restored.state.sessions[0].handoffContext = "Handoff"; s = restored.state.sessions[0]
-        held = try await request(restored, s, "ready")["heldContext"]; XCTAssertNil(held)
-        _ = try await request(restored, s, "context", ["text": restored.claudeContext(s)])
-        held = try await request(restored, s, "ready")["heldContext"]; XCTAssertNotNil(held)
+        XCTAssertTrue(restored.claudeNeedsSystemPromptRefresh(s))
+        _ = try restored.claudeArguments(s)
+        _ = try await request(restored, s, "ready")
+        XCTAssertFalse(restored.claudeNeedsSystemPromptRefresh(restored.state.sessions[0]))
         _ = try await request(restored, s, "context", ["text": NSNull()])
-        held = try await request(restored, s, "ready")["heldContext"]; XCTAssertNil(held)
-        // Context held by another conversation does not count for this one.
-        _ = try await restored.claudeRequest(s.id, operation: "context", body: ["binding": "binding", "threadId": "other", "text": restored.claudeContext(s)])
-        held = try await request(restored, s, "ready")["heldContext"]; XCTAssertNil(held)
+        XCTAssertFalse(restored.claudeNeedsSystemPromptRefresh(restored.state.sessions[0]), "System prompt survives compaction")
     }
 
     @MainActor func testAppPromptAfterClearCompletesInTheNewConversation() async throws {

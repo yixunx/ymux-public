@@ -24,13 +24,14 @@ final class GoalRoutingInstructionsTests: XCTestCase {
         let c = try Coordinator(directory: dir)
         XCTAssertEqual(c.state.settings.goalRoutingInstructions, routing)
         c.state.sessions = [manager, lead, sub]; c.state.goals = [goal]
-        // Codex: a fresh thread (including the one a TUI /clear starts) and per-turn policy.
+        // Codex: a fresh thread (including the one a TUI /clear starts) and resume parameters carry routing in developerInstructions, not per-turn policy.
         let fresh = try Coordinator.terminalStartParameters(manager, requested: [:], model: "", effective: ["approvalPolicy": "on-request"], routing: c.routingInstructions(for: manager))
         XCTAssertTrue(string(fresh["developerInstructions"]).contains(routing))
-        let turn = c.turnParameters([:], session: manager).params
-        let policy = object(turn["additionalContext"]).keys.sorted().filter { $0.hasPrefix("ymux.session-policy") }.map { string(object(object(turn["additionalContext"])[$0])["value"]) }.joined()
-        XCTAssertTrue(policy.contains(routing))
-        // Claude receives it with every prompt's context.
+        let resumed = Coordinator.resumeParameters(manager, routing: c.routingInstructions(for: manager))
+        XCTAssertTrue(string(resumed["developerInstructions"]).contains(routing))
+        let turn = c.turnParameters([:], session: manager)
+        XCTAssertTrue(object(turn["additionalContext"]).keys.filter { $0.hasPrefix("ymux.session-policy") }.isEmpty)
+        // Claude receives it via its system prompt context.
         XCTAssertTrue(c.claudeContext(manager).contains(routing))
         // Leads and middle managers don't route goals across projects.
         for other in [lead, sub] {
@@ -39,17 +40,17 @@ final class GoalRoutingInstructionsTests: XCTestCase {
         }
     }
 
-    @MainActor func testChangedRoutingInstructionsAreResentToAThreadHoldingTheOldPolicy() throws {
+    @MainActor func testChangedRoutingInstructionsInvalidateHeldPolicyForIdleRefresh() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ymux-routing-test-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let c = try Coordinator(directory: dir)
         var manager = Session(projectID: "meta", title: "Goal manager", workspace: dir.path, manager: true); manager.threadID = "manager"
         c.state.sessions = [manager]
         try c.setGoalRoutingInstructions("Prefer the notes project.")
-        c.notePolicy(manager, threadID: "manager", viaTurn: false)
+        c.notePolicy(manager, threadID: "manager")
         XCTAssertTrue(c.threadHoldsPolicy(manager))
         try c.setGoalRoutingInstructions("Prefer the code project.")
         XCTAssertFalse(c.threadHoldsPolicy(manager))
-        XCTAssertTrue(c.turnParameters([:], session: manager).sendsPolicy)
+        XCTAssertTrue(object(c.turnParameters([:], session: manager)["additionalContext"]).keys.filter { $0.hasPrefix("ymux.session-policy") }.isEmpty)
     }
 }

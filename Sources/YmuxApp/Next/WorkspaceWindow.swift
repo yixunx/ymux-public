@@ -9,6 +9,9 @@ import YmuxCore
 @MainActor final class WorkspaceWindow: ObservableObject, Identifiable {
     let id = UUID()
     let commands = WorkspaceCommands()
+    /// Per-window native feed store so switching away to Codex/Claude and back preserves
+    /// `agy` feed presentation caches, drafts, expansion sets, and scroll anchors.
+    let feedStore = AgentFeedSessionStore()
     weak var window: NSWindow?
     var paneLayout: PaneLayoutKeeper?
     /// The first window opened that's still open. Only it switches Obsidian

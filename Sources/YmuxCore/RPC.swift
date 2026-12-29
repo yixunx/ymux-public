@@ -18,12 +18,15 @@ public enum CodexRPCError: LocalizedError, NothingDelivered {
     static func decode(_ value: Any) -> Error {
         let body = object(value)
         if body["code"] as? Int == -32600, string(body["message"]).hasPrefix("Server is draining;") { return Self.serverDraining }
-        return CodexRefused(message: jsonText(value))
+        return CodexRefused(message: jsonText(value), code: body["code"] as? Int)
     }
 }
 /// Codex answered a request with an error.
 struct CodexRefused: LocalizedError, NothingDelivered {
     let message: String
+    var code: Int?
+    /// An internal error, such as a failed read of its storage, isn't about the request.
+    var mayPass: Bool { code == -32603 }
     var errorDescription: String? { message }
 }
 public func object(_ value: Any?) -> Object { value as? Object ?? [:] }

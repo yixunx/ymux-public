@@ -801,6 +801,122 @@ import YmuxProtocol
         XCTAssertTrue(c.fullToolOutput(sessionID: id, itemID: "tool:replay-big-1")?.hasSuffix("REPLAY_END") == true)
     }
 
+    func testManualCompactDeduplicatesAcrossNextTurnAndInTurnUsageDrops() async throws {
+        let (f, _) = try makeFixture()
+        let c = f.c, id = f.lead
+        defer { c.stopAllAgyACPSessions(); c.claudeTransport?.stop(); f.tearDown() }
+
+        // 1. Build up context to 94k tokens.
+        try await c.send(id, text: "BUILD_CONTEXT_94K", caller: "human")
+        try await wait("context 94k built") {
+            c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("CTX_94K_OK") == true
+        }
+        XCTAssertEqual(c.view.session(id)?.contextTokens, 94_000)
+
+        // 2. Manual /compact where usage_update in the /compact turn does NOT drop yet (94.5k).
+        let threadID = c.state.sessions[f.index(id)].threadID
+        c.state.sessions[f.index(id)].seenDiscussion = SeenDiscussion(threadID: threadID, goalID: f.goal, through: "entry-before-compact")
+        _ = try await c.promptAgySession(id, text: "/compact", steers: false)
+        try await wait("manual compact turn 1 done") {
+            c.view.session(id)?.activeTurn == nil && c.liveOutput.feedState(for: id).items.contains(where: { $0.kind == .compaction })
+        }
+
+        let afterManual = c.liveOutput.feedState(for: id).items.filter { $0.kind == .compaction }
+        XCTAssertEqual(afterManual.count, 1)
+        XCTAssertEqual(afterManual[0].title, "Context compacted")
+        XCTAssertNil(afterManual[0].subtitle)
+        XCTAssertEqual(afterManual[0].timestampKnown, true)
+        XCTAssertNil(c.state.sessions[f.index(id)].contextHistory?.loss, "System-prompt application context survives /compact (#522)")
+        XCTAssertNil(c.state.sessions[f.index(id)].seenDiscussion, "Delivered discussion memory must be cleared once on /compact")
+
+        // Restore sentinel state to verify the delayed post-compaction usage drop does NOT forget delivered context a second time!
+        c.state.sessions[f.index(id)].seenDiscussion = SeenDiscussion(threadID: threadID, goalID: f.goal, through: "sentinel-after-compact")
+
+        // 3. Next normal turn reports post-compaction usage drop to 27k -> updates the existing compaction
+        //    subtitle in place instead of appending a duplicate divider or re-invalidating context!
+        try await c.send(id, text: "POST_COMPACT_DROP_27K", caller: "human")
+        try await wait("post compact turn done") {
+            c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("POST_27K_OK") == true
+        }
+        let afterNextTurn = c.liveOutput.feedState(for: id).items.filter { $0.kind == .compaction }
+        XCTAssertEqual(afterNextTurn.count, 1, "Delayed usage_update after /compact must update in place, never append a second compaction")
+        XCTAssertEqual(afterNextTurn[0].subtitle, "94k → 27k tokens")
+        XCTAssertNil(c.state.sessions[f.index(id)].contextHistory?.loss, "Delayed usage_update must not invalidate application context a second time")
+        XCTAssertEqual(c.state.sessions[f.index(id)].seenDiscussion?.through, "sentinel-after-compact", "Delayed usage_update must not forget delivered context a second time")
+
+        // 4. Subsequent genuine second auto-compaction (100k -> 25k) still triggers normally!
+        try await c.send(id, text: "SECOND_AUTO_COMPACT", caller: "human")
+        try await wait("second auto compact done") {
+            c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("AUTO_SECOND_OK") == true
+        }
+        let afterSecond = c.liveOutput.feedState(for: id).items.filter { $0.kind == .compaction }
+        XCTAssertEqual(afterSecond.count, 2)
+        XCTAssertEqual(afterSecond[1].subtitle, "100k → 25k tokens")
+
+        // 5. Manual /compact where the drop (80k -> 20k) arrives INSIDE the /compact turn itself
+        //    must still record exactly ONE compaction (not two when the turn completes).
+        try await c.send(id, text: "BUILD_CONTEXT_80K", caller: "human")
+        try await wait("context 80k built") {
+            c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("CTX_80K_OK") == true
+        }
+        _ = try await c.promptAgySession(id, text: "/compact IN_TURN_DROP", steers: false)
+        try await wait("in-turn manual compact done") {
+            c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("COMPACT_IN_TURN_OK") == true
+        }
+        let afterThird = c.liveOutput.feedState(for: id).items.filter { $0.kind == .compaction }
+        XCTAssertEqual(afterThird.count, 3, "In-turn usage drop during /compact must not trigger a duplicate on turn completion")
+        XCTAssertEqual(afterThird[2].subtitle, "80k → 20k tokens")
+    }
+
+    func testToolCallArgumentsPersistAcrossFollowUpUpdatesAndReplayHidesFakeTimestamps() async throws {
+        let (f, _) = try makeFixture()
+        let c = f.c, id = f.lead
+        defer { c.stopAllAgyACPSessions(); c.claudeTransport?.stop(); f.tearDown() }
+        c.hibernatesOnThisHost = true
+        c.state.settings.hibernateIdleAgents = true
+        if let gIdx = c.state.goals?.firstIndex(where: { $0.id == f.goal }) {
+            c.state.goals?[gIdx].workState = GoalWorkState.human.rawValue
+            c.state.goals?[gIdx].humanActions = ["Review"]
+        }
+
+        // 1. Live tool_call carries args, follow-up tool_call_update omits args -> arguments MUST survive!
+        try await c.send(id, text: "TOOL_ARGS_PRESERVE", caller: "human")
+        try await wait("tool args preserve done") {
+            c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("ARGS_PRESERVED_OK") == true
+        }
+        let liveItems = c.liveOutput.feedState(for: id).items
+        XCTAssertTrue(liveItems.allSatisfy { $0.timestampKnown == true }, "Live streamed items must record known timestamps")
+
+        let cmdItem = try XCTUnwrap(liveItems.first { $0.id == "tool:args-cmd-1" })
+        XCTAssertNotNil(cmdItem.arguments)
+        XCTAssertTrue(cmdItem.arguments!.contains("CommandLine: swift test --filter AgyACPTests"))
+        XCTAssertTrue(cmdItem.arguments!.contains("BypassSandbox: false"))
+        XCTAssertTrue(cmdItem.arguments!.contains("WaitMsBeforeAsync: 5000"))
+        XCTAssertEqual(cmdItem.output, "All passed")
+
+        // 2. Hibernate & wake -> session/load replay without protocol timestamps MUST mark timestampKnown = false
+        let past = Date().addingTimeInterval(-600)
+        c.state.sessions[f.index(id)].updatedAt = past
+        c.state.receipts = []
+        c.turnStartedAt[id] = past
+        c.terminalStartedAt[id] = past
+        c.viewedTerminals = { [] }
+        try await c.hibernateNow(id)
+        try await c.wake(id, for: .user)
+
+        let replayedItems = c.liveOutput.feedState(for: id).items
+        XCTAssertFalse(replayedItems.isEmpty)
+        XCTAssertTrue(replayedItems.allSatisfy { $0.timestampKnown == false && !$0.hasKnownTimestamp },
+                      "session/load replay items without protocol timestamps must never claim known timestamps")
+
+        // 3. Protocol-supplied timestamp (future-proofing) is parsed accurately even during replay.
+        let parsed = Coordinator.resolveAgyUpdateTimestamp(["timestamp": "2026-12-28T14:30:05Z"], replayingHistory: true)
+        XCTAssertTrue(parsed.known)
+        XCTAssertEqual(parsed.date.timeIntervalSince1970, 1798468205, accuracy: 1.0)
+        let missing = Coordinator.resolveAgyUpdateTimestamp(["sessionUpdate": "agent_message_chunk"], replayingHistory: true)
+        XCTAssertFalse(missing.known)
+    }
+
     // MARK: - Self-Contained Python Mock ACP Server
 
     nonisolated private static let mockACPScript = #"""
@@ -1018,6 +1134,41 @@ for line in sys.stdin:
                 "content": [{"type": "content", "content": {"type": "text", "text": big_text}}]
             }}})
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "TOOL_OUTPUTS_OK"}, "messageId": "m-tools"}}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif "BUILD_CONTEXT_94K" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 94000, "size": 1048576}}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "CTX_94K_OK"}, "messageId": "m-94k"}}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif "BUILD_CONTEXT_80K" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 80000, "size": 1048576}}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "CTX_80K_OK"}, "messageId": "m-80k"}}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif "/compact IN_TURN_DROP" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 20000, "size": 1048576}}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "COMPACT_IN_TURN_OK"}, "messageId": "m-cmp-in"}}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif text.strip().lower().startswith("/compact"):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 94500, "size": 1048576}}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif "POST_COMPACT_DROP_27K" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 27000, "size": 1048576}}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "POST_27K_OK"}, "messageId": "m-27k"}}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif "SECOND_AUTO_COMPACT" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 100000, "size": 1048576}}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 25000, "size": 1048576}}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "AUTO_SECOND_OK"}, "messageId": "m-auto2"}}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif "TOOL_ARGS_PRESERVE" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "args-cmd-1", "name": "run_command", "status": "in_progress", "kind": "execute",
+                "args": {"CommandLine": "swift test --filter AgyACPTests", "BypassSandbox": False, "WaitMsBeforeAsync": 5000, "toolSummary": "Run ACP tests"}
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "args-cmd-1", "status": "completed",
+                "rawOutput": "All passed"
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ARGS_PRESERVED_OK"}, "messageId": "m-args"}}})
             send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
         elif "TRY_WRITE_IN_READONLY" in text:
             send({"jsonrpc": "2.0", "id": "perm-ro", "method": "session/request_permission", "params": {

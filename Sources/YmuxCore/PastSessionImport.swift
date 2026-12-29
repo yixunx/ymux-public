@@ -131,10 +131,10 @@ enum PastTranscript {
             let started = date(turn["startedAt"]) ?? latest, ended = date(turn["completedAt"]) ?? started
             latest = ended
             for item in items where string(item["type"]) == "userMessage" {
-                let text = (item["content"] as? [Object] ?? []).filter { string($0["type"]) == "text" }.map { string($0["text"]) }.joined(separator: "\n\n")
+                let text = CodexQuestionReply.shown((item["content"] as? [Object] ?? []).filter { string($0["type"]) == "text" }.map { string($0["text"]) }.joined(separator: "\n\n"))
                 if let prompt = prompt(text) { builder.prompted(prompt, id: "prompt-" + (string(item["id"]).isEmpty ? id : id + "-" + string(item["id"])), date: started) }
             }
-            if let answer = items.last(where: { string($0["type"]) == "agentMessage" }) { builder.answered(string(answer["text"]), id: "turn-" + id, date: ended) }
+            if let answer = items.last(where: { string($0["type"]) == "agentMessage" && !AskedQuestions.isAsked($0) }) { builder.answered(string(answer["text"]), id: "turn-" + id, date: ended) }
         }
         return builder.finish()
     }

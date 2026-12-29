@@ -211,4 +211,17 @@ final class GoalDiscussionTests: XCTestCase {
         history[50].deletedAt = Date()
         XCTAssertEqual(GoalDiscussion(entries: history, openActions: [], expandedCount: 20).hiddenCount, before.hiddenCount)
     }
+
+    func testVisibleEntriesMatchesLeadingFocusedAndTrailingInOrder() {
+        var history = entries(120)
+        history[5].deletedAt = Date()
+        history[118].deletedAt = Date()
+        let focused = GoalDiscussion(entries: history, openActions: [], focus: "entry-40")
+        XCTAssertEqual(
+            focused.visibleEntries.map(\.id),
+            (focused.leading + focused.focused + focused.trailing).map(\.id)
+        )
+        XCTAssertEqual(focused.visibleEntries.count, 1 + 5 + 10)
+        XCTAssertFalse(focused.visibleEntries.contains(where: { $0.deletedAt != nil }))
+    }
 }

@@ -65,6 +65,14 @@ struct FeedScrollMetrics: Equatable {
     }
 }
 
+/// Saved scroll position for restoring a session when switching back without `.id(s.id)`.
+struct FeedScrollAnchor: Equatable {
+    var isPinnedToBottom: Bool
+    var scrollOriginY: CGFloat
+    var distanceFromBottom: CGFloat
+    var documentHeight: CGFloat
+}
+
 /// Pure, deterministic state machine governing bottom-pinning and auto-follow in `AgentSessionFeedView`.
 ///
 /// Design invariants:
@@ -92,6 +100,29 @@ struct AgentFeedScrollState: Equatable {
     enum Action: Equatable {
         case none
         case pinToBottom(CGFloat)
+    }
+
+    /// Computes the adjusted `scrollOriginY` after prepending content at the top of the document
+    /// so the user's visible viewport stays anchored to the same content without jumping.
+    static func prependAdjustedOriginY(
+        baselineOriginY: CGFloat,
+        baselineDocHeight: CGFloat,
+        newDocHeight: CGFloat,
+        isFlipped: Bool
+    ) -> CGFloat {
+        let delta = newDocHeight - baselineDocHeight
+        guard delta > geometryEpsilon else { return baselineOriginY }
+        return isFlipped ? (baselineOriginY + delta) : baselineOriginY
+    }
+
+    /// Distance in points from the top edge of the document to the current viewport top.
+    static func distanceFromTop(metrics: FeedScrollMetrics) -> CGFloat {
+        guard metrics.scrollableHeight > geometryEpsilon else { return 0 }
+        if metrics.isFlipped {
+            return max(0, metrics.scrollOriginY - metrics.topOriginY)
+        } else {
+            return max(0, metrics.topOriginY - metrics.scrollOriginY)
+        }
     }
 
     /// Called when the user explicitly requests jumping to the bottom (clicking Latest or sending).
@@ -226,6 +257,13 @@ struct AgentFeedScrollState: Equatable {
 @MainActor final class AgentFeedScrollController: ObservableObject {
     @Published private(set) var isPinnedToBottom: Bool = true
 
+    /// Set by the feed view when older windowed turns/blocks exist above the current viewport.
+    var hasMoreOlderContent: Bool = false
+    /// Latest measured panel height (non-published so resizes don't invalidate the feed body unless needed).
+    var panelHeight: CGFloat = 680
+    /// Invoked when the user scrolls near the top while unpinned and `hasMoreOlderContent` is true.
+    var onNearTop: (() -> Void)?
+
     private var state = AgentFeedScrollState()
     private weak var scrollView: NSScrollView?
     private weak var observedClipView: NSClipView?
@@ -234,6 +272,10 @@ struct AgentFeedScrollState: Equatable {
     private var suppressBoundsObservation = 0
     private var animationGeneration = 0
     private var pendingPostLayoutPin = false
+    private var pendingRestoreAnchor: FeedScrollAnchor?
+    private var prependBaseline: (originY: CGFloat, docHeight: CGFloat, isFlipped: Bool)?
+    private var nearTopLoadInFlight = false
+    private static let nearTopThreshold: CGFloat = 120
 
     deinit {
         for token in observers {
@@ -314,9 +356,60 @@ struct AgentFeedScrollState: Equatable {
 
     func resetForNewSession() {
         animationGeneration += 1
+        pendingRestoreAnchor = nil
+        prependBaseline = nil
+        nearTopLoadInFlight = false
         state.resetForSession()
         publishPinnedState()
+        onLayoutChanged()
         schedulePostLayoutPin()
+    }
+
+    func captureAnchor() -> FeedScrollAnchor {
+        if let metrics = currentMetrics() {
+            return FeedScrollAnchor(
+                isPinnedToBottom: state.isPinnedToBottom,
+                scrollOriginY: metrics.scrollOriginY,
+                distanceFromBottom: metrics.distanceFromBottom,
+                documentHeight: metrics.documentHeight
+            )
+        }
+        return FeedScrollAnchor(
+            isPinnedToBottom: state.isPinnedToBottom,
+            scrollOriginY: 0,
+            distanceFromBottom: 0,
+            documentHeight: 0
+        )
+    }
+
+    func restoreAnchor(_ anchor: FeedScrollAnchor?) {
+        animationGeneration += 1
+        prependBaseline = nil
+        nearTopLoadInFlight = false
+        guard let anchor, !anchor.isPinnedToBottom else {
+            resetForNewSession()
+            return
+        }
+        state.isPinnedToBottom = false
+        state.isLiveScrolling = false
+        state.isAnimatingToBottom = false
+        state.lastMetrics = nil
+        pendingRestoreAnchor = anchor
+        publishPinnedState()
+        schedulePostLayoutRestore()
+    }
+
+    /// Captures the current scroll geometry before prepending older history blocks so the
+    /// next layout pass preserves the user's exact viewport position.
+    func prepareForPrepend() {
+        guard let metrics = currentMetrics() else { return }
+        prependBaseline = (metrics.scrollOriginY, metrics.documentHeight, metrics.isFlipped)
+        nearTopLoadInFlight = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            self.nearTopLoadInFlight = false
+            self.prependBaseline = nil
+        }
     }
 
     func scrollToBottom(animated: Bool) {
@@ -394,6 +487,35 @@ struct AgentFeedScrollState: Equatable {
             return
         }
         guard let metrics = currentMetrics() else { return }
+
+        if let baseline = prependBaseline {
+            let delta = metrics.documentHeight - baseline.docHeight
+            if delta > 0.5 {
+                let targetY = AgentFeedScrollState.prependAdjustedOriginY(
+                    baselineOriginY: baseline.originY,
+                    baselineDocHeight: baseline.docHeight,
+                    newDocHeight: metrics.documentHeight,
+                    isFlipped: baseline.isFlipped
+                )
+                prependBaseline = nil
+                nearTopLoadInFlight = false
+                applyScroll(toY: targetY)
+                return
+            }
+        }
+
+        if let anchor = pendingRestoreAnchor {
+            pendingRestoreAnchor = nil
+            let clampedY: CGFloat
+            if metrics.isFlipped {
+                clampedY = min(max(anchor.scrollOriginY, metrics.topOriginY), metrics.bottomOriginY)
+            } else {
+                clampedY = min(max(anchor.scrollOriginY, metrics.bottomOriginY), metrics.topOriginY)
+            }
+            applyScroll(toY: clampedY)
+            return
+        }
+
         let action = state.handleLayoutChange(metrics: metrics)
         publishPinnedState()
         if case .pinToBottom(let y) = action {
@@ -409,6 +531,14 @@ struct AgentFeedScrollState: Equatable {
         publishPinnedState()
         if case .pinToBottom(let y) = action {
             applyScroll(toY: y)
+        }
+        if !state.isPinnedToBottom,
+           hasMoreOlderContent,
+           !nearTopLoadInFlight,
+           metrics.scrollableHeight > 0.5,
+           AgentFeedScrollState.distanceFromTop(metrics: metrics) <= Self.nearTopThreshold {
+            prepareForPrepend()
+            onNearTop?()
         }
     }
 
@@ -453,6 +583,26 @@ struct AgentFeedScrollState: Equatable {
                 }
             }
         })
+    }
+
+    private func schedulePostLayoutRestore() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let anchor = self.pendingRestoreAnchor else { return }
+            if let scrollView = self.scrollView {
+                self.attach(to: scrollView)
+                scrollView.layoutSubtreeIfNeeded()
+            }
+            if let metrics = self.currentMetrics() {
+                self.pendingRestoreAnchor = nil
+                let clampedY: CGFloat
+                if metrics.isFlipped {
+                    clampedY = min(max(anchor.scrollOriginY, metrics.topOriginY), metrics.bottomOriginY)
+                } else {
+                    clampedY = min(max(anchor.scrollOriginY, metrics.bottomOriginY), metrics.topOriginY)
+                }
+                self.applyScroll(toY: clampedY)
+            }
+        }
     }
 
     private func schedulePostLayoutPin() {

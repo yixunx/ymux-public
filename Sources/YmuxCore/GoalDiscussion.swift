@@ -22,41 +22,72 @@ public struct GoalDiscussion {
     public let entryCount: Int
     public let lastAuthorID: String?
     public let openActions: [OpenAction]
-    private let liveIDs: [String]
+    private let entries: [GoalLedgerEntry]
     private let recentCount: Int
+
+    /// All entries rendered on screen, in order (opening, focused, trailing).
+    public var visibleEntries: [GoalLedgerEntry] {
+        var result: [GoalLedgerEntry] = []
+        result.reserveCapacity(leading.count + focused.count + trailing.count)
+        result.append(contentsOf: leading)
+        result.append(contentsOf: focused)
+        result.append(contentsOf: trailing)
+        return result
+    }
 
     /// How many entries show on each side of `focus`.
     public static let focusContext = 2
 
     public init(entries: [GoalLedgerEntry], openActions: [String], expandedCount: Int = 0, focus: String? = nil,
                 recentCount: Int = 10, keepsOpeningEntry: Bool = true, retainingHistoryForReplies: Set<String> = []) {
-        let live = entries.filter { $0.deletedAt == nil }
-        liveIDs = live.map(\.id)
-        entryCount = live.count
-        lastAuthorID = live.last?.authorID
+        self.entries = entries
+        var liveIndices: [Int] = []
+        liveIndices.reserveCapacity(entries.count)
+        var arrived = 0
+        var focusLiveIndex: Int?
+        for i in entries.indices where entries[i].deletedAt == nil {
+            let livePos = liveIndices.count
+            liveIndices.append(i)
+            if !retainingHistoryForReplies.isEmpty, retainingHistoryForReplies.contains(entries[i].id) {
+                arrived += 1
+            }
+            if let focus, focusLiveIndex == nil, entries[i].id == focus {
+                focusLiveIndex = livePos
+            }
+        }
+        entryCount = liveIndices.count
+        lastAuthorID = liveIndices.last.map { entries[$0].authorID }
         // A goal keeps its opening entry; a session discussion has a separate opening card.
         // A reply made from this window gets an extra slot once it arrives. Evicting
         // an older post can move the request even when the viewport is at y=0.
-        let arrived = retainingHistoryForReplies.isEmpty ? 0 : live.count { retainingHistoryForReplies.contains($0.id) }
         self.recentCount = max(1, recentCount) + arrived
         let trailingCount = self.recentCount + max(0, expandedCount)
-        let openingCount = min(live.count, keepsOpeningEntry ? 1 : 0)
-        let hiddenEnd = max(openingCount, live.count - trailingCount)
+        let openingCount = min(liveIndices.count, keepsOpeningEntry ? 1 : 0)
+        let hiddenEnd = max(openingCount, liveIndices.count - trailingCount)
         let hidden = openingCount..<hiddenEnd
-        leading = hidden.isEmpty ? live : Array(live.prefix(openingCount))
-        trailing = hidden.isEmpty ? [] : Array(live.suffix(trailingCount))
-        if !hidden.isEmpty, let focus, let index = live.firstIndex(where: { $0.id == focus }), hidden.contains(index) {
+        if hidden.isEmpty {
+            leading = liveIndices.map { entries[$0] }
+            trailing = []
+        } else {
+            leading = liveIndices[0..<openingCount].map { entries[$0] }
+            trailing = liveIndices[hiddenEnd..<liveIndices.count].map { entries[$0] }
+        }
+        if !hidden.isEmpty, let index = focusLiveIndex, hidden.contains(index) {
             let lower = max(hidden.lowerBound, index - Self.focusContext)
             let upper = min(hidden.upperBound, index + Self.focusContext + 1)
-            focused = Array(live[lower..<upper])
+            focused = liveIndices[lower..<upper].map { entries[$0] }
             hiddenBeforeFocus = lower - hidden.lowerBound
             hiddenCount = hidden.upperBound - upper
         } else { focused = []; hiddenBeforeFocus = 0; hiddenCount = hidden.count }
         // Use the latest occurrence including tombstones, so deleting a newer
         // action post never makes an older, superseded occurrence current again.
-        self.openActions = openActions.map { action in
-            let source = entries.last { $0.actions.contains(action) }
-            return OpenAction(action: action, sourceID: source?.deletedAt == nil ? source?.id : nil)
+        if openActions.isEmpty {
+            self.openActions = []
+        } else {
+            self.openActions = openActions.map { action in
+                let source = entries.last { $0.actions.contains(action) }
+                return OpenAction(action: action, sourceID: source?.deletedAt == nil ? source?.id : nil)
+            }
         }
     }
 
@@ -68,8 +99,14 @@ public struct GoalDiscussion {
     /// The smallest expansion at least `current` that renders a live entry, or
     /// nil when the entry is deleted or absent.
     public func expandedCount(revealing entryID: String, current: Int) -> Int? {
-        guard let index = liveIDs.firstIndex(of: entryID) else { return nil }
-        return isVisible(entryID) ? current : max(current, liveIDs.count - index - recentCount)
+        var liveIndex = 0
+        for i in entries.indices where entries[i].deletedAt == nil {
+            if entries[i].id == entryID {
+                return isVisible(entryID) ? current : max(current, entryCount - liveIndex - recentCount)
+            }
+            liveIndex += 1
+        }
+        return nil
     }
 }
 

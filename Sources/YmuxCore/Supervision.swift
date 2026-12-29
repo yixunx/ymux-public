@@ -114,7 +114,7 @@ public enum Hierarchy {
         guard let s = state.sessions.first(where: { $0.id == id }), !s.manager, !s.isStandalone, !s.archived else { throw YmuxError.message("Choose an active worker") }
         // A worker ymux stopped restoring can't be confirmed idle; it can still be retired (#445).
         try ControlPolicy.validate(session: s, expectedRevision: expectedRevision, caller: "manager", unconfirmable: restoreStopped(id))
-        guard !inFlight.contains(id), !attention.contains(where: { $0.sessionID == id }), !externalTerminalIsOpen(id), s.terminalPID == nil else {
+        guard !inFlight.contains(id), !isHeldUp(id), !externalTerminalIsOpen(id), s.terminalPID == nil else {
             throw YmuxError.message("Settle pending actions, human input, and external terminals before retiring this worker")
         }
         terminals?.stop(id)
@@ -170,14 +170,15 @@ public enum Hierarchy {
     func enqueueUpdate(from id: String, kind: String, detail: String) {
         guard let s = state.sessions.first(where: { $0.id == id }), !s.archived, !s.isStandalone,
               let parent = s.parentID, state.sessions.contains(where: { $0.id == parent && $0.manager && !$0.archived }) else { return }
-        if kind == "Needs human input" { goalEvent(sessionID: id, reason: "An associated session needs human input") }
+        let requests = ["Needs human input", Self.askedUpdate]
+        if requests.contains(kind) { goalEvent(sessionID: id, reason: "An associated session needs human input") }
         // An automatic lead reports through its goal (discussion, latest output,
         // notifications). Its parent is the front conversation, which has no standing
         // wait, so these reports only piled up there (#153).
         if isAutomaticLead(s) { return }
         var updates = state.supervisorUpdates ?? []
         // Coalesce pending evidence for one source, retaining attention separately.
-        updates.removeAll { $0.sourceID == id && $0.managerID == parent && $0.delivery == "pending" && $0.kind != "Message" && ($0.kind == "Needs human input") == (kind == "Needs human input") }
+        updates.removeAll { $0.sourceID == id && $0.managerID == parent && $0.delivery == "pending" && $0.kind != "Message" && ($0.kind == kind || !requests.contains($0.kind) && !requests.contains(kind)) }
         updates.append(SupervisorUpdate(sourceID: id, managerID: parent, kind: kind, detail: Self.clippedReply(detail)))
         state.supervisorUpdates = updates
         wakeInbox(parent)
@@ -207,6 +208,8 @@ public enum Hierarchy {
             guard let recipient = sessions[update.managerID], !recipient.archived else { return update.isUserOrigin }
             guard update.kind != "Message", update.goalID == nil, update.sourceID != "human" else { return true }
             guard let source = sessions[update.sourceID] else { return false }
+            // The conversation that asked has been replaced.
+            if update.kind == Self.askedUpdate, update.delivery == "pending", !source.hasOpenAskedQuestions { return false }
             return !source.archived && !isAutomaticLead(source)
         }
         guard retired || kept.count != updates.count else { return false }

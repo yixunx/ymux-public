@@ -22,13 +22,14 @@ extension Coordinator {
             guard method == "thread/resume", let self else { return }
             // The coordinator may already own an unresolved question before the
             // terminal attaches. Replay it after the resume response is queued.
-            for pending in self.attention where pending.sessionID == id {
-                relay?.broadcast(["id": pending.wireID, "method": pending.method, "params": pending.params])
+            for pending in self.attention where pending.sessionID == id && pending.holdsAgent {
+                // As Codex sent it, without what ymux added for its card.
+                relay?.broadcast(["id": pending.wireID, "method": pending.method, "params": pending.params.filter { $0.key != AgentRequestCard.codexChanges }])
             }
         }
         relay.onResponse = { [weak self] body in
             guard let self, let wireID = body["id"],
-                  self.attention.contains(where: { $0.sessionID == id && $0.id == jsonText(wireID) }) else { return }
+                  self.attention.contains(where: { $0.sessionID == id && $0.isCodexRequest(jsonText(wireID)) }) else { return }
             if let result = body["result"] { try? await self.client.respond(wireID, result: object(result)) }
             else { await self.client.reject(wireID, message: string(object(body["error"])["message"])) }
         }
@@ -42,7 +43,7 @@ extension Coordinator {
         let tid = string(params["threadId"]).isEmpty ? string(object(params["thread"])["id"]) : string(params["threadId"])
         for (id, relay) in terminalRelays {
             if method == "serverRequest/resolved" {
-                guard attention.contains(where: { $0.sessionID == id && $0.id == jsonText(params["requestId"] ?? "") }) else { continue }
+                guard attention.contains(where: { $0.sessionID == id && $0.isCodexRequest(jsonText(params["requestId"] ?? "")) }) else { continue }
             } else if !tid.isEmpty {
                 guard state.sessions.contains(where: { $0.id == id && $0.threadID == tid }) else { continue }
             }
@@ -76,40 +77,37 @@ extension Coordinator {
             if let choice = session.modelChoice { forwarded["model"] = choice.model; if !choice.effort.isEmpty { var config = object(forwarded["config"]); config["model_reasoning_effort"] = choice.effort; forwarded["config"] = config } }
             forwarded["cwd"] = session.workspace
         }
-        var sendsPolicy = false
         if method == "thread/rollback" { forgetDeliveredContext(threadID: session.threadID) }
         if method == "turn/start" || method == "turn/steer" {
             try validateGoalSessionProject(session)
-            (forwarded, sendsPolicy) = turnParameters(forwarded, session: session)
+            forwarded = turnParameters(forwarded, session: session)
         }
-        let offered = method == "turn/start" || method == "turn/steer"
-            ? codexContextOffered(session, params: forwarded, sendsPolicy: sendsPolicy) : nil
         if method == "turn/start" {
             // Terminal input is explicit human input. Paused/completed goals
             // still fence manager dispatch and tools, not this conversation.
             guard canStartWork, !inFlight.contains(id), !switchingModels.contains(id), session.activity == "Idle", session.activeTurn == nil else { throw YmuxError.message("Wait for this session to finish or reconnect before starting a new turn") }
-            let result = try await terminalTurn(id, params: forwarded)
-            noteCodexContextAccepted(session, offered: offered, sendsPolicy: sendsPolicy, turnID: string(object(result["turn"])["id"]))
-            return result
+            try await refreshCodexDeveloperInstructionsIfNeeded(session)
+            let latest = state.sessions.first(where: { $0.id == id }) ?? session
+            forwarded = turnParameters(params, session: latest)
+            return try await terminalTurn(id, params: forwarded)
         }
         if method == "thread/resume" { await unloadingThreads[id]?.value }
         let result = try await client.call(method, forwarded, timeout: 120)
-        if method == "thread/rollback", let index = state.sessions.firstIndex(where: { $0.id == session.id }) {
-            invalidateApplicationContext(index, threadID: session.threadID, cause: .rolledBack)
-        }
-        if method == "turn/steer" {
-            noteCodexContextAccepted(session, offered: offered, sendsPolicy: sendsPolicy,
-                                     turnID: result["turnId"] as? String ?? session.activeTurn ?? "")
-        }
         // Steering typed in the goal manager's or quick chat's terminal is the user's message too (#280, #303).
-        if method == "turn/steer", recordDiscussionUserMessage(id, text: (params["input"] as? [Object] ?? []).filter { string($0["type"]) == "text" }.map { string($0["text"]) }.joined(separator: "\n"), typed: true) != nil { saveUI() }
-        if method == "thread/resume" { deferredThreads.remove(id); reconcileObservedThread(object(result["thread"]), sessionID: id); try persist("terminal.resumed") }
+        if method == "turn/steer", recordDiscussionUserMessage(id, text: CodexQuestionReply.shown(Self.userText(["content": params["input"] ?? []])), typed: true) != nil { saveUI() }
+        if method == "thread/resume" {
+            if Self.hasInstructions(session),
+               persistedCodexPolicyDigest(session) == Self.fingerprint(currentInstructions(session)) {
+                notePolicy(session, threadID: session.threadID)
+            }
+            deferredThreads.remove(id); startAskedCatchUp(id, again: true); reconcileObservedThread(object(result["thread"]), sessionID: id); try persist("terminal.resumed")
+        }
         return result
     }
     private func terminalTurn(_ id: String, params: Object) async throws -> Object {
         guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { throw YmuxError.message("Unknown session") }
         inFlight.insert(id); defer { inFlight.remove(id) }
-        let text = (params["input"] as? [Object] ?? []).filter { string($0["type"]) == "text" }.map { string($0["text"]) }.joined(separator: "\n")
+        let text = CodexQuestionReply.shown(Self.userText(["content": params["input"] ?? []]))
         state.sessions[i].revision += 1; state.sessions[i].intent = text.isEmpty ? "Direct terminal input (see conversation)" : text
         recordDiscussionUserMessage(id, text: text, typed: true)
         let receipt = ActionReceipt(sessionID: id, operation: "turn/start", detail: String(state.sessions[i].intent.prefix(500)))
@@ -167,7 +165,7 @@ extension Coordinator {
     }
     func replaceTerminalThread(_ id: String, method: String, params: Object) async throws -> Object {
         guard canStartWork, !inFlight.contains(id), let before = state.sessions.first(where: { $0.id == id && !$0.archived }),
-              before.activity == "Idle", before.activeTurn == nil, !attention.contains(where: { $0.sessionID == id }) else {
+              before.activity == "Idle", before.activeTurn == nil, !isHeldUp(id) else {
             throw YmuxError.message("Finish or reconcile this session's work before clearing its conversation")
         }
         if method == "thread/fork" {
@@ -204,7 +202,7 @@ extension Coordinator {
                 }
             }
             let thread = object(result["thread"]); let newID = string(thread["id"])
-            if method == "thread/start" { notePolicy(Self.startedSession(current), threadID: newID, viaTurn: false) }
+            if method == "thread/start" { notePolicy(Self.startedSession(current), threadID: newID) }
             guard !newID.isEmpty, newID != current.threadID, let i = state.sessions.firstIndex(where: { $0.id == id }), state.sessions[i].threadID == current.threadID else { throw YmuxError.message("Thread creation could not be reconciled") }
             var previous = state.sessions[i].previousThreadIDs ?? []; previous.append(current.threadID)
             state.sessions[i].previousThreadIDs = previous; state.sessions[i].threadID = newID

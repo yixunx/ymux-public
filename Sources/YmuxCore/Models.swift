@@ -88,6 +88,11 @@ public struct Session: Codable, Identifiable, Equatable {
     var readGuides: ReadGuides?
     /// What its permission system denied lately, newest last (#477).
     var deniedCalls: [DeniedCall]?
+    /// What Codex asked the user without waiting for the answer, oldest first (CodexQuestions.swift).
+    var askedQuestions: [AskedQuestions]?
+    var askedProgress: AskedProgress?
+    /// Whether a question that Codex didn't wait for is open, also while its goal is finished and shows none.
+    var hasOpenAskedQuestions: Bool { askedQuestions?.contains { $0.isOpen && $0.threadID == threadID } == true }
     public var provider: AgentProvider { modelChoice?.provider ?? .codex }
     public var threadStartedAt: Date?
     /// Last selected by the user. Background activity must never reorder manager conversations.
@@ -312,7 +317,7 @@ public struct Attention: Identifiable {
     public var title: String {
         if method == "agy/connectionFailed" { return "Antigravity disconnected" }
         if method == "agy/requestPermission" { return "Approval needed" }
-        if method.contains("requestUserInput") { return "Question" }
+        if method.contains("requestUserInput") || method == Self.codexAsked { return "Question" }
         if method.contains("Approval") { return "Approval needed" }
         return "Input needed"
     }

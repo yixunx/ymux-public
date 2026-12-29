@@ -8,7 +8,7 @@ import Foundation
     func recoverInterruptedGoalOwner(sessionID: String, thread: Object) throws {
         guard let session = state.sessions.first(where: { $0.id == sessionID }),
               session.activity == "Idle", session.activeTurn == nil, !inFlight.contains(sessionID),
-              !attention.contains(where: { $0.sessionID == sessionID }),
+              !isHeldUp(sessionID),
               string(thread["id"]) == session.threadID, string(object(thread["status"])["type"]) == "idle",
               let turns = thread["turns"] as? [Object], let latest = turns.last,
               string(latest["status"]) == "interrupted", !turns.contains(where: { string($0["status"]) == "inProgress" }),

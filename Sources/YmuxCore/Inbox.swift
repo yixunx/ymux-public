@@ -265,7 +265,7 @@ struct InboxWait {
         if manager, session.activity == "Unknown", session.activeTurn == nil { return Self.managerUnknownHold }
         if session.activity != "Idle" || session.activeTurn != nil || claudeStartingTurns.contains(id) || inFlight.contains(id) || switchingModels.contains(id) { return "It's running; it gets these when it reads its inbox or its turn ends." }
         if waitingSessionIDs.contains(id) { return "It's waiting for messages from other sessions; these are delivered when that wait ends (at most 30 minutes)." }
-        if attention.contains(where: { $0.sessionID == id }) { return "It's waiting for your approval; these are delivered after you answer." }
+        if isHeldUp(id) { return "It's waiting for your approval; these are delivered after you answer." }
         if manager, let hold = managerMailHold(session, now: now) { return hold }
         if !canStartWork(provider: session.provider) || !(session.provider != .codex || client.connected) { return "ymux can't start a turn right now; delivery resumes once the agent's provider is available." }
         if let problem = wakeProblem(id, now: now) { return "ymux couldn't resume this hibernated agent and will try again: " + problem }

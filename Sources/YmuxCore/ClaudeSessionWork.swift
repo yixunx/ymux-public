@@ -162,11 +162,13 @@ struct ClaudeQuiesce: Equatable {
     /// `Stop`'s saved mode the two must agree, or neither is passed.
     func claudePermissionModeToRestore(_ session: Session, history: ClaudeModeHistory.Reading? = nil) -> String? {
         let saved: String? = { if case .known(let mode) = knownClaudePermissionMode(session) { return mode }; return nil }()
-        let written = session.claudeQuietSincePrompt == true || session.isHibernated ? history : nil
+        let graceful = session.isHibernated || claudeGracefulRestarting.contains(session.id)
+        let written = session.claudeQuietSincePrompt == true || graceful ? history : nil
         guard case .known(let mode) = KnownPermissionMode.combine(stop: saved, history: written) else { return nil }
-        // `auto` only when waking a hibernated agent, whose mode was confirmed as it stopped: passed,
-        // it comes back as `auto` or, with auto turned off, `default`; left out, in the settings' mode.
-        guard ClaudePermissionMode.restorable.contains(mode) || (mode == "auto" && session.isHibernated) else { return nil }
+        // `auto` only when waking a hibernated agent or completing a SIGHUP graceful refresh, whose
+        // mode was confirmed as it stopped: passed, it comes back as `auto` or, with auto turned off,
+        // `default`; left out, in the settings' mode.
+        guard ClaudePermissionMode.restorable.contains(mode) || (mode == "auto" && graceful) else { return nil }
         return mode
     }
     /// The plugin saw the session's mode `age` milliseconds ago. Input since then may have

@@ -201,7 +201,10 @@ extension Coordinator {
         let executable = claudeExecutable
         if FileManager.default.isExecutableFile(atPath: executable) {
             do {
-                let models = try await Task.detached { try ClaudeCatalog.load(executable: executable) }.value
+                let models = try await Task.detached {
+                    _ = ClaudeCLICapabilities.detect(executable: executable, environment: (try? ShellEnvironment.load()) ?? [:])
+                    return try ClaudeCatalog.load(executable: executable)
+                }.value
                 // Read after the await: what's named now, in the catalog it would replace (#503).
                 let previous = state.settings.modelCatalog ?? []
                 catalog.removeAll { $0.provider == .claude }

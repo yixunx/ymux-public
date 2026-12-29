@@ -50,7 +50,7 @@ final class SessionPromptTests: XCTestCase {
     @MainActor func testOnlyThePhonePathSubmitsAsTheUser() {
         let code = ClaudeTransport.plugin.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
         XCTAssertEqual(code.components(separatedBy: "asUser").count - 1, 1, "asUser only in the verbatim operation")
-        XCTAssertTrue(ClaudeTransport.plugin.contains("'emptyPromptBox', 'verbatim']"), "The plugin says it takes them")
+        XCTAssertTrue(ClaudeTransport.plugin.contains("'emptyPromptBox', 'verbatim', 'dialogs']"), "The plugin says it takes them")
         XCTAssertFalse(PiExtension.contains("asUser"))
     }
     @MainActor private var PiExtension: String { TerminalCLITransport.piExtension }

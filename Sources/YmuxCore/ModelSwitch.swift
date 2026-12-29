@@ -24,7 +24,7 @@ extension Coordinator {
             throw YmuxError.message("Reconcile this session and finish pending dispatches before changing its model")
         }
         guard before.modelChoice != choice else { return }
-        guard !externalTerminalIsOpen(id), !attention.contains(where: { $0.sessionID == id }) else { throw YmuxError.message("Resolve pending input and close any external terminal before changing models") }
+        guard !externalTerminalIsOpen(id), !isHeldUp(id) else { throw YmuxError.message("Resolve pending input and close any external terminal before changing models") }
         switchingModels.insert(id)
         defer { switchingModels.remove(id) }
         let receipt = ActionReceipt(sessionID: id, operation: "session/model/change", detail: choice.id)

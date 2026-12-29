@@ -101,6 +101,8 @@ public struct RemoteLink: Sendable {
     /// A view from the host's data is in place, before its new posts notify (`LocalTaskRunner.watch`, #362).
     public var onViewApplied: (() -> Void)?
     public let liveOutput = LiveOutput()
+    private var feedEpoch = 0
+    private var inFlightFeedLoads: [String: Task<Void, Never>] = [:]
     public let modelCatalogChanges = ObservableObjectPublisher()
     public var agyModelCatalog: [HostAPI.Model] { hello?.supports(.agyHarness) == true ? lastSnapshot?.workspace?.agyCatalog ?? [] : [] }
     public var piModelCatalog: [HostAPI.Model] { hello?.supports(.piHarness) == true ? lastSnapshot?.workspace?.piCatalog ?? [] : [] }
@@ -248,7 +250,7 @@ public struct RemoteLink: Sendable {
         Task {
             await client.setOnChange { Task { @MainActor in host.clientChanged() } }
             await client.setOnSessionFeed { snapshot in
-                Task { @MainActor in host.liveOutput.applyRemoteFeed(snapshot) }
+                Task { @MainActor in host.liveOutput.applyRemoteFeed(snapshot, epoch: host.feedEpoch) }
             }
         }
     }
@@ -269,7 +271,13 @@ public struct RemoteLink: Sendable {
         let snoozes = inboxSnoozes.values
         inboxSnoozes.removeAll()
         for snooze in snoozes { snooze(.failure(YmuxError.message("The goal's host was removed"))) }
+        let answers = answering.values
+        answering.removeAll()
+        for answer in answers { answer.resume(throwing: YmuxError.message("The agent's host was removed")) }
         current?.stop(); current = nil
+        for task in inFlightFeedLoads.values { task.cancel() }
+        inFlightFeedLoads.removeAll()
+        feedEpoch += 1
         wake?.resume(); wake = nil
         disconnected?.resume(); disconnected = nil
         Task { await client.disconnect() }
@@ -315,6 +323,7 @@ public struct RemoteLink: Sendable {
                        settings.newBackgroundGoalThreshold == current.newBackgroundGoalThreshold { break }
                 }
                 loseAllowedCalls()
+                feedEpoch += 1
                 setLink(.connected)
                 syncReviewPresence()
                 syncModelSettings(baseSettings().modelsForRemoteHost(config.id))
@@ -614,6 +623,13 @@ public struct RemoteLink: Sendable {
         for (id, outcome) in outcomes where !reported.contains(id) {
             reported.insert(id)
             if reviewState.awaited.remove(id) != nil { continue }
+            if let answer = answering.removeValue(forKey: id) {
+                switch outcome {
+                case .done(let result): answer.resume(returning: result)
+                case .failed(let failure): answer.resume(throwing: YmuxError.message("\(config.name): \(failure.message)"))
+                }
+                continue
+            }
             if let snooze = inboxSnoozes.removeValue(forKey: id) {
                 switch outcome {
                 case .done: snooze(.success(()))
@@ -659,6 +675,8 @@ public struct RemoteLink: Sendable {
     }
     private var askedToClose: [String: (goalID: String, at: Date)] = [:]
     private var inboxSnoozes: [String: InboxSession.SnoozeCompletion] = [:]
+    /// Answers to agents' requests on their way, by command.
+    private var answering: [String: CheckedContinuation<HostAPI.CommandResult, Error>] = [:]
     /// Outcomes already handled, including those restored from the cache.
     private var reported: Set<String> = []
 
@@ -690,6 +708,7 @@ public struct RemoteLink: Sendable {
                 if progress.outcome == nil, let snooze = inboxSnoozes.removeValue(forKey: requestID) {
                     snooze(.failure(YmuxError.message("Snooze was removed from the waiting list")))
                 }
+                if progress.outcome == nil { answering.removeValue(forKey: requestID)?.resume(throwing: YmuxError.message("Your answer was removed from the waiting list")) }
             }
             clientChanged()
         }
@@ -959,7 +978,11 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
 
     // Agents.
     public func answer(_ request: Attention, response: Object) async throws {
-        enqueue(.answer(HostAPI.AttentionAnswer(attentionID: request.id, response: HostAPI.JSONValue(any: response), requestID: UUID().uuidString)))
+        let id = UUID().uuidString
+        // Its card says what became of it, so this waits for the host, also while the connection is down.
+        let result = try await withCheckedThrowingContinuation { answering[id] = $0; enqueue(.answer(HostAPI.AttentionAnswer(attentionID: request.id, response: HostAPI.JSONValue(any: response), requestID: id))) }
+        // An approval that's over is no loss, but this answer was the user's own words to the agent.
+        if result.outcome == "gone", request.method == Attention.codexAsked, string(response["decision"]).isEmpty { throw YmuxError.message("This question is no longer open, so your answer wasn’t sent") }
     }
     public func archiveSettledSession(_ id: String) throws { throw Self.unavailable("Archiving an agent") }
     public func interrupt(_ id: String) async throws {
@@ -977,9 +1000,20 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
     }
     public func loadSessionFeed(_ id: String) async {
         guard link == .connected, hello?.supports(.agyACP) == true else { return }
-        if let snapshot = try? await client.sessionFeed(id) {
-            liveOutput.applyRemoteFeed(snapshot)
+        if let existing = inFlightFeedLoads[id] {
+            await existing.value
+            return
         }
+        let requestEpoch = feedEpoch
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.inFlightFeedLoads.removeValue(forKey: id) }
+            guard let snapshot = try? await self.client.sessionFeed(id) else { return }
+            guard self.feedEpoch == requestEpoch else { return }
+            self.liveOutput.applyRemoteFeed(snapshot, epoch: requestEpoch)
+        }
+        inFlightFeedLoads[id] = task
+        await task.value
     }
     public func openInNativeTUI(_ id: String) async throws { throw Self.unavailable("Opening Antigravity TUI") }
     public func wake(_ id: String, for reason: WakeReason) async throws { throw Self.unavailable("Resuming an agent") }

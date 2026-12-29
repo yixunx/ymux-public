@@ -124,13 +124,13 @@ import Foundation
         return items
     }
 
-    private func resumeWithoutTurns(_ session: Session) async throws -> Object {
+    func resumeWithoutTurns(_ session: Session) async throws -> Object {
         trustManagedFolder(session)
         var params = Self.resumeParameters(session, routing: routingInstructions(for: session))
         params["excludeTurns"] = true
         return try await client.call("thread/resume", params, timeout: 120)
     }
-    private func fullResume(_ session: Session) async throws -> Object {
+    func fullResume(_ session: Session) async throws -> Object {
         trustManagedFolder(session)
         return try await client.call("thread/resume", Self.resumeParameters(session, routing: routingInstructions(for: session)), timeout: 120)
     }

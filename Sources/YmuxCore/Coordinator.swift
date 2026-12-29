@@ -213,6 +213,10 @@ import Combine
     public internal(set) var claudeProjectsDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude").path).appendingPathComponent("projects")
     /// How long one plugin `result` request waits for a running tool.
     var claudeResultWait: TimeInterval = 15
+    /// How long one plugin `dialog` request waits for the user, and an answer for the plugin to take it.
+    /// Claude Code gives up on a request after 30 s.
+    var claudeDialogWait: TimeInterval = 25
+    var claudeAnswerWait: TimeInterval = 5
     var toolResultLimit = 500
     var claudeCommands: [String: [Object]] = [:]
     var claudeAcknowledgements: [String: Object] = [:]
@@ -234,7 +238,7 @@ import Combine
         client.connected && (client.identityMismatch || client.clientIdentity != (state.settings.codexClientIdentity ?? .codexDefault))
     }
     private let store: Store
-    private var generation = 0
+    private(set) var generation = 0
     /// The goal manager's and quick chat's earlier conversations (#479, PastSessions.swift).
     public let pastSessions: PastSessionStore
     var restoringPastSession: String?
@@ -255,11 +259,10 @@ import Combine
     /// What the next turn ymux starts for the goal manager answers, more specific than its caller.
     var managerTriggerOverride: [String: String] = [:]
     /// Per thread, since its last compaction: fingerprints of read results it
-    /// already holds, and the role policy it holds (`viaTurn` when that came
-    /// from per-turn context, which compaction may drop).
+    /// already holds, and the fingerprint of the `developerInstructions`
+    /// confirmed on the Codex thread.
     var deliveredReads: [String: [String: String]] = [:]
-    var threadPolicies: [String: (fingerprint: String, viaTurn: Bool)] = [:]
-    var observedCodexContextThreads: Set<String> = []
+    var threadPolicies: [String: String] = [:]
     var goalWorkTasks: [String: Task<Void, Never>] = [:]
     var goalWorkNeedsPass: Set<String> = []
     /// In-flight disk saves and active turns that refused review steering.
@@ -286,6 +289,15 @@ import Combine
     @Published public internal(set) var reconnectAttempts: [String: Int] = [:] { didSet { viewCache = nil } }
     /// Agents being restarted (Restart lead, the watchdog).
     var restartingAgents: Set<String> = [] { didSet { viewCache = nil } }
+    /// Claude Code sessions currently performing a SIGHUP graceful restart to refresh
+    /// `--append-system-prompt(-file)` at an idle turn boundary (#522).
+    var claudeGracefulRestarting: Set<String> = []
+    /// Last system prompt written by `claudeArguments` for a launching Claude Code process.
+    var claudeLaunchedSystemPrompt: [String: (binding: String, threadID: String, digest: String?, bytes: Int, parts: ApplicationContextParts?)] = [:]
+    /// System prompt digest currently active in each connected Claude Code process (key present while connected).
+    var claudeAppliedSystemPromptDigests: [String: String?] = [:]
+    /// Optional test override for Claude CLI flag detection (`--append-system-prompt-file`, `--system-prompt-snapshot`).
+    var claudeCapabilitiesOverride: ClaudeCLICapabilities?
     /// How often a move's stop looks again at the turns it waits for.
     var moveStopPoll: UInt64 = 300_000_000
     /// How often a permission the user gave looks whether a Codex agent's turn has ended (#477).
@@ -375,6 +387,19 @@ import Combine
     /// its version can do. Transient.
     var claudeWorkReports: [String: ClaudeWorkRecord] = [:]
     var claudePluginFeatures: [String: Set<String>] = [:]
+    /// The changes of Codex's running file-change items, by thread and item: an approval names only the item. Transient.
+    var codexFileChanges: [String: [Object]] = [:]
+    /// Answers to Codex's questions on their way to it, by attention ID, and what ymux reads of each session's
+    /// conversation after it connects (CodexQuestions.swift). Transient.
+    var answeringAsked: [String: AskedAnswer] = [:]
+    var askedCatchUps: [String: AskedCatchUp] = [:]
+    /// Between two tries at reading one.
+    var askedCatchUpPause: UInt64 = 5_000_000_000
+    /// Claude Code's open approvals and questions, by their attention's ID, and those that are over (ClaudeDialogs.swift).
+    var claudeDialogs: [String: ClaudeDialog] = [:]
+    var claudeClosedDialogs: Set<String> = []
+    /// The answers the plugin was given, until it says the dialog is over: a lost response is sent again.
+    var claudeTakenAnswers: [String: ClaudeDialog] = [:]
     /// When the person last typed or clicked in an agent's terminal. Transient.
     var terminalInputs: [String: Date] = [:]
     /// The same for input that can have changed the agent's permission mode.
@@ -435,6 +460,7 @@ import Combine
         recoverResolvedTriggerActions()
         backgroundReconcileSubscription = objectWillChange.sink { [weak self] _ in self?.queueBackgroundReconcile() }
         queueBackgroundReconcile()
+        showAskedQuestions()
         client.onNotification = { [weak self] method, params in self?.observe(method, params) }
         client.onRequest = { [weak self] id, method, params in await self?.request(id: id, method: method, params: params) }
         client.onConnectedChange = { [weak self] in self?.viewCache = nil }
@@ -452,7 +478,7 @@ import Combine
             self.restoresAtDisconnect = self.restoresInFlight; self.lastDisconnectReason = reason
             self.sessionRestoration = nil; self.forgetCodexThreads()
             self.stopTerminalRelays(); self.detachCodexTerminals()
-            self.connection = self.hostDraining ? "Codex stopping" : "Disconnected"; self.attention.removeAll { request in self.state.sessions.first(where: { $0.id == request.sessionID })?.provider == .codex }; self.generation += 1
+            self.connection = self.hostDraining ? "Codex stopping" : "Disconnected"; self.attention.removeAll { request in request.holdsAgent && self.state.sessions.first(where: { $0.id == request.sessionID })?.provider == .codex }; self.generation += 1
             for i in self.state.sessions.indices where self.state.sessions[i].provider == .codex && !self.state.sessions[i].isHistoryOnly { self.state.sessions[i].activity = "Unknown" }
             if !self.hostDraining { self.connectionDetail = "Connection lost; retrying automatically. \(reason)" }
         }
@@ -529,6 +555,7 @@ import Combine
     deinit { store.flush() }
     private func didSave() {
         ledgerDraftsDirty = false; ledgerDraftSaveTask?.cancel(); ledgerDraftSaveTask = nil
+        showAskedQuestions()
         exportGoalLedgers(changedOnly: true)
     }
     func persistDrafts() throws {
@@ -590,7 +617,7 @@ import Combine
         terminalEnvironment = nil
         defer { if !client.connected && !hostDraining { connection = "Disconnected" } }
         cancelInboxWaits(reason: "Reconnecting", codexOnly: true)
-        connection = "Connecting"; generation += 1; attention.removeAll { request in state.sessions.first(where: { $0.id == request.sessionID })?.provider == .codex }
+        connection = "Connecting"; generation += 1; attention.removeAll { request in request.holdsAgent && state.sessions.first(where: { $0.id == request.sessionID })?.provider == .codex }
         try await host.connect(client, executable: state.settings.codexExecutable,
                                identity: state.settings.codexClientIdentity ?? .codexDefault)
         if previousHost != host.record?.instanceID { stopTerminalRelays(); detachCodexTerminals() }
@@ -716,13 +743,20 @@ import Combine
         await unloadingThreads[id]?.value
         guard currentThread() != nil else { return [:] }
         let counts = client.connected && !hostDraining
+        let wasDeferred = deferredThreads.contains(id)
+        var resumedFromUnloaded = false
         restoresInFlight.insert(id); defer { restoresInFlight.remove(id) }
         let r: Object
         do {
             r = try await ThreadRecovery.restore(
                 session: s, hasReceipt: state.receipts.contains { $0.representsInput && $0.sessionID == id && $0.time >= (s.threadStartedAt ?? .distantPast) },
                 read: { try await self.client.call("thread/read", ["threadId": s.threadID, "includeTurns": false]) },
-                resume: { guard currentThread() != nil else { return [:] }; return try await self.resumeWithRecentTurns(s) },
+                resume: {
+                    guard currentThread() != nil else { return [:] }
+                    let result = try await self.resumeWithRecentTurns(s)
+                    if wasDeferred { resumedFromUnloaded = true }
+                    return result
+                },
                 start: { guard currentThread() != nil else { return [:] }; return try await self.startThread(s) })
         } catch {
             guard currentThread() != nil else { return [:] }
@@ -732,6 +766,9 @@ import Combine
         guard let current = currentThread() else { return [:] }
         restoreFailures[id] = nil
         deferredThreads.remove(id)
+        if resumedFromUnloaded { notePolicy(s, threadID: s.threadID) }
+        // Live events can already have moved the session on; what it missed before them is still to be read.
+        if string(object(r["thread"])["id"]) == s.threadID { startAskedCatchUp(id, turns: object(r["thread"])["turns"] as? [Object] ?? [], again: true) }
         guard current.revision == s.revision, current.reportedTurnID == s.reportedTurnID else { return [:] }
         let threadID = string(object(r["thread"])["id"])
         guard !threadID.isEmpty else { throw YmuxError.message("Codex did not return a thread ID during recovery") }
@@ -881,7 +918,7 @@ import Combine
         if session.provider.terminalHosted { return ["thread": ["id": UUID().uuidString.lowercased(), "status": ["type": "idle"]]] }
         trustManagedFolder(session)
         let result = try await client.call("thread/start", Self.startParameters(session, model: state.settings.model, routing: routingInstructions(for: session), localTasks: offersLocalTasks), timeout: 120)
-        notePolicy(Self.startedSession(session), threadID: string(object(result["thread"])["id"]), viaTurn: false)
+        notePolicy(Self.startedSession(session), threadID: string(object(result["thread"])["id"]))
         // The new thread has this build's tools for good.
         if let i = state.sessions.firstIndex(where: { $0.id == session.id }) { state.sessions[i].reviewToolRevision = Self.reviewToolRevision }
         return result
@@ -1028,10 +1065,9 @@ import Combine
         state.receipts.append(receipt); state.receipts = Array(state.receipts.suffix(300))
         do { try persist("steer.requested") } catch { state = before; throw error }
         do {
-            let session = state.sessions[i], (params, sendsPolicy) = turnParameters(["threadId": session.threadID, "expectedTurnId": turn, "input": [["type": "text", "text": text]]], session: session)
-            let offered = codexContextOffered(session, params: params, sendsPolicy: sendsPolicy)
+            let session = state.sessions[i]
+            let params = turnParameters(["threadId": session.threadID, "expectedTurnId": turn, "input": [["type": "text", "text": text]]], session: session)
             _ = try await client.call("turn/steer", params)
-            noteCodexContextAccepted(session, offered: offered, sendsPolicy: sendsPolicy, turnID: turn)
             finishInboxWait(id, reason: "Human input received; respond to the latest user instruction")
             setReceipt(receipt.id, "Accepted"); try persist("steer.accepted")
             return turn
@@ -1211,7 +1247,7 @@ import Combine
         if beforeDetaching && inFlight.contains(s.id) {
             reasons.append("An action is still being sent. Wait for it to finish.")
         }
-        let requests = attention.filter { $0.sessionID == s.id }
+        let requests = attention.filter { $0.sessionID == s.id && $0.holdsAgent }
         if requests.contains(where: { $0.title == "Approval needed" }) {
             reasons.append("An approval is waiting. Review it in the terminal or open it with \(nextNeedsYouHint).")
         }
@@ -1261,6 +1297,8 @@ import Combine
             restoreFailures[id] = nil
         }
         state.sessions[i].archived.toggle(); state.sessions[i].hibernatedAt = nil
+        // Used again, it starts with nothing open: what it asked belongs to what it did before.
+        state.sessions[i].askedQuestions = nil; state.sessions[i].askedProgress = nil
         if restoring {
             state.sessions[i].goalArchiveRevision = nil; state.sessions[i].revision += 1
             if state.sessions[i].isReplacedQuickChat { state.sessions[i].replacedQuickChat = false }
@@ -1331,7 +1369,7 @@ import Combine
         return false
     }
     public func restartHost() async throws {
-        guard state.sessions.allSatisfy({ $0.activeTurn == nil }), attention.isEmpty else { throw YmuxError.message("Interrupt or finish all active turns and resolve attention before restarting Codex") }
+        guard state.sessions.allSatisfy({ $0.activeTurn == nil }), !attention.contains(where: \.holdsAgent) else { throw YmuxError.message("Interrupt or finish all active turns and resolve attention before restarting Codex") }
         terminals?.stopAll()
         guard !state.sessions.contains(where: { terminalIsOpen($0.id) }) else { throw YmuxError.message("Close attached terminals before restarting Codex") }
         client.disconnect(); try host.stopOwned()
@@ -1348,6 +1386,10 @@ import Combine
         }
         let tid = string(p["threadId"])
         guard let i = sessionIndex(thread: tid) else { return }
+        if ["turn/started", "turn/completed", "item/started", "item/completed"].contains(method) {
+            startAskedCatchUp(state.sessions[i].id, again: method == "turn/started")
+            if method.hasPrefix("turn/") { noteAskedProgress(i, turn: string(object(p["turn"])["id"]), complete: method == "turn/completed") }
+        }
         switch method {
         case "turn/started":
             turnStartedAt[state.sessions[i].id] = Date()
@@ -1369,14 +1411,19 @@ import Combine
         case "item/started", "item/completed":
             let item = object(p["item"])
             if string(item["type"]) == "contextCompaction" { noteCodexCompaction(i, threadID: tid, turnID: string(p["turnId"])); return }
+            if string(item["type"]) == "fileChange" {
+                codexFileChanges[tid + "/" + string(item["id"])] = method == "item/started" ? AgentRequestCard.codexItemChanges(item) : nil
+                return
+            }
+            if noteAskedQuestions(state.sessions[i].id, item: item) { return }
             // The goal manager's and quick chat's discussions record a turn's last message (#280, #303).
             if method == "item/completed", string(item["type"]) == "agentMessage", hasDiscussion(state.sessions[i].id) {
                 discussionLastMessage[state.sessions[i].id] = string(item["text"]); return
             }
             guard method == "item/started", string(item["type"]) == "userMessage" else { return }
             finishInboxWait(state.sessions[i].id, reason: "Human input received; respond to the latest user instruction")
-            let content = item["content"] as? [Object] ?? []
-            let text = content.filter { string($0["type"]) == "text" }.map { string($0["text"]) }.joined(separator: "\n")
+            let message = Self.userText(item), text = CodexQuestionReply.shown(message)
+            noteAskedAnswers(state.sessions[i].id, message: message)
             let intent = text.isEmpty ? "Direct terminal input (see conversation)" : text
             // Includes terminal steering during an existing turn. Repeated notifications
             // with the same text do not keep advancing the revision.
@@ -1436,7 +1483,10 @@ import Combine
             state.sessions[i].lastOutcome = Self.turnOutcome(turn)
             state.sessions[i].unread = true
             if !output.isEmpty { state.sessions[i].latestOutput = Self.clippedReply(output) }
-            if session.provider == .codex { clearCodexTurnAttention(session.id, turn: turnID) }
+            if session.provider == .codex {
+                clearCodexTurnAttention(session.id, turn: turnID)
+                codexFileChanges = codexFileChanges.filter { !$0.key.hasPrefix(session.threadID + "/") }
+            }
             var discussionTurn = turn
             if Self.isCodexPolicyRefusal(turn) {
                 discussionTurn["items"] = [["type": "agentMessage", "text": Self.codexRefusalMessage]]
@@ -1452,12 +1502,12 @@ import Combine
         }
     }
 
-    private func resolveServerRequest(_ key: String) {
-        for sid in inboxWaits.filter({ $0.value.requestKey == key }).map(\.key) { finishInboxWait(sid, reason: "Tool request resolved") }
-        let source = attention.first { $0.id == key }?.sessionID
-        attention.removeAll { $0.id == key }
-        if let source, !attention.contains(where: { $0.sessionID == source }) {
-            state.supervisorUpdates?.removeAll { $0.sourceID == source && $0.kind == "Needs human input" && $0.delivery == "pending" }
+    private func resolveServerRequest(_ wire: String) {
+        for sid in inboxWaits.filter({ $0.value.requestKey == wire }).map(\.key) { finishInboxWait(sid, reason: "Tool request resolved") }
+        let source = attention.first { $0.isCodexRequest(wire) }?.sessionID
+        attention.removeAll { $0.isCodexRequest(wire) }
+        if let source, !isHeldUp(source) {
+            settleHumanInputUpdate(source)
             saveUI()
         }
     }
@@ -1467,7 +1517,7 @@ import Combine
         for request in attention.filter({ $0.sessionID == sessionID && string($0.params["turnId"]) == turn }) {
             // A request belongs to the turn that just ended. Unblock its terminal even if Codex's resolution was missed.
             relayNotification("serverRequest/resolved", ["requestId": request.wireID])
-            resolveServerRequest(request.id)
+            resolveServerRequest(jsonText(request.wireID))
         }
     }
 
@@ -1477,25 +1527,30 @@ import Combine
         let turnID = string(params["turnId"])
         // RPC request handlers can run after the completion notification for the same turn.
         if !turnID.isEmpty, s.reportedTurnID == turnID, s.activeTurn != turnID { return }
-        let key = jsonText(id)
-        if !attention.contains(where: { $0.id == key }) {
-            attention.append(Attention(id: key, wireID: id, method: method, params: params, sessionID: s.id, generation: generation))
+        if !attention.contains(where: { $0.isCodexRequest(jsonText(id)) }) {
+            var shown = params
+            if method == "item/fileChange/requestApproval" { shown[AgentRequestCard.codexChanges] = codexFileChanges[s.threadID + "/" + string(params["itemId"])] }
+            // An app-server counts its requests from 0 again when it restarts. An answer that waited for the
+            // connection on another Mac or an iPhone must not reach the next request with the same number.
+            attention.append(Attention(id: "codex:" + UUID().uuidString, wireID: id, method: method, params: shown, sessionID: s.id, generation: generation))
             terminalRelays[s.id]?.broadcast(["id": id, "method": method, "params": params])
             enqueueUpdate(from: s.id, kind: "Needs human input", detail: method + ": " + String(jsonText(params).prefix(4000)))
             saveUI()
         }
     }
     public func answer(_ request: Attention, response: Object) async throws {
-        guard !request.method.hasPrefix("claude/") && !request.method.hasPrefix("pi/") else { throw YmuxError.message("Answer in the agent's terminal") }
-        if request.method == "agy/requestPermission" {
+        guard !request.method.hasPrefix("pi/") else { throw YmuxError.message("Answer in the agent's terminal") }
+        if request.method.hasPrefix("claude/") { try await answerClaudeDialog(request, response: response); return }
+        if request.method == Attention.agyApproval {
             guard attention.contains(where: { $0.id == request.id }) else { throw YmuxError.message("This request is stale") }
             try answerAgyPermission(request, response: response)
             return
         }
+        if request.method == Attention.codexAsked { try await answerAskedQuestions(request, response: response); return }
         guard request.generation == generation, attention.contains(where: { $0.id == request.id }) else { throw YmuxError.message("This request is stale") }
-        if terminalIsOpen(request.sessionID) { throw YmuxError.message("Answer in the terminal panel, or detach it before answering here") }
-        try await client.respond(request.wireID, result: response)
-        // Keep the request until Codex emits resolution; sending is not confirmation.
+        try await client.respond(request.wireID, result: request.agentResponse(response))
+        // Keep the request until Codex emits resolution; sending is not confirmation. An open
+        // terminal hears of it too (`relayNotification`) and closes its own prompt.
     }
         public func project(for session: Session) -> Project? { view.project(for: session) }
     public func sessionInfo(_ s: Session) -> Object {

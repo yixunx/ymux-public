@@ -192,7 +192,7 @@ final class ClaudeOwnerRecoveryTests: XCTestCase {
                 files[path] = text; return Promise.resolve();
               }},
               agent: {list: async () => agents},
-              http: {fetch: async (url, init) => { const path = url.split('/').pop(); requests.push({path, body: JSON.parse(init.body)}); if (failing.includes(path)) throw new Error('no answer'); return {ok: true, text: JSON.stringify(responses[path] || {})}; }},
+              http: {fetch: async (url, init) => { const path = url.split('/').pop(); requests.push({path, body: JSON.parse(init.body)}); if (failing.includes(path)) throw new Error('no answer'); if (path === 'dialog' && JSON.parse(init.body).hold) return new Promise(resolve => { held.dialog = held['dialog ' + JSON.parse(init.body).dialogId] = value => resolve({ok: true, text: JSON.stringify(value)}); }); return {ok: true, text: JSON.stringify(responses[path] || {})}; }},
               prompt: {submit: async (args) => { submitted.push(args.text); return {text: args.text}; }},
               command: {run: async (args) => { submitted.push('/' + args.command); return {}; }},
               clock: {after: (ms, fn) => { const timer = {ms, fn, cancelled: false}; timers.push(timer); return {cancel() { timer.cancelled = true; }}; }},
@@ -215,7 +215,14 @@ final class ClaudeOwnerRecoveryTests: XCTestCase {
               const settle = result => { if (result && result.drop) { outcome.entered = false; outcome.drop = result.drop; } };
               reg.handler($, e, next).then(settle, error => { next.error = {kind: 'throw', message: String(error)}; return Promise.resolve(reg.fallback($, e, next)).then(settle); });
             }
-            function release(key, result) { held[key](result); delete held[key]; }
+            // Like hold(), and keeps what the hook returns in outcomes[key].
+            var outcomes = {};
+            function run(name, e, key) {
+              const pending = new Promise(resolve => { held[key] = resolve; });
+              const next = () => { next.called = true; return pending; };
+              hooks[name][0].handler($, e, next).then(result => { outcomes[key] = result; }, error => { requests.push({path: 'hook-error', body: {error: String(error)}}); });
+            }
+            function release(key, result) { const settle = held[key]; delete held[key]; settle(result); }
             function elapse() { const due = timers.filter(t => !t.cancelled); timers = []; due.forEach(t => t.fn()); return due.map(t => t.ms); }
             """)
         }
@@ -238,6 +245,9 @@ final class ClaudeOwnerRecoveryTests: XCTestCase {
         func release(_ key: String, result: Any = ["result": "done"]) {
             context.objectForKeyedSubscript("release").call(withArguments: [key, result])
         }
+        /// Starts a hook as `hold` does; `outcome(key)` is what it returned, once it has.
+        func run(_ event: String, _ e: [String: Any], key: String) { context.objectForKeyedSubscript("run").call(withArguments: [event, e, key]) }
+        func outcome(_ key: String) -> Object? { context.objectForKeyedSubscript("outcomes")?.objectForKeyedSubscript(key)?.toDictionary() as? Object }
         /// Runs every `$.clock.after` timer that wasn't cancelled; returns their delays.
         @discardableResult func elapse() -> [Int] {
             (context.objectForKeyedSubscript("elapse").call(withArguments: []).toArray() ?? []).compactMap { ($0 as? NSNumber)?.intValue }

@@ -2991,6 +2991,29 @@ extension NextWorkspaceView {
                 case "delete": past.flatMap { past in past.sessions?.first { $0.id == past.selected } }.map { past?.deleting = .init(sessions: [$0]) }
                 case "alert": return PastSessionsCapture.clickAlert(value, text: out.appendingPathComponent("alert.txt"))
                 case "theme": model.state.settings.theme = value
+                // An agent's request (`ask command Regression harness`), answered from the page; answers go to answers.txt.
+                case "ask":
+                    let parts = value.split(separator: " ", maxSplits: 1).map(String.init)
+                    guard parts.count == 2, let request = FixtureAgentRequest(rawValue: parts[0]), let session = model.state.sessions.first(where: { $0.title == parts[1] }) else { return false }
+                    model.askFixtureUser(session.id, request) { answer in
+                        let file = out.appendingPathComponent("answers.txt"), known = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+                        try? (known + "\(parts[1]) \(parts[0]): \(answer)\n").write(to: file, atomically: true, encoding: .utf8)
+                    }
+                case "clear-requests": model.clearFixtureRequests()
+                case "goal":
+                    guard let goal = model.view.state.goals?.first(where: { $0.title == value }) else { return false }
+                    destination = .goal(goal.id); tab = .discussion
+                case "agent":
+                    guard let session = model.state.sessions.first(where: { $0.title == value }) else { return false }
+                    model.ui.openConversation(session.id)
+                case "inbox": commands.send(.inboxToggle)
+                case "inbox-choose":
+                    guard let number = Int(value), inbox.rows.indices.contains(number - 1) else { return false }
+                    inbox.choose(inbox.rows[number - 1].item)
+                case "focus-request":
+                    guard let request = model.attention.first else { return false }
+                    commands.keyboard.focusAttention(request.id)
+                case "key": PastSessionsCapture.press(value)
                 // The menu's Find and Reply, and Escape, as the keyboard sends them.
                 case "find": NotificationCenter.default.post(name: .discussionFind, object: DiscussionFindOperation.open)
                 case "reply": commands.send(.focus(.reply))

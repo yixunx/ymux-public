@@ -82,11 +82,15 @@ import XCTest
         var s = Session(projectID: r.path, title: "Pi manager", workspace: r.path, manager: true); s.modelChoice = pi; s.threadID = "t"
         c.state.sessions = [s]; bind(c, s); c.state.settings.goalRoutingInstructions = "Route A"
         let context = c.claudeContext(s)
+        let digest = Coordinator.contextDigest(context)
         _ = try await request(c, s.id, "context", ["text": context])
         let held = try await request(c, s.id, "ready")
-        XCTAssertEqual(string(held["heldContext"]), context)
+        XCTAssertEqual(string(held["context"]), context)
+        XCTAssertEqual(string(held["appliedContextDigest"]), digest)
         c.state.settings.goalRoutingInstructions = "Route B"
-        let changed = try await request(c, s.id, "ready"); XCTAssertNil(changed["heldContext"])
+        let changed = try await request(c, s.id, "ready")
+        XCTAssertNil(changed["appliedContextDigest"])
+        XCTAssertTrue(string(changed["context"]).contains("Route B"))
         s.handoffContext = "Read the existing handoff"; c.state.sessions = [s]
         XCTAssertTrue(c.claudeContext(s).contains("Read the existing handoff"))
     }

@@ -160,7 +160,7 @@ enum HibernationPolicy {
             // answer, the 14-day keep-alive resumes it before Claude Code deletes its conversation.
             let user = goal.workState == .human
             block(goal.status != "active" && goal.status != "snoozed", .goal, "Its goal isn't open, or a goal above it is paused.")
-            block(goal.asking, .waitsForUser, "An agent of its goal is asking you something in its terminal.")
+            block(goal.asking, .waitsForUser, "An agent of its goal is asking you something.")
             block(goal.workState == .agent && !goal.background, .notWaiting, "Its goal isn't waiting for a check or for you, and doesn't run in the background.")
             block(goal.localTask, .localTask, "Its goal does a local task, or waits for one.")
             block(goal.replacingLead, .replacingLead, "Its goal's lead is being started or replaced.")

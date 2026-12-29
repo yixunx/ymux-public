@@ -91,19 +91,42 @@ import YmuxCanvas
         with(model, id) { NextGoalSheets.shared.present(kind, $0, host: model, inbox: inbox) }
     }
 
+    private struct PeersCacheKey: Equatable {
+        let localID: ObjectIdentifier
+        let localRebuilds: Int
+        let remoteRebuilds: [Int]
+        let hostIndex: Int
+        let goalID: String
+    }
+    private static var peersCache: (key: PeersCacheKey, peers: [String])?
+
     /// Move Up/Down: the goal's key in the sidebar order (`SidebarOrder`), the keys of the
     /// siblings it's shown with (`MergedSidebar.peers`, inside its group when it has one),
     /// and this Mac's coordinator, which keeps every host's order (#278).
     private static func placement(_ model: any WorkspaceHost, _ goal: GoalSummary) -> (key: String, peers: [String], local: Coordinator)? {
         let remotes = RemoteHosts.shared
         guard let local = (model as? Coordinator) ?? remotes.localModel else { return nil }
-        let hosts = remotes.sidebarHosts(local: local.projection)
         var index = 0, hostID: String?
         if let remote = model as? RemoteHost {
             guard let i = remotes.hosts.firstIndex(where: { $0 === remote }) else { return nil }
             index = i + 1; hostID = remote.config.id
         }
-        return (SidebarOrder.key(host: hostID, goal: goal.id), MergedSidebar.peers(hosts, host: index, goal: goal.id), local)
+        let cacheKey = PeersCacheKey(
+            localID: ObjectIdentifier(local),
+            localRebuilds: local.projection.rebuilds,
+            remoteRebuilds: remotes.hosts.map(\.projection.rebuilds),
+            hostIndex: index,
+            goalID: goal.id
+        )
+        let peers: [String]
+        if let cached = peersCache, cached.key == cacheKey {
+            peers = cached.peers
+        } else {
+            let hosts = remotes.sidebarHosts(local: local.projection)
+            peers = MergedSidebar.peers(hosts, host: index, goal: goal.id)
+            peersCache = (cacheKey, peers)
+        }
+        return (SidebarOrder.key(host: hostID, goal: goal.id), peers, local)
     }
     static func canMove(_ model: any WorkspaceHost, _ goal: GoalSummary, _ direction: Int) -> Bool {
         guard goal.status != "done", let place = placement(model, goal), let index = place.peers.firstIndex(of: place.key) else { return false }
@@ -243,9 +266,10 @@ import YmuxCanvas
     }
     /// The agents behind the tabs, worked out from `view`; for a query (`WorkspaceView.derived`).
     static func tabSessions(_ view: WorkspaceView, _ goalID: String) -> [Session] {
-        let agents = view.goalCanvasSessions(goalID).filter { !$0.isHistoryOnly }
+        let all = view.goalCanvasSessions(goalID).filter { !$0.isHistoryOnly }
         let ownerID = view.goal(goalID)?.managerID
-        let owner = agents.contains { $0.id == ownerID } ? nil : view.state.sessions.first { $0.id == ownerID && !$0.archived }
+        let owner = ownerID.flatMap { view.session($0) }.flatMap { !$0.archived && !$0.isHistoryOnly ? $0 : nil }
+        let agents = owner.map { o in all.filter { $0.id != o.id } } ?? all
         return (owner.map { [$0] } ?? []) + agents + view.sideChats(goalID)
     }
     /// The neighbouring tab, wrapping around; nil when there's nothing to switch to.

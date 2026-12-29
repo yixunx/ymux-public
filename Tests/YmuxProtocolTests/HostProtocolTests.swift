@@ -98,4 +98,42 @@ final class HostProtocolTests: XCTestCase {
         XCTAssertEqual(roundTripped.outputTotalChars, 49_038)
         XCTAssertEqual(roundTripped.outputFileBytes, 49_038)
     }
+
+    func testAgentFeedItemArgumentsAndTimestampKnownAreBackwardCompatible() throws {
+        // Legacy payload lacking `arguments` and `timestampKnown` decodes cleanly;
+        // missing `timestampKnown` defaults to known (`hasKnownTimestamp == true`).
+        let legacy = Data(#"{"id":"t-old","kind":"tool","text":"run_command","title":"Status","timestamp":"2027-01-15T08:00:00.000Z"}"#.utf8)
+        let decoded = try HostJSON.decoder().decode(AgentFeedItem.self, from: legacy)
+        XCTAssertNil(decoded.arguments)
+        XCTAssertNil(decoded.timestampKnown)
+        XCTAssertTrue(decoded.hasKnownTimestamp)
+
+        // New fields round-trip cleanly (including explicit `timestampKnown: false` for replays).
+        let replayed = AgentFeedItem(
+            id: "t-new",
+            kind: .tool,
+            text: "run_command",
+            title: "Run tests",
+            subtitle: "swift test",
+            toolStatus: .completed,
+            arguments: "CommandLine: swift test\nBypassSandbox: false",
+            timestamp: Date(timeIntervalSince1970: 1_800_000_000),
+            timestampKnown: false
+        )
+        let encoded = try HostJSON.encoder().encode(replayed)
+        let back = try HostJSON.decoder().decode(AgentFeedItem.self, from: encoded)
+        XCTAssertEqual(back.arguments, "CommandLine: swift test\nBypassSandbox: false")
+        XCTAssertEqual(back.timestampKnown, false)
+        XCTAssertFalse(back.hasKnownTimestamp)
+
+        // Older decoders without these optional properties ignore them cleanly.
+        struct LegacyFeedItem: Decodable {
+            let id: String
+            let kind: AgentFeedItem.Kind
+            let text: String
+        }
+        let legacyDecoded = try HostJSON.decoder().decode(LegacyFeedItem.self, from: encoded)
+        XCTAssertEqual(legacyDecoded.id, "t-new")
+        XCTAssertEqual(legacyDecoded.text, "run_command")
+    }
 }

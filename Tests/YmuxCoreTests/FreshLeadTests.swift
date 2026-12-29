@@ -214,6 +214,15 @@ final class FreshLeadTests: XCTestCase {
 
     // MARK: Setting
 
+    /// A question that Codex didn't wait for belongs to the old conversation, also while the finished goal shows no card.
+    @MainActor func testALeadWithAnOpenQuestionStaysWhenItsGoalIsReopened() async throws {
+        let (c, root, peer, id, lead) = try await idleLead(); defer { withExtendedLifetime(peer) {}; c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
+        _ = c.noteAskedQuestions(lead.id, item: ["type": "agentMessage", "id": "ask", "delivery": "async", "questions": [["title": "Which?"]] as [Object]])
+        XCTAssertNil(c.freshLeadReason(c.state.goals![0], now: later))
+        try c.setGoalStatus(id, status: "done"); XCTAssertTrue(c.attention.isEmpty)
+        try c.setGoalStatus(id, status: "active", now: later)
+        XCTAssertEqual(c.goalOwner(c.state.goals![0])?.id, lead.id); XCTAssertEqual(c.attention.map(\.sessionID), [lead.id])
+    }
     @MainActor func testNewThresholdAppliesAtNextIdleWithoutRestart() async throws {
         let (c, root, peer, id, lead) = try await idleLead(tokens: 150_000)
         defer { withExtendedLifetime(peer) {}; c.client.disconnect(); try? FileManager.default.removeItem(at: root) }

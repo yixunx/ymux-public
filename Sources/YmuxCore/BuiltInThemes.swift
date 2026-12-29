@@ -73,12 +73,13 @@ public extension WorkspaceTheme {
                           "859289", "f08d8e", "b8cc98", "e5cd9e", "98cbc4", "e3b0c8", "9dcfa9", "e2d7bf"],
         roles: ["addedLine": "0f2715", "attention": "dbbc7f", "border": "293533", "codeComment": "8f9c93", "danger": "e67e80", "focus": "83c092", "link": "83c092", "mutedText": "859289", "needsYouBadge": "dbbc7f", "oldestNeedsYouBadge": "9b9486", "removedLine": "38181b", "secondaryText": "a6afa0", "selection": "213230", "sidebar": "071211", "success": "a7c080", "text": "d3c6aa", "unread": "97b8dd", "working": "7fbbb3"],
         syntax: ["builtin": "dbbc7f", "bullet": "7fbbb3", "constant": "d699b6", "keyword": "e67e80", "string": "83c092", "tag": "e69875", "title": "a7c080"])
-    /// Everforest's medium light background, its own diff and selection colors, and its colors darkened
-    /// to read on it. Green marks progress, so the accent is purple, as in Everforest Dark.
-    static let everforestLight = Self(rawValue: "everforest-light", title: "Everforest Light", background: "fdf6e3", canvas: "fdf6e3", terminal: "fdf6e3", surface: "f4f0d9", raised: "efebd4", accent: "c92b97", code: "fffbef", foreground: "414b50",
+    /// Everforest's medium light background and diff colors, with slightly darker ink for readability.
+    /// A soft sage selection stands out against the sidebar where Everforest's bg_visual blends in.
+    /// Green marks progress, so the accent is purple, as in Everforest Dark.
+    static let everforestLight = Self(rawValue: "everforest-light", title: "Everforest Light", background: "fdf6e3", canvas: "fdf6e3", terminal: "fdf6e3", surface: "f4f0d9", raised: "efebd4", accent: "c92b97", code: "fffbef", foreground: "364045",
         terminalPalette: ["5c6a72", "f85552", "849701", "b98500", "3a94c5", "dd61b6", "339f76", "829181",
                           "849282", "f85552", "849701", "b98500", "3a94c5", "dd61b6", "339f76", "95a18e"],
-        roles: ["addedLine": "f0f1d2", "attention": "b95309", "border": "e0dcc7", "codeComment": "5d695c", "danger": "e20d09", "focus": "3a94c5", "link": "2f78a0", "mutedText": "778776", "needsYouBadge": "dfa000", "oldestNeedsYouBadge": "bdc3af", "removedLine": "fde3da", "secondaryText": "5c6a72", "selection": "eaedc8", "sidebar": "efebd4", "success": "849701", "text": "414b50", "unread": "3a94c5", "working": "849701"],
+        roles: ["addedLine": "f0f1d2", "attention": "b95309", "border": "e0dcc7", "codeComment": "5d695c", "danger": "e20d09", "focus": "3a94c5", "link": "2f78a0", "mutedText": "778776", "needsYouBadge": "dfa000", "oldestNeedsYouBadge": "bdc3af", "removedLine": "fde3da", "secondaryText": "4d5b62", "selection": "cfdcb9", "sidebar": "efebd4", "success": "849701", "text": "364045", "unread": "3a94c5", "working": "849701"],
         syntax: ["builtin": "257557", "bullet": "2b6f94", "constant": "ba288c", "keyword": "d10c08", "string": "257557", "tag": "ab4c08", "title": "616e01"])
     /// Everforest Light on the soft palette's dim background, with darker ink and accents.
     static let everforestLightDim = Self(rawValue: "everforest-light-dim", title: "Everforest Light Dim", background: "e5dfc5", canvas: "dcd5bd", terminal: "e5dfc5", surface: "f0e9d0", raised: "d8d1b9", accent: "c92b97", code: "eee7ce", foreground: "3d474d",

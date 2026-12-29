@@ -140,4 +140,15 @@ final class InlineAppTests: XCTestCase {
         XCTAssertEqual(HostAPI.AppRef(goalID: "G", entryID: "E", index: 0).ref?.surface, .goal("G"))
         XCTAssertTrue(HostAPI.features.contains("apps"))
     }
+
+    func testMayContainBlockMatchesFastUTF8Prefilter() {
+        XCTAssertFalse(InlineApp.mayContainBlock(""))
+        XCTAssertFalse(InlineApp.mayContainBlock("ymux-ap"))
+        XCTAssertFalse(InlineApp.mayContainBlock("普通中文更新，没有内联应用块。"))
+        XCTAssertFalse(InlineApp.mayContainBlock("```swift\nlet x = \"ymux_app\"\n```"))
+        XCTAssertTrue(InlineApp.mayContainBlock("ymux-app"))
+        XCTAssertTrue(InlineApp.mayContainBlock("中文前缀\n```ymux-app\n{\"path\":\"/a.html\"}\n```"))
+        XCTAssertTrue(InlineApp.mayContainBlock("prefix ymux-ap ymux-app suffix"))
+        XCTAssertFalse(InlineApp.mayContainBlock("```YMUX-APP\n{}\n```"))
+    }
 }

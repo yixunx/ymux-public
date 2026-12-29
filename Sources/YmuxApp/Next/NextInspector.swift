@@ -86,18 +86,21 @@ struct NextAgentInspector: View {
             .background(s.isSideChat ? theme.selectionColor.opacity(0.5) : .clear)
             Divider()
             if s.isSideChat { sideChatBar(s); Divider() }
-            ForEach(workspaceView.attention.filter { $0.sessionID == s.id && $0.method != "agy/requestPermission" }) { request in
-                AttentionView(model: model, request: request).padding(10)
-                Divider()
-            }
+            if !showsNativeFeed(s) { AgentRequestsBar(model: model, session: s) }
             terminal(s)
         }
+    }
+    private func showsNativeFeed(_ s: Session) -> Bool {
+        !s.isNewManagerConversation
+            && !s.isHistoryOnly
+            && s.provider.usesNativeFeed
+            && !(s.isHibernated && !workspaceView.isOnFinishedGoal(s))
     }
     /// Reopening only restarts the terminal's client: the conversation and a running turn
     /// carry on. Requests other than command approvals aren't known to survive it, so
     /// it waits until the ones shown above this bar are answered.
     private func staleColorsBar(_ s: Session, startedOnLight: Bool) -> some View {
-        let pending = workspaceView.attention.contains { $0.sessionID == s.id }
+        let pending = workspaceView.isHeldUp(s.id)
         return HStack {
             Text("This terminal still has \(startedOnLight ? "light" : "dark") theme colors. Reopening Codex updates them and clears any text you haven't sent.")
                 .font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -119,7 +122,6 @@ struct NextAgentInspector: View {
                 hibernated(s)
             } else {
                 AgentSessionFeedView(model: model, session: s)
-                    .id(s.id)
             }
         } else if terminals.views[s.id] != nil, !terminals.shows(s.id, in: workspace?.id) {
             placeholder("Showing in another window", "This agent's terminal is open in another ymux window.") {
@@ -266,33 +268,43 @@ struct NextAgentInspector: View {
         if all.count > 1, all.contains(where: { $0.id == current.id }) {
             // When the tabs don't fit, side chats stay pinned at the end and a menu lists every tab:
             // the overflow can't be scrolled with a mouse wheel (#173).
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) { ForEach(all) { AgentTabButton(model: model, id: $0.id, selected: $0.id == current.id) } }.padding(.horizontal, 14)
-                HStack(spacing: 6) {
-                    ScrollViewReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(all.filter { !$0.isSideChat }) { AgentTabButton(model: model, id: $0.id, selected: $0.id == current.id).id($0.id) }
-                            }.padding(.leading, 14)
-                        }
-                        .onChange(of: current.id, initial: true) { _, id in proxy.scrollTo(id) }
+            // Skip `ViewThatFits` double-layout once there are more tabs than can fit on one line.
+            Group {
+                if all.count <= 5 {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { ForEach(all) { AgentTabButton(model: model, id: $0.id, selected: $0.id == current.id) } }.padding(.horizontal, 14)
+                        overflowAgentTabs(goalID, all: all, current: current)
                     }
-                    ForEach(all.filter(\.isSideChat)) { AgentTabButton(model: model, id: $0.id, selected: $0.id == current.id) }
-                    Menu {
-                        // Their names, as one query: the menu redraws when a name changes, not a status.
-                        let names = workspaceView.derived("agentTabNames", goalID) { view in
-                            AgentActions.tabSessions(view, goalID).map { AgentTabName(id: $0.id, title: $0.isSideChat ? $0.title : view.agentName($0)) }
-                        }
-                        ForEach(names) { agent in
-                            Button { model.ui.openConversation(agent.id) } label: {
-                                if agent.id == current.id { Label(agent.title, systemImage: "checkmark") } else { Text(agent.title) }
-                            }
-                        }
-                    } label: { Image(systemName: "chevron.down.circle") }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().padding(.trailing, 14)
-                        .help("All \(all.count) agents and side chats").accessibilityLabel("All agent tabs")
+                } else {
+                    overflowAgentTabs(goalID, all: all, current: current)
                 }
             }.padding(.bottom, 8)
+        }
+    }
+    private func overflowAgentTabs(_ goalID: String, all: [AgentTab], current: Session) -> some View {
+        HStack(spacing: 6) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 6) {
+                        ForEach(all.filter { !$0.isSideChat }) { AgentTabButton(model: model, id: $0.id, selected: $0.id == current.id).id($0.id) }
+                    }.padding(.leading, 14)
+                }
+                .onChange(of: current.id, initial: true) { _, id in proxy.scrollTo(id) }
+            }
+            ForEach(all.filter(\.isSideChat)) { AgentTabButton(model: model, id: $0.id, selected: $0.id == current.id) }
+            Menu {
+                // Their names, as one query: the menu redraws when a name changes, not a status.
+                let names = workspaceView.derived("agentTabNames", goalID) { view in
+                    AgentActions.tabSessions(view, goalID).map { AgentTabName(id: $0.id, title: $0.isSideChat ? $0.title : view.agentName($0)) }
+                }
+                ForEach(names) { agent in
+                    Button { model.ui.openConversation(agent.id) } label: {
+                        if agent.id == current.id { Label(agent.title, systemImage: "checkmark") } else { Text(agent.title) }
+                    }
+                }
+            } label: { Image(systemName: "chevron.down.circle") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().padding(.trailing, 14)
+                .help("All \(all.count) agents and side chats").accessibilityLabel("All agent tabs")
         }
     }
     /// Sending back is the user's choice: each button asks the chat to write it,

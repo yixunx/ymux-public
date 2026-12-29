@@ -37,6 +37,64 @@ struct ClaudeRefused: LocalizedError, NothingDelivered {
     var errorDescription: String? { message }
 }
 
+/// CLI flags supported by the installed Claude Code binary for stable system prompt injection.
+struct ClaudeCLICapabilities: Equatable, Sendable {
+    var appendSystemPromptFile: Bool
+    var systemPromptSnapshot: Bool
+    static let modern = Self(appendSystemPromptFile: true, systemPromptSnapshot: true)
+
+    private struct CacheKey: Hashable {
+        var path: String
+        var size: UInt64
+        var mtime: TimeInterval
+    }
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var cache: [CacheKey: ClaudeCLICapabilities] = [:]
+
+    private static func key(for executable: String) -> CacheKey {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: executable)
+        let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+        let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return CacheKey(path: executable, size: size, mtime: mtime)
+    }
+
+    static func cached(executable: String) -> ClaudeCLICapabilities? {
+        let k = key(for: executable)
+        lock.lock(); defer { lock.unlock() }
+        return cache[k]
+    }
+
+    static func clearCache() {
+        lock.lock(); defer { lock.unlock() }
+        cache.removeAll()
+    }
+
+    static func parseHelp(_ helpOutput: String) -> ClaudeCLICapabilities {
+        guard helpOutput.contains("--append-system-prompt") else { return .modern }
+        let supportsFile = helpOutput.contains("--append-system-prompt-file") || helpOutput.contains("--append-system-prompt[-file]")
+        let supportsSnapshot = helpOutput.contains("--system-prompt-snapshot")
+        return Self(appendSystemPromptFile: supportsFile, systemPromptSnapshot: supportsSnapshot)
+    }
+
+    @discardableResult
+    static func detect(executable: String, environment: [String: String]) -> ClaudeCLICapabilities {
+        let k = key(for: executable)
+        lock.lock()
+        if let hit = cache[k] { lock.unlock(); return hit }
+        lock.unlock()
+        let detected: ClaudeCLICapabilities
+        if let output = try? PiCatalog.query(executable: executable, arguments: ["--help"], environment: environment, cli: "claude", timeout: 5) {
+            detected = parseHelp(output)
+        } else {
+            detected = .modern
+        }
+        lock.lock()
+        cache[k] = detected
+        lock.unlock()
+        return detected
+    }
+}
+
 extension Coordinator {
     func detachCodexTerminals() {
         for session in state.sessions where session.provider == .codex { terminals?.stop(session.id) }
@@ -63,7 +121,9 @@ extension Coordinator {
                 if claudePlugins[session.id] == nil {
                     claudePlugins[session.id] = try claudeTransport!.installPiExtension(session: session, directory: directory)
                 }
-            } else { claudePlugins[session.id] = try claudeTransport!.installPlugin(session: session, directory: directory) }
+            } else {
+                claudePlugins[session.id] = try claudeTransport!.installPlugin(session: session, directory: directory)
+            }
         }
     }
     /// The `zsh -f` command line that starts this session's Claude (`claudeArguments`
@@ -105,11 +165,44 @@ extension Coordinator {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             args += ["--settings", try Self.claudeSettings(additionalDirectories: [folder.path])]
         }
+        // Stable application context travels in Claude Code's system prompt rather than in user
+        // messages (#522). `--system-prompt-snapshot off` ensures `--resume` picks up updated
+        // instructions after an idle graceful restart while preserving prompt caching when unchanged.
+        let context = terminalContext(session)
+        let digest = context.text.isEmpty ? nil : Self.contextDigest(context.text)
+        if !context.text.isEmpty {
+            let caps = claudeCapabilitiesOverride ?? ClaudeCLICapabilities.cached(executable: claudeExecutable) ?? .modern
+            if caps.appendSystemPromptFile {
+                let promptFile = try Self.writeClaudeSystemPromptFile(context.text, in: plugin)
+                args += ["--append-system-prompt-file", promptFile.path]
+            } else {
+                args += ["--append-system-prompt", context.text]
+            }
+            if caps.systemPromptSnapshot {
+                args += ["--system-prompt-snapshot", "off"]
+            }
+        }
+        claudeLaunchedSystemPrompt[session.id] = (
+            binding: plugin.lastPathComponent,
+            threadID: session.threadID,
+            digest: digest,
+            bytes: context.text.utf8.count,
+            parts: context.parts
+        )
         // A ymux started from inside Claude Code (for example `open` run by an agent)
         // passes that session's identity on; a lead that inherits it doesn't save its
         // transcript and can't be resumed, so the plan unsets those variables.
         // Configuration variables stay.
         return args
+    }
+    /// Writes a Claude Code `--append-system-prompt-file` payload inside the private connection
+    /// folder (`0700` dir, `0600` file), never inside a user workspace or git repository.
+    static func writeClaudeSystemPromptFile(_ text: String, in connectionDirectory: URL) throws -> URL {
+        try FileManager.default.createDirectory(at: connectionDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let file = connectionDirectory.appendingPathComponent("system-prompt.txt")
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        return file
     }
     /// Build the single settings value used by both Mac and headless Claude launches.
     /// Keep future launch settings here too: repeated --settings values can override one another.
@@ -269,14 +362,26 @@ extension Coordinator {
     }
 
     func terminalContextFields(_ session: Session) -> Object {
+        var fields: Object = [:]
+        // Pi's extension applies stable context via `before_agent_start` (system prompt sections);
+        // Claude Code receives stable context via `--append-system-prompt-file` at launch/restart (#522).
+        if session.provider == .pi {
+            fields.merge(piSystemContextFields(session, reportedDigest: nil)) { _, new in new }
+        }
+        // Per-prompt transient context (e.g. goal manager waiting inbox) stays on the turn so it
+        // never churns the system prompt prefix cache (#464, #522).
+        let notes = [managerInboxPrompt(session), otherManagerContext(session)].compactMap { $0 }
+        if !notes.isEmpty { fields["promptContext"] = notes.joined(separator: "\n\n") }
+        return fields
+    }
+    func piSystemContextFields(_ session: Session, reportedDigest: String?) -> Object {
         let context = terminalContext(session)
-        var fields: Object = ["context": context.text]
+        let digest = context.text.isEmpty ? "" : Self.contextDigest(context.text)
+        guard reportedDigest != digest else { return [:] }
+        var fields: Object = ["context": context.text, "contextDigest": digest]
         if let parts = context.parts, let data = try? JSONEncoder().encode(parts) {
             fields["contextParts"] = String(decoding: data, as: UTF8.self)
         }
-        // Goes with this prompt only; what the conversation holds stays the same (#464).
-        let notes = [managerInboxPrompt(session), otherManagerContext(session)].compactMap { $0 }
-        if !notes.isEmpty { fields["promptContext"] = notes.joined(separator: "\n\n") }
         return fields
     }
     func piToolCatalog(_ session: Session, reported: String?) -> Object {
@@ -329,7 +434,7 @@ extension Coordinator {
             session = state.sessions[index]
             // Reloaded within its process, the plugin has forgotten what it followed there.
             let reloaded = claudeReady.contains(id)
-            claudeReady.insert(id); claudeBackgroundTasks[id] = nil; claudeBackgroundTaskIDs[id] = nil; claudeQueued[id] = nil; claudeSkippedHooks[id] = nil; claudeWorkReports[id] = nil; claudePluginFeatures[id] = nil; clearClaudeTurnStarting(id)
+            claudeReady.insert(id); claudeBackgroundTasks[id] = nil; claudeBackgroundTaskIDs[id] = nil; claudeQueued[id] = nil; claudeSkippedHooks[id] = nil; claudeWorkReports[id] = nil; claudePluginFeatures[id] = nil; clearClaudeTurnStarting(id); forgetClaudeDialogs(id)
             claudePluginFeatures[id] = Set(body["features"] as? [String] ?? [])
             hibernationRecheck(id)
             let turnEnds = session.provider == .claude ? recoverClaudeTurnEnds(index) : []
@@ -348,36 +453,88 @@ extension Coordinator {
             // Claude registers these tools again at every connect (R23-8).
             state.sessions[index].reviewToolRevision = Self.reviewToolRevision
             var response: Object = ["configuration": claudeConfiguration(session), "tools": Self.dynamicTools(for: session, localTasks: offersLocalTasks)]
-            if session.provider == .pi { response.merge(piToolCatalog(session, reported: nil)) { _, new in new } }
-            if session.provider == .claude, !reloaded, let work = claudeWorkForNewProcess(session) { response["work"] = work }
-            if session.provider == .claude, reloaded { response["reloaded"] = true }
-            // So it still notices when one of them runs (#477).
-            if session.provider == .claude { response["deniedCalls"] = (session.deniedCalls ?? []).filter { $0.threadID == session.threadID }.map(\.call) }
-            // The conversation outlives this plugin process: tell it which context it already holds.
             let context = terminalContext(session)
-            if session.claudeHeldContext == HeldContext(threadID: session.threadID, digest: Self.contextDigest(context.text)) {
-                response["heldContext"] = context.text
-                if session.provider == .claude { response["heldContextSince"] = claudeContextHeldSince(session) }
-                if session.contextHistory?.held.threadID != session.threadID {
-                    noteApplicationContext(index, threadID: session.threadID,
-                        sent: .init(digest: Self.contextDigest(context.text), parts: context.parts, bytes: context.text.utf8.count),
-                        turnID: nil, didSend: false)
+            let desiredDigest = context.text.isEmpty ? nil : Self.contextDigest(context.text)
+            if session.provider == .pi {
+                response.merge(piToolCatalog(session, reported: nil)) { _, new in new }
+                response.merge(piSystemContextFields(session, reportedDigest: nil)) { _, new in new }
+                if let digest = desiredDigest, session.claudeHeldContext == HeldContext(threadID: session.threadID, digest: digest) {
+                    response["appliedContextDigest"] = digest
+                    if session.contextHistory?.held.threadID != session.threadID {
+                        noteApplicationContext(index, threadID: session.threadID,
+                            sent: .init(digest: digest, parts: context.parts, bytes: context.text.utf8.count),
+                            turnID: nil, viaTurn: false, didSend: false)
+                    }
                 }
-            } else if session.claudeHeldContext?.threadID != session.threadID, session.contextHistory?.loss == nil {
-                invalidateApplicationContext(index, threadID: session.threadID, cause: .restarted)
+            }
+            if session.provider == .claude {
+                if !reloaded, let work = claudeWorkForNewProcess(session) { response["work"] = work }
+                if reloaded { response["reloaded"] = true }
+                // So it still notices when one of them runs (#477).
+                response["deniedCalls"] = (session.deniedCalls ?? []).filter { $0.threadID == session.threadID }.map(\.call)
+                if let launched = claudeLaunchedSystemPrompt[id], launched.binding == binding, launched.threadID == session.threadID {
+                    claudeAppliedSystemPromptDigests[id] = launched.digest
+                    if let digest = launched.digest {
+                        let previous = state.sessions[index].claudeHeldContext
+                        let changed = previous?.threadID == session.threadID && previous?.digest != digest
+                        state.sessions[index].claudeHeldContext = HeldContext(threadID: session.threadID, digest: digest)
+                        noteApplicationContext(
+                            index,
+                            threadID: session.threadID,
+                            sent: .init(digest: digest, parts: launched.parts, bytes: launched.bytes),
+                            turnID: nil,
+                            viaTurn: false,
+                            didSend: changed
+                        )
+                        saveUI()
+                    } else if state.sessions[index].claudeHeldContext != nil {
+                        state.sessions[index].claudeHeldContext = nil
+                        saveUI()
+                    }
+                } else {
+                    // Direct plugin/fixture connection without `claudeArguments`: treat the session's
+                    // recorded held digest (or current digest if untracked) as what the running process holds.
+                    let activeDigest = session.claudeHeldContext?.threadID == session.threadID
+                        ? session.claudeHeldContext?.digest
+                        : desiredDigest
+                    claudeAppliedSystemPromptDigests[id] = activeDigest
+                    if let digest = activeDigest, session.contextHistory?.held.threadID != session.threadID {
+                        noteApplicationContext(
+                            index,
+                            threadID: session.threadID,
+                            sent: .init(digest: digest, parts: context.parts, bytes: context.text.utf8.count),
+                            turnID: nil,
+                            viaTurn: false,
+                            didSend: false
+                        )
+                    }
+                }
             }
             return response
         case "context-check":
             guard session.provider == .claude, thread == session.threadID else { return [:] }
             return compactedAt.map { ["compactedAt": $0] } ?? [:]
         case "context":
-            if session.provider == .claude, body["text"] is NSNull,
-               let started = body["compactStartedAt"] as? Double, let finished = body["compactedAt"] as? Double {
-                noteClaudeCompactionHook(index, threadID: thread, started: started, finished: finished)
+            if session.provider == .claude {
+                if body["compacted"] as? Bool == true || body["text"] is NSNull {
+                    if let started = body["compactStartedAt"] as? Double, let finished = body["compactedAt"] as? Double {
+                        noteClaudeCompactionHook(index, threadID: thread, started: started, finished: finished)
+                    } else {
+                        forgetDeliveredContext(threadID: thread)
+                        if thread == session.threadID { forgetContext(index) }
+                    }
+                    return [:]
+                }
+            }
+            if session.provider == .pi, body["compacted"] as? Bool == true || body["text"] is NSNull {
+                // Pi's structured system prompt sections survive compaction; only per-conversation
+                // delivered reads and seen markers reset (#522).
+                forgetDeliveredContext(threadID: thread)
+                if thread == session.threadID { forgetContext(index) }
                 return [:]
             }
-            var held = (body["text"] as? String).map { HeldContext(threadID: thread, digest: Self.contextDigest($0)) }
-            if let received = held, let text = body["text"] as? String {
+            if let text = body["text"] as? String {
+                let received = HeldContext(threadID: thread, digest: Self.contextDigest(text))
                 let receipt = (body["receipt"] as? String).map { "\(string(body["binding"])):\($0)" }
                 if receipt != nil || session.claudeHeldContext != received {
                     let offered = (body["contextParts"] as? String).flatMap {
@@ -389,20 +546,10 @@ extension Coordinator {
                     }()
                     let sentAt = (body["sentAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date()
                     noteApplicationContext(index, threadID: thread, sent: .init(digest: received.digest, parts: parts, bytes: text.utf8.count),
-                                           turnID: body["turnId"] as? String, receipt: receipt, now: sentAt)
+                                           turnID: body["turnId"] as? String, receipt: receipt, viaTurn: false, now: sentAt)
                 }
-                let offeredAt = body["offeredAt"] as? Double ?? (body["sentAt"] as? Double ?? Date().timeIntervalSince1970 * 1000)
-                if session.provider == .claude, thread == session.threadID,
-                   !noteClaudeContextOffer(index, threadID: thread, milliseconds: offeredAt) {
-                    invalidateApplicationContext(index, threadID: thread, cause: .compacted)
-                    held = nil
-                }
-            } else {
-                invalidateApplicationContext(index, threadID: thread, cause: .compacted)
-                forgetDeliveredContext(threadID: thread)
-                if thread == session.threadID { forgetContext(index) }
+                if state.sessions[index].claudeHeldContext != received { state.sessions[index].claudeHeldContext = received; saveUI() }
             }
-            if state.sessions[index].claudeHeldContext != held { state.sessions[index].claudeHeldContext = held; saveUI() }
             return [:]
         case "checkpoint-start", "checkpoint-chunk", "checkpoint-finish":
             return try receiveClaudeCheckpoint(session, operation: operation, body: body)
@@ -429,7 +576,10 @@ extension Coordinator {
             if session.provider == .claude { noteSettledClaudeWork(index, body); recoverConfirmedIdle(index, body: body) }
             if let output = body["output"] as? String, session.activeTurn != nil, !output.isEmpty { streamOutput(index, output) }
             var response: Object = ["configuration": claudeConfiguration(session)]
-            if session.provider == .pi { response.merge(piToolCatalog(state.sessions[index], reported: body["toolRevision"] as? String)) { _, new in new } }
+            if session.provider == .pi {
+                response.merge(piToolCatalog(state.sessions[index], reported: body["toolRevision"] as? String)) { _, new in new }
+                response.merge(piSystemContextFields(state.sessions[index], reportedDigest: body["contextDigest"] as? String)) { _, new in new }
+            }
             if let command = claudeCommands[id]?.first { response["command"] = command }
             return response
         case "ack":
@@ -578,7 +728,9 @@ extension Coordinator {
             guard string(body["threadId"]) == session.threadID, let text = claudeNextStepMail(session) else { return [:] }
             return ["text": text]
         case "denied-call", "denied-call-ran": return claudeDeniedCall(session, operation: operation, body: body)
+        case "dialog": return try await claudeDialog(session, body: body)
         case "attention-resolved":
+            if session.provider == .claude, !string(body["dialogId"]).isEmpty { closeClaudeDialog(id, dialogID: string(body["dialogId"])); return [:] }
             let key = "\(session.provider.rawValue):\(id):\(string(body["dialogId"]).isEmpty ? string(body["tool"]) : string(body["dialogId"]))"
             if attention.contains(where: { $0.id == key }) {
                 attention.removeAll { $0.id == key }
@@ -642,7 +794,7 @@ extension Coordinator {
               session.activeTurn == nil || session.activeTurn == turn else { return false }
         confirmClaudeInput(index, body)
         state.sessions[index].claudeInputOffer = nil
-        attention.removeAll { $0.sessionID == id }
+        endClaudeTurnRequests(id)
         state.sessions[index].lastModelUsed = string(body["model"])
         let reason = string(body["reason"])
         let reachedOutputLimit = session.provider == .pi && reason == "length"
@@ -703,7 +855,7 @@ extension Coordinator {
         // A relaunched terminal must not receive commands the lost process may
         // already have applied. Waiters retain an unknown outcome, never replay.
         claudeCommands[id] = nil
-        claudeReady.remove(id); claudeHeartbeats[id] = nil; claudePlugins[id] = nil; claudeCheckpoints[id] = nil; claudeBackgroundTasks[id] = nil; claudeBackgroundTaskIDs[id] = nil; claudeQueued[id] = nil; claudeSkippedHooks[id] = nil; claudeWorkReports[id] = nil; claudePluginFeatures[id] = nil; clearClaudeTurnStarting(id)
+        claudeReady.remove(id); claudeHeartbeats[id] = nil; claudePlugins[id] = nil; claudeCheckpoints[id] = nil; claudeBackgroundTasks[id] = nil; claudeBackgroundTaskIDs[id] = nil; claudeQueued[id] = nil; claudeSkippedHooks[id] = nil; claudeWorkReports[id] = nil; claudePluginFeatures[id] = nil; claudeAppliedSystemPromptDigests[id] = nil; claudeLaunchedSystemPrompt[id] = nil; clearClaudeTurnStarting(id); forgetClaudeDialogs(id)
         claudeAwaitingHeartbeat.remove(id)
         // A process that never connected is gone: what its problem said no longer holds (#405).
         if claudeNotConnected.remove(id) != nil {
@@ -763,12 +915,77 @@ extension Coordinator {
         claudeCommands[id]?.removeAll { string($0["id"]) == key }
         throw YmuxError.message("\(state.sessions.first { $0.id == id }?.provider.title ?? "Agent") did not acknowledge \(operation) in time; ymux takes it as not delivered.")
     }
+    /// True when a connected Claude Code process was launched with an older system prompt
+    /// than `terminalContext(session)` would produce now (#522).
+    func claudeNeedsSystemPromptRefresh(_ session: Session) -> Bool {
+        guard session.provider == .claude, !session.archived, !session.isHistoryOnly,
+              claudeReady.contains(session.id),
+              let applied = claudeAppliedSystemPromptDigests[session.id] else { return false }
+        let context = terminalContext(session)
+        let desired = context.text.isEmpty ? nil : Self.contextDigest(context.text)
+        return applied != desired
+    }
+
+    /// Gracefully restarts an idle Claude Code process so `--resume` picks up an updated
+    /// `--append-system-prompt(-file)` (#522). Respects `#390` single-process guarantees
+    /// (SIGHUP + wait for exit before relaunch), preserves permission mode and `ownWork`,
+    /// never interrupts active turns or running background tasks, and works even when
+    /// `classic.Stop` is skipped by a managed plugin. If the session isn't safe to
+    /// stop right now, defers cleanly to the next idle boundary.
+    func refreshClaudeSystemPromptIfNeeded(_ id: String) async throws {
+        guard let session = state.sessions.first(where: { $0.id == id }),
+              claudeNeedsSystemPromptRefresh(session) else { return }
+        guard session.activeTurn == nil, !claudeStartingTurns.contains(id),
+              !switchingModels.contains(id), !restartingAgents.contains(id),
+              !attention.contains(where: { $0.sessionID == id }),
+              (executingTools[id] ?? 0) == 0,
+              !claudeToolTasks.contains(where: { $0.hasPrefix("claude:\(session.threadID):") }),
+              !externalTerminalIsOpen(id), session.terminalPID == nil,
+              let terminals else { return }
+        if let tasks = claudeBackgroundTasks[id], !tasks.isEmpty { return }
+        if let work = claudeWorkReports[id], work.threadID == session.threadID, work.schedules.contains(where: \.isWakeup) { return }
+
+        if claudePluginFeatures[id]?.contains("quiesce") == true {
+            guard let report = try? await claudeQuiesce(id, milliseconds: hibernation.holdMilliseconds) else { return }
+            let safe = report.idle && report.runningTools == 0 && !report.compacting
+                && (report.queued ?? 0) == 0
+                && report.draft == ""
+                && report.tasks.isEmpty
+                && !report.schedules.contains(where: \.isWakeup)
+                && (report.surfaces == nil || report.surfaces == ["terminal"])
+            guard safe,
+                  let current = state.sessions.first(where: { $0.id == id }),
+                  current.threadID == session.threadID,
+                  current.activeTurn == nil, !claudeStartingTurns.contains(id) else {
+                try? await releaseClaudeQuiesce(id)
+                return
+            }
+            if let mode = report.permissionMode,
+               let index = state.sessions.firstIndex(where: { $0.id == id }) {
+                state.sessions[index].claudePermissionMode = ClaudePermissionMode(threadID: current.threadID, mode: mode)
+            }
+        }
+
+        claudeGracefulRestarting.insert(id)
+        defer { claudeGracefulRestarting.remove(id) }
+        parkingTerminals.insert(id)
+        terminals.hangUp(id)
+        parkingTerminals.remove(id)
+        do { try await waitForEarlierAgentProcesses(id) }
+        catch { throw ClaudeNotConnected(message: error.localizedDescription) }
+        try await ensureTerminalCLI(id)
+    }
+
     func providerTurn(_ session: Session, text: String, human: Bool) async throws -> Object {
         if session.provider == .agy {
             return try await sendAgyTurn(session, text: text, human: human)
         }
         if session.provider.terminalHosted {
-            var fields = terminalContextFields(session)
+            if session.provider == .claude {
+                try await refreshClaudeSystemPromptIfNeeded(session.id)
+            }
+            let current = state.sessions.first(where: { $0.id == session.id }) ?? session
+            var fields = terminalContextFields(current)
             fields["text"] = text; fields["human"] = human
             // The plugin refuses it over text in the prompt box (#393): only the goal manager's mail asks.
             if emptyPromptBoxPrompts.contains(session.id) { fields["emptyPromptBox"] = true }
@@ -780,11 +997,10 @@ extension Coordinator {
             try await refresh(session.id)
             session = state.sessions.first(where: { $0.id == session.id }) ?? session
         }
-        let (params, sendsPolicy) = turnParameters(["threadId": session.threadID, "input": [["type": "text", "text": text]]], session: session)
-        let offered = codexContextOffered(session, params: params, sendsPolicy: sendsPolicy)
-        let result = try await client.call("turn/start", params)
-        noteCodexContextAccepted(session, offered: offered, sendsPolicy: sendsPolicy, turnID: string(object(result["turn"])["id"]))
-        return result
+        try await refreshCodexDeveloperInstructionsIfNeeded(session)
+        session = state.sessions.first(where: { $0.id == session.id }) ?? session
+        let params = turnParameters(["threadId": session.threadID, "input": [["type": "text", "text": text]]], session: session)
+        return try await client.call("turn/start", params)
     }
     func interruptAndWait(_ id: String) async throws {
         if state.sessions.first(where: { $0.id == id })?.activeTurn == nil { return }

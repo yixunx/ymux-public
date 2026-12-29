@@ -232,7 +232,7 @@ extension WorkspaceView {
     /// carries no items.
     func recordDiscussionReply(_ sessionID: String, turn: Object, now: Date = Date()) {
         guard let path = discussionPath(sessionID), let session = state.sessions.first(where: { $0.id == sessionID }) else { return }
-        let messages = (turn["items"] as? [Object] ?? []).filter { string($0["type"]) == "agentMessage" }
+        let messages = (turn["items"] as? [Object] ?? []).filter { string($0["type"]) == "agentMessage" && !AskedQuestions.isAsked($0) }
         let final = messages.last { string($0["phase"]) == "final_answer" } ?? messages.last
         let text = (final.map { string($0["text"]) } ?? discussionLastMessage[sessionID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         discussionLastMessage[sessionID] = nil
@@ -377,7 +377,7 @@ extension WorkspaceView {
         let name = kind.name, subject = name.prefix(1).uppercased() + name.dropFirst()
         if session.isNewManagerConversation { return "This conversation is empty." }
         if session.activeTurn != nil || session.activity == "Running" { return "\(subject) is working. Wait for it to finish, or stop it, before \(action)." }
-        if attention.contains(where: { $0.sessionID == session.id }) { return "\(subject) is waiting for your answer in its terminal." }
+        if isHeldUp(session.id) { return "\(subject) is waiting for your answer." }
         if busy { return "Wait for \(name)'s pending action to finish." }
         if session.activity != "Idle" { return "\(subject) isn't connected. Wait for it to reconnect." }
         if !canStartWork(provider: session.provider) { return "\(session.provider.title) isn't connected. Wait for it to reconnect." }

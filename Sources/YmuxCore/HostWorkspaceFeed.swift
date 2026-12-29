@@ -44,6 +44,9 @@ import Combine
     private(set) var batchDurations: [TimeInterval] = []
     /// Request IDs of answered requests, so a resent answer reports what it did.
     private var answered: [String: String] = [:]
+    /// Answers on their way to an agent, by request ID, and those it didn't confirm: a repeat must not send them again.
+    private var answering: [String: (attentionID: String, task: Task<Void, Error>)] = [:]
+    private var unconfirmed: [String] = []
 
     init(model: Coordinator) { self.model = model }
 
@@ -63,9 +66,24 @@ import Combine
             guard done == p.attentionID else { throw HostAPI.Failure(.requestConflict, "requestID \(p.requestID) already answered another request") }
             return HostAPI.CommandResult(outcome: "answered", duplicate: true)
         }
+        if let earlier = answering[p.requestID] {
+            guard earlier.attentionID == p.attentionID else { throw HostAPI.Failure(.requestConflict, "requestID \(p.requestID) already answers another request") }
+            try await earlier.task.value
+            return HostAPI.CommandResult(outcome: "answered", duplicate: true)
+        }
         guard let request = model.attention.first(where: { $0.id == p.attentionID }) else { return HostAPI.CommandResult(outcome: "gone", duplicate: false) }
         guard let response = p.response.any as? Object else { throw HostAPI.Failure(.badRequest, "response must be a JSON object") }
-        try await model.answer(request, response: response)
+        let model = self.model, task = Task { @MainActor in try await model.answer(request, response: response) }
+        answering[p.requestID] = (p.attentionID, task)
+        do { try await task.value }
+        catch {
+            if error is SessionPromptUnconfirmed {
+                unconfirmed.append(p.requestID)
+                if unconfirmed.count > 200 { answering[unconfirmed.removeFirst()] = nil }
+            } else { answering[p.requestID] = nil }
+            throw error
+        }
+        answering[p.requestID] = nil
         answered[p.requestID] = p.attentionID
         if answered.count > 500 { answered.removeAll() }
         return HostAPI.CommandResult(outcome: "answered", duplicate: false)

@@ -50,7 +50,14 @@ public struct AgentFeedItem: Codable, Identifiable, Equatable, Sendable {
     public var outputTotalChars: Int?
     /// Byte size of `outputFile` on the owning host, when safely known.
     public var outputFileBytes: Int?
+    /// Formatted tool call arguments recorded when the tool was invoked (bounded for snapshot safety).
+    public var arguments: String?
     public var timestamp: Date
+    /// Whether `timestamp` reflects when the event actually occurred (`false` for timestamp-less history replays).
+    /// `nil` on payloads from older builds is treated as known for backward compatibility.
+    public var timestampKnown: Bool?
+
+    public var hasKnownTimestamp: Bool { timestampKnown ?? true }
 
     public init(
         id: String = UUID().uuidString,
@@ -68,7 +75,9 @@ public struct AgentFeedItem: Codable, Identifiable, Equatable, Sendable {
         outputTruncated: Bool? = nil,
         outputTotalChars: Int? = nil,
         outputFileBytes: Int? = nil,
-        timestamp: Date = Date()
+        arguments: String? = nil,
+        timestamp: Date = Date(),
+        timestampKnown: Bool? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -85,7 +94,9 @@ public struct AgentFeedItem: Codable, Identifiable, Equatable, Sendable {
         self.outputTruncated = outputTruncated
         self.outputTotalChars = outputTotalChars
         self.outputFileBytes = outputFileBytes
+        self.arguments = arguments
         self.timestamp = timestamp
+        self.timestampKnown = timestampKnown
     }
 }
 
@@ -128,10 +139,37 @@ public extension HostAPI {
             public var id: String
             public var label: String
             public var style: String
-            public init(id: String, label: String, style: String = "secondary") {
+            /// What choosing it saves, such as the rule behind "Always allow".
+            public var note: String?
+            public init(id: String, label: String, style: String = "secondary", note: String? = nil) {
                 self.id = id
                 self.label = label
                 self.style = style
+                self.note = note
+            }
+        }
+        /// A file the agent wants to change; `diff` has a `+`, `-` or space before each line, and a long one is cut.
+        public struct Change: Codable, Equatable, Sendable {
+            public var path: String
+            /// "add", "delete", "replace" (a file's whole contents) or "update".
+            public var kind: String
+            public var diff: String
+            public init(path: String, kind: String, diff: String) { self.path = path; self.kind = kind; self.diff = diff }
+        }
+        public struct Question: Codable, Equatable, Sendable, Identifiable {
+            public struct Choice: Codable, Equatable, Sendable {
+                public var label: String
+                public var detail: String?
+                public init(label: String, detail: String? = nil) { self.label = label; self.detail = detail }
+            }
+            public var id: String
+            public var text: String
+            public var choices: [Choice]
+            public var multiple: Bool
+            /// The answer is a secret, typed unseen.
+            public var secret: Bool
+            public init(id: String, text: String, choices: [Choice], multiple: Bool, secret: Bool) {
+                self.id = id; self.text = text; self.choices = choices; self.multiple = multiple; self.secret = secret
             }
         }
         public struct RuleSuggestion: Codable, Equatable, Sendable, Identifiable {
@@ -159,6 +197,21 @@ public extension HostAPI {
         public var suggestions: [RuleSuggestion]?
         public var chainedWarning: String?
         public var options: [Option]
+        /// "execute", "edit", "read", "network", "mcp", "plan" or "question", for the card's icon.
+        public var kind: String? = nil
+        /// Where the command runs, when that isn't the agent's own folder.
+        public var folder: String? = nil
+        public var changes: [Change]? = nil
+        /// Answered with `{"answers": {<question ID>: {"answers": [...]}}}` instead of an option.
+        public var questions: [Question]? = nil
+        /// Only the agent's terminal takes the answer; a client shows what's asked.
+        public var inTerminal: Bool? = nil
+        /// Whether an iPhone app from before `pendingRequests` shows all of it: that one always says "Allow once"
+        /// and "Deny", and shows the command, the path or the detail, whichever comes first. It was made for Antigravity's.
+        public var isPlain: Bool {
+            method == "agy/requestPermission" || questions == nil && inTerminal == nil && changes == nil && folder == nil && options.first?.label == "Allow once"
+                && [command ?? "", path ?? "", detail].filter { !$0.isEmpty }.count <= 1
+        }
 
         public init(
             id: String,

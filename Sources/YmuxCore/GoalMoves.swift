@@ -131,7 +131,7 @@ extension WorkspaceView {
             let name = "“\(s.title)”"
             if s.activeTurn != nil && !waitingSessionIDs.contains(s.id) { waits.append(interrupt ? "Stopping \(name)'s turn" : "Waiting for \(name) to finish its turn") }
             else if inFlight.contains(s.id) || sendingReviewsTo.contains(s.id) { waits.append("Waiting for a message to \(name) to be delivered") }
-            if attention.contains(where: { $0.sessionID == s.id }) && !interrupt { waits.append("\(name) is waiting for your answer") }
+            if isHeldUp(s.id) && !interrupt { waits.append("\(name) is waiting for your answer") }
             if !interrupt, !(claudeBackgroundTasks[s.id] ?? []).isEmpty { waits.append("\(name) has a background task running") }
             if switchingModels.contains(s.id) { waits.append("\(name) is changing models") }
             if restoringSessionIDs.contains(s.id) { waits.append("\(name) is still being restored") }

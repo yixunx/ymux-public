@@ -482,14 +482,22 @@ import YmuxProtocol
         catch { return .noAnswer }
     }
 
-    /// Answers a native approval request surfaced on a goal (`attention.answer`).
+    /// Answers an agent's approval on a goal (`attention.answer`). Returns why it couldn't.
     func answerApproval(attentionID: String, decision: String, rule: String? = nil) async -> String? {
-        guard connection == .connected else { return "Connect to your Mac to respond." }
         var body: [String: HostAPI.JSONValue] = ["decision": .string(decision)]
         if let rule, !rule.isEmpty { body["rule"] = .string(rule) }
+        return await answerAttention(attentionID, body)
+    }
+    /// Answers an agent's questions, by question ID.
+    func answerRequest(attentionID: String, answers: [String: [String]]) async -> String? {
+        await answerAttention(attentionID, ["answers": .object(answers.mapValues { .object(["answers": .array($0.map(HostAPI.JSONValue.string))]) })], gone: "This question is no longer open, so your answer wasn’t sent.")
+    }
+    /// `gone`: what to say when the request was over before this reached the Mac.
+    private func answerAttention(_ id: String, _ body: [String: HostAPI.JSONValue], gone: String? = nil) async -> String? {
+        guard connection == .connected else { return "Connect to your Mac to respond." }
         do {
-            _ = try await client.answerAttention(attentionID: attentionID, response: .object(body))
-            return nil
+            let result = try await client.answerAttention(attentionID: id, response: .object(body))
+            return result.outcome == "gone" ? gone : nil
         } catch let failure as HostAPI.Failure {
             return failure.message
         } catch {

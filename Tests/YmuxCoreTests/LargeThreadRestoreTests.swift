@@ -21,11 +21,16 @@ final class HistoryCodex: @unchecked Sendable {
     /// Codex in a restart drain exits once its last turn ends: the connection can close before
     /// the interrupt's reply is sent.
     var closesOnInterrupt = false
+    /// The connection goes while a turn's items are read.
+    var closesOnItems = false
+    /// Codex has trouble with its storage while a turn's items are read.
+    var failsOnItems = false
     private(set) var connections = 0
     private(set) var requests: [String] = []
     init(limit: Int) { self.limit = limit }
 
     func add(thread: String, turns: [Object]) { lock.withLock { self.turns[thread] = turns } }
+    func latestTurn(thread: String) -> String? { lock.withLock { turns[thread]?.last.map { string($0["id"]) } } }
     /// Resuming this thread always takes the connection down (a reply over any limit).
     func drop(thread: String) { lock.withLock { _ = dropping.insert(thread) } }
     /// Codex refuses to resume this thread (its rollout is gone).
@@ -44,7 +49,7 @@ final class HistoryCodex: @unchecked Sendable {
             if lock.withLock({ refusing.contains(thread) }) { return (nil, "no rollout found for thread id \(thread)", false) }
             let full = params["excludeTurns"] as? Bool != true
             return (["thread": ["id": thread, "status": ["type": "idle"], "turns": full ? all : [] as [Object]] as Object], nil, false)
-        case "turn/interrupt" where closesOnInterrupt:
+        case "turn/interrupt" where closesOnInterrupt, "thread/items/list" where closesOnItems:
             return (nil, nil, true)
         case "thread/read":
             // As Codex 0.174.0 answers for a thread it can't load.
@@ -66,6 +71,8 @@ final class HistoryCodex: @unchecked Sendable {
                 return copy
             }
             return (["data": data, "nextCursor": end < all.count ? String(end) as Any : NSNull()], nil, false)
+        case "thread/items/list" where failsOnItems:
+            return (nil, "failed to read thread items", false)
         case "thread/items/list":
             guard let turn = all.first(where: { string($0["id"]) == string(params["turnId"]) }) else { return (nil, "unknown turn", false) }
             let defer_ = object(params["deferOutput"])["commandExecution"] as? Bool == true
@@ -94,7 +101,7 @@ final class HistoryCodex: @unchecked Sendable {
             guard let body = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? Object, let id = body["id"], let method = body["method"] as? String else { return }
             let (result, error, drop) = server.answer(method, object(body["params"]))
             if drop { fail(method == "turn/interrupt" ? Self.notConnected : Self.messageTooLong); return }
-            let reply: Object = error.map { ["id": id, "error": ["code": -32600, "message": $0]] } ?? ["id": id, "result": result ?? [:]]
+            let reply: Object = error.map { ["id": id, "error": ["code": server.failsOnItems ? -32603 : -32600, "message": $0]] } ?? ["id": id, "result": result ?? [:]]
             let data = try JSONSerialization.data(withJSONObject: reply)
             // URLSessionWebSocketTask ends the connection on a message over its maximumMessageSize.
             if data.count > server.limit { fail(Self.messageTooLong); return }
@@ -162,6 +169,8 @@ final class LargeThreadRestoreTests: XCTestCase {
             var s = Session(projectID: dir.path, title: entry.title, workspace: dir.path)
             s.threadID = entry.thread; s.intent = "Work"; s.lastOutcome = "completed"; s.parentID = lead.id
             s.updatedAt = Date(timeIntervalSinceNow: -Double(offset))
+            // What Codex asked in these turns is known: it would read their items otherwise (CodexQuestions.swift).
+            s.askedProgress = server.latestTurn(thread: entry.thread).map { AskedProgress(threadID: entry.thread, turnID: $0, complete: true) }
             return s
         }
         try c.persist()

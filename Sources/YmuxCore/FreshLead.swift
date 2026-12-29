@@ -213,6 +213,8 @@ enum ClaudeContextReading: Equatable { case tokens(Int), compacted }
         guard goal.automaticOwner == true, goal.ownerReplacementGeneration == nil, goalIsEffectivelyActive(goal), view.startsFreshLead(goal),
               let owner = goalOwner(goal), let tokens = owner.contextTokens, tokens > view.freshLeadThreshold(goal) else { return nil }
         guard owner.reportedTurnStatus == "completed", now.timeIntervalSince(owner.updatedAt) >= Self.freshLeadQuietPeriod, goalOwnerHasSettled(owner),
+              // Its questions would go with it.
+              !attention.contains(where: { $0.sessionID == owner.id }), !owner.hasOpenAskedQuestions, !mayHaveAskedMore(owner),
               !waitingSessionIDs.contains(owner.id), claudeQueued[owner.id] == nil, (executingTools[owner.id] ?? 0) == 0,
               !switchingModels.contains(owner.id), !sendingReviewsTo.contains(owner.id), !provisioningGoals.contains(goal.id), goalWorkTasks[goal.id] == nil else { return nil }
         guard goal.reviewState == "none", !(state.supervisorUpdates ?? []).contains(where: { $0.managerID == owner.id && ["pending", "sending"].contains($0.delivery) }),
@@ -223,7 +225,7 @@ enum ClaudeContextReading: Equatable { case tokens(Int), compacted }
     }
     private func reportIsAtWork(_ s: Session) -> Bool {
         !s.archived && !s.isHistoryOnly && (s.activeTurn != nil || s.activity == "Running" || inFlight.contains(s.id) || waitingSessionIDs.contains(s.id)
-            || hasBackgroundWork(s) || attention.contains { $0.sessionID == s.id })
+            || hasBackgroundWork(s) || isHeldUp(s.id))
     }
     /// The same handover as a manager's `replaceGoalOwner` (#152), with ymux's reason, which
     /// the old lead keeps (`Session.replacedReason`). Nothing is posted to the discussion.

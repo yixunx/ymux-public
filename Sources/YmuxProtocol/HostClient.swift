@@ -204,6 +204,8 @@ public actor HostClient {
     public private(set) var fetches = 0
     public private(set) var queue: [Command] = []
     public private(set) var outcomes: [String: Outcome] = [:]
+    /// The outcomes of this run, oldest first; the saved ones are older.
+    private var recorded: [String] = []
     /// The command being sent now; it can't be edited or removed.
     public private(set) var inFlight: String?
 
@@ -562,7 +564,12 @@ public actor HostClient {
     private func record(_ command: Command, _ outcome: Outcome) {
         queue.removeAll { $0.requestID == command.requestID }
         outcomes[command.requestID] = outcome
-        if outcomes.count > Self.outcomeLimit, let oldest = outcomes.keys.first(where: { id in !queue.contains { $0.requestID == id } }) { outcomes[oldest] = nil }
+        recorded.append(command.requestID)
+        if outcomes.count > Self.outcomeLimit {
+            // Never one just recorded: whoever sent it still waits to read it.
+            let known = Set(recorded)
+            outcomes[outcomes.keys.first { !known.contains($0) } ?? recorded.removeFirst()] = nil
+        }
         changed()
     }
 

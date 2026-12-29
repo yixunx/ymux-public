@@ -208,7 +208,8 @@ struct InboxRail: View {
     private func kind(_ item: InboxItem) -> (String, String) {
         switch item.kind {
         case .action: return ("circle", "Action")
-        case .attention: return ("bubble.left.and.exclamationmark.bubble.right", "Question")
+        case .attention:
+            return inbox.agentRequest(item)?.title == "Approval needed" ? ("checkmark.shield", "Approval") : ("bubble.left.and.exclamationmark.bubble.right", "Question")
         case .localTask: return ("desktopcomputer", "Local task")
         case .review: return ("doc.text.magnifyingglass", "Review")
         case .reviews: return ("doc.text.magnifyingglass", "Reviews")
@@ -233,7 +234,8 @@ struct InboxRail: View {
             }
         case .attention(let sessionID, let attentionID):
             if let host = inbox.host(item), let request = host.view.attention.first(where: { $0.id == attentionID }) {
-                Text(host.view.session(sessionID).map { host.view.agentName($0) } ?? "An agent").font(.callout.weight(.medium))
+                // A card says whose it is.
+                if request.card == nil { Text(host.view.session(sessionID).map { host.view.agentName($0) } ?? "An agent").font(.callout.weight(.medium)) }
                 AttentionView(model: host, request: request).disabled(over)
             } else { Text("This question was answered.").foregroundStyle(theme.secondaryTextColor) }
         case .localTask(let goalID, let taskID): InboxLocalTask(goalID: goalID, taskID: taskID, host: inbox.host(item) as? RemoteHost).disabled(over)

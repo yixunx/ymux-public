@@ -423,6 +423,10 @@ public enum HostAPI {
         public var actionChoices: [String: ActionChoices]? = nil
         /// Feature `attention.nativeApprovals`: open protocol-level approval requests for this goal's agents.
         public var pendingApprovals: [PendingApproval]? = nil
+        /// Feature `attention.nativeApprovals`: open requests that a client from before this field would show wrong or
+        /// in part (`PendingApproval.isPlain`): questions, file changes, wider permissions, and approvals only the
+        /// agent's terminal takes.
+        public var pendingRequests: [PendingApproval]? = nil
 
         public init(id: String, title: String, parentID: String? = nil, status: String, viewStatus: String, phase: String, phaseTitle: String, needsYouCount: Int, humanActions: [String], unseen: Bool, unseenUpdates: Bool, unseenReviewReplies: Bool, running: Bool, starred: Bool, attentionNote: String? = nil, projectIDs: [String], projectName: String? = nil, lead: Lead? = nil, order: Int, updatedAt: Date, finishedAt: Date? = nil, lastActivityAt: Date? = nil, background: Bool? = nil, inBackground: Bool? = nil) { self.background = background; self.inBackground = inBackground; self.id = id; self.title = title; self.parentID = parentID; self.status = status; self.viewStatus = viewStatus; self.phase = phase; self.phaseTitle = phaseTitle; self.needsYouCount = needsYouCount; self.humanActions = humanActions; self.unseen = unseen; self.unseenUpdates = unseenUpdates; self.unseenReviewReplies = unseenReviewReplies; self.running = running; self.starred = starred; self.attentionNote = attentionNote; self.projectIDs = projectIDs; self.projectName = projectName; self.lead = lead; self.order = order; self.updatedAt = updatedAt; self.finishedAt = finishedAt; self.lastActivityAt = lastActivityAt }
     }

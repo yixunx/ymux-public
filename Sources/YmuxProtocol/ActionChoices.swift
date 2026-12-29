@@ -39,7 +39,7 @@ public struct ActionChoices: Codable, Sendable, Equatable, Hashable {
 
 /// Pairs a request with the first reply to that posting, even when a lead asks
 /// again using the same text. Record the discussion from oldest to newest.
-public struct ActionChoiceHistory {
+public struct ActionChoiceHistory: Equatable {
     public private(set) var lastAsked: [String: String] = [:]
     public private(set) var replies: [String: [String: String]] = [:]
 

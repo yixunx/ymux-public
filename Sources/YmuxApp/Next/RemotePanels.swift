@@ -23,9 +23,8 @@ struct RemoteAgentPanel: View {
             if let goalID, let session = host.ui.shownAgent(inGoal: goalID) {
                 header(session, goalID: goalID)
                 Divider()
-                ForEach(host.view.attention.filter { $0.sessionID == session.id && $0.method != "agy/requestPermission" }) { request in
-                    AttentionView(model: host, request: request).padding(10)
-                    Divider()
+                if !(session.provider.usesNativeFeed && host.hello?.supports(.agyACP) == true) {
+                    AgentRequestsBar(model: host, session: session)
                 }
                 terminalArea(session)
             } else {
@@ -86,7 +85,6 @@ struct RemoteAgentPanel: View {
         if session.provider.usesNativeFeed {
             if host.hello?.supports(.agyACP) == true {
                 AgentSessionFeedView(model: host, session: session)
-                    .id(session.id)
             } else {
                 note(host.isConnected ? "Update ymuxd on \(host.config.name) to view Antigravity sessions." : "The session shows once \(host.config.name) is connected.")
             }

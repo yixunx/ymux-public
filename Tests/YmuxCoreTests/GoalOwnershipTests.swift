@@ -274,6 +274,32 @@ final class GoalOwnershipTests: XCTestCase {
         XCTAssertEqual(c.visibleGoals(for: front.id).count, 2)
         XCTAssertThrowsError(try c.updateGoal(managerID: front.id, args: ["goal_id": one.id, "expected_revision": c.state.goals![0].revision]))
     }
+    @MainActor func testGoalCanvasSessionsPlacesReplacedLeadFirst() throws {
+        let (c, root, a, _) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        var parent = try c.createGoal(title: "Parent", detail: "", projectIDs: [a.id])
+        var child = try c.createGoal(title: "Child", detail: "", projectIDs: [a.id])
+        child.parentGoalID = parent.id
+        var oldLead = Session(projectID: a.id, title: "Old lead", workspace: a.path, manager: true)
+        oldLead.coordinatorGoalID = parent.id; oldLead.coordinatorGeneration = 1; oldLead.archived = true
+        var workerOne = Session(projectID: a.id, title: "Worker 1", workspace: a.path)
+        workerOne.goalID = parent.id
+        var childLead = Session(projectID: a.id, title: "Child lead", workspace: a.path, manager: true)
+        childLead.coordinatorGoalID = child.id; childLead.coordinatorGeneration = 1
+        var newLead = Session(projectID: a.id, title: "New lead", workspace: a.path, manager: true)
+        newLead.coordinatorGoalID = parent.id; newLead.coordinatorGeneration = 2
+        var workerTwo = Session(projectID: a.id, title: "Worker 2", workspace: a.path)
+        workerTwo.goalID = parent.id; workerTwo.parentID = newLead.id
+        workerOne.parentID = newLead.id
+
+        parent.managerID = newLead.id; parent.coordinatorGeneration = 2
+        child.managerID = childLead.id; child.coordinatorGeneration = 1
+        c.state.goals = [parent, child]
+        // Replaced lead sits after an existing worker and subgoal lead in state.sessions.
+        c.state.sessions = [oldLead, workerOne, childLead, newLead, workerTwo]
+
+        XCTAssertEqual(c.goalCanvasSessions(parent.id).map(\.id), [newLead.id, workerOne.id, childLead.id, workerTwo.id])
+        XCTAssertEqual(c.goalCanvasSessions(child.id).map(\.id), [childLead.id])
+    }
     /// #406: steering whose outcome is unknown, or a send under way at a crash, counts as not
     /// delivered: the feedback goes again, saying it may repeat.
     @MainActor func testLostSteeringAndCrashRecoveryGoAgain() async throws {

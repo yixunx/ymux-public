@@ -21,7 +21,7 @@ import YmuxProtocol
         }.filter { string($0["method"]) == method }
     }
     private func reminder(_ c: Coordinator, _ manager: Session) -> String? {
-        let params = c.turnParameters(["threadId": manager.threadID], session: manager).params
+        let params = c.turnParameters(["threadId": manager.threadID], session: manager)
         return object(object(params["additionalContext"])["ymux.manager-inbox.000"])["value"] as? String
     }
 
@@ -72,9 +72,10 @@ import YmuxProtocol
         c.claudePlugins[manager.id] = root.appendingPathComponent("binding")
         let result = try await c.terminalCLIRequest(manager.id, operation: "prompt", body: ["binding": "binding", "threadId": manager.threadID, "text": "Hello from terminal"])
         XCTAssertTrue(string(result["promptContext"]).contains("1 messages from other sessions"))
-        XCTAssertFalse(string(result["context"]).contains("messages from other sessions are waiting"), "it goes with the prompt, not with what the conversation holds")
+        XCTAssertNil(result["context"], "Claude receives stable instructions via system prompt, not per-turn prompt context")
         c.state.sessions[0].modelChoice = ModelChoice(provider: .pi, model: "test", effort: "low")
         XCTAssertTrue(string(c.terminalContextFields(c.state.sessions[0])["promptContext"]).contains("1 messages from other sessions"))
+        XCTAssertFalse(string(c.terminalContextFields(c.state.sessions[0])["context"]).contains("messages from other sessions are waiting"), "inbox reminder goes with promptContext, not system prompt")
         try c.acknowledgeInbox(manager.id, ids: [string(sent["message_id"])])
         XCTAssertNil(c.terminalContextFields(c.state.sessions[0])["promptContext"])
     }

@@ -153,6 +153,10 @@ extension Probe {
                     if query["on"] == "1" { return (try? PhoneFixtureAgents.add(c, frontID: first.managerID, project: project)) != nil ? "added" : "failed" }
                     PhoneFixtureAgents.remove(c); try? c.persist(); return "removed"
                 case "/prompts": return PhoneFixtureAgents.prompts(query["session"] ?? "")
+                case "/agent-requests":
+                    if query["on"] == "1" { return (try? PhoneFixtureRequests.add(c, frontID: first.managerID, project: project)) != nil ? "added" : "failed" }
+                    PhoneFixtureRequests.remove(c); try? c.persist(); return "removed"
+                case "/agent-answer": return PhoneFixtureRequests.answer(query["session"] ?? "", c)
                 case "/background":
                     // #295's background goals, added for the test that needs them and removed after it.
                     if query["on"] == "1" { return (try? addPhoneBackgroundGoals(c, frontID: first.managerID, project: project)) != nil ? "added" : "failed" }

@@ -310,7 +310,7 @@ public enum GoalWorkState: String, CaseIterable {
             || (s.provider == .agy && agyACPSessions[s.id] == nil)
         )
         let idle = s.activity == "Idle" || disconnectedNonCodex
-        return idle && s.activeTurn == nil && !hasBackgroundWork(s) && !inFlight.contains(s.id) && !attention.contains(where: { $0.sessionID == s.id })
+        return idle && s.activeTurn == nil && !hasBackgroundWork(s) && !inFlight.contains(s.id) && !isHeldUp(s.id)
             && !externalTerminalIsOpen(s.id) && s.terminalPID == nil
     }
     /// Replace a goal's lead with a new conversation, for example so changed agent
@@ -340,7 +340,7 @@ public enum GoalWorkState: String, CaseIterable {
         guard let goal = state.goals?.first(where: { $0.id == id }), goal.automaticOwner == true,
               goalIsEffectivelyActive(goal), let owner = goalOwner(goal), canStartWork(provider: owner.provider), owner.activity == "Running", let turn = owner.activeTurn,
               !inFlight.contains(owner.id), !sendingReviewsTo.contains(owner.id), !switchingModels.contains(owner.id), !updateIsHeld(owner.id),
-              goal.reviewState != "sending", !updateIsSpent(goal), !attention.contains(where: { $0.sessionID == owner.id }) else { return nil }
+              goal.reviewState != "sending", !updateIsSpent(goal), !isHeldUp(owner.id) else { return nil }
         if waitingSessionIDs.contains(owner.id) { wakeInbox(owner.id); return nil }
         return (goal, owner, turn)
     }
@@ -433,9 +433,26 @@ extension WorkspaceView {
         return session
     }
     public func goalCanvasSessions(_ id: String, includeArchived: Bool = false) -> [Session] {
-        guard let goal = state.goals?.first(where: { $0.id == id }) else { return [] }
-        let ids = Set(goalFamily(goal).flatMap { goalAssociatedSessions($0).map(\.id) })
-        return state.sessions.filter { ids.contains($0.id) && (includeArchived || !$0.archived) }
+        guard let goal = indexedGoal(id) else { return [] }
+        let positions = caches.sessionPositions(state.sessions)
+        var seen = Set<String>()
+        var matched: [(Int, Session)] = []
+        for member in goalFamily(goal) {
+            for session in goalAssociatedSessions(member) {
+                guard (includeArchived || !session.archived), seen.insert(session.id).inserted else { continue }
+                matched.append((positions[session.id] ?? Int.max, session))
+            }
+        }
+        if matched.count > 1 {
+            let ownerID = goal.managerID
+            matched.sort { lhs, rhs in
+                let leftIsOwner = lhs.1.id == ownerID
+                let rightIsOwner = rhs.1.id == ownerID
+                if leftIsOwner != rightIsOwner { return leftIsOwner }
+                return lhs.0 < rhs.0
+            }
+        }
+        return matched.map(\.1)
     }
 }
 

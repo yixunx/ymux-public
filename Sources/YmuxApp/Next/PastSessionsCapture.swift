@@ -42,6 +42,17 @@ import YmuxCore
         guard let button = views.lazy.compactMap({ $0 as? NSButton }).first(where: { $0.title == title }) else { return false }
         button.performClick(nil); return true
     }
+    /// One key, sent to the window as its first responder gets it.
+    static func press(_ key: String) {
+        let keys: [String: (UInt16, Int)] = ["up": (126, NSUpArrowFunctionKey), "down": (125, NSDownArrowFunctionKey), "left": (123, NSLeftArrowFunctionKey), "right": (124, NSRightArrowFunctionKey), "return": (36, 13)]
+        guard let (code, character) = keys[key], let window, let scalar = UnicodeScalar(character) else { return }
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let text = String(Character(scalar))
+            guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: key == "return" ? [] : [.function, .numericPad], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code) else { continue }
+            window.sendEvent(event)
+        }
+    }
     static var window: NSWindow? { NSApp.windows.first { $0.title != "Settings" && $0.isVisible && $0.frame.width > 500 } }
     /// The window's sidebar split, whose first divider a drag of the sidebar's edge moves (#489).
     static var splitView: NSSplitView? {

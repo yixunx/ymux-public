@@ -1,0 +1,388 @@
+import AppKit
+import SwiftUI
+import XCTest
+import YmuxCanvas
+import YmuxCore
+import YmuxProtocol
+@testable import YmuxApp
+
+final class AgentFeedUpgradeTests: XCTestCase {
+
+    // MARK: - Prepend Anchor Preservation (Math + Real NSScrollView)
+
+    func testPrependAdjustedOriginYMathFlippedAndUnflipped() {
+        // Flipped: adding 600pt at top shifts originY down by +600pt to stay anchored.
+        XCTAssertEqual(
+            AgentFeedScrollState.prependAdjustedOriginY(
+                baselineOriginY: 80,
+                baselineDocHeight: 1000,
+                newDocHeight: 1600,
+                isFlipped: true
+            ),
+            680,
+            accuracy: 0.01
+        )
+        // Unflipped: originY is measured from bottom, so prepending at top keeps originY identical.
+        XCTAssertEqual(
+            AgentFeedScrollState.prependAdjustedOriginY(
+                baselineOriginY: 500,
+                baselineDocHeight: 1000,
+                newDocHeight: 1600,
+                isFlipped: false
+            ),
+            500,
+            accuracy: 0.01
+        )
+    }
+
+    @MainActor
+    func testScrollControllerPreservesViewportAnchorAcrossPrependAndSessionRestore() {
+        final class FlippedDocView: NSView {
+            override var isFlipped: Bool { true }
+        }
+
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 460, height: 500))
+        scrollView.hasVerticalScroller = true
+        let docView = FlippedDocView(frame: NSRect(x: 0, y: 0, width: 460, height: 1200))
+        scrollView.documentView = docView
+        scrollView.layoutSubtreeIfNeeded()
+
+        let controller = AgentFeedScrollController()
+        controller.attach(to: scrollView)
+        XCTAssertTrue(controller.isPinnedToBottom)
+
+        // Scroll up near top to read history (unpins auto-follow).
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 60))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        XCTAssertFalse(controller.isPinnedToBottom)
+
+        // Prepare prepend and grow document height by +500pt (simulating prepending earlier turns).
+        controller.prepareForPrepend()
+        docView.frame.size.height = 1700
+        XCTAssertFalse(controller.isPinnedToBottom)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 560, accuracy: 0.5)
+
+        // Capture anchor for session A, switch to session B (pinned), then restore session A.
+        let store = AgentFeedSessionStore()
+        var activeKey: String? = nil
+        store.switchActiveSession(from: &activeKey, to: "host:A", scrollController: controller)
+        // Re-scroll A to 560 unpinned
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 560))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        XCTAssertFalse(controller.isPinnedToBottom)
+
+        // Switch to B -> B starts pinned to bottom
+        store.switchActiveSession(from: &activeKey, to: "host:B", scrollController: controller)
+        XCTAssertTrue(controller.isPinnedToBottom)
+        XCTAssertEqual(store.scrollAnchor(for: "host:A")?.isPinnedToBottom, false)
+        XCTAssertEqual(store.scrollAnchor(for: "host:A")?.scrollOriginY ?? 0, 560, accuracy: 0.5)
+
+        // Switch back to A -> stays unpinned and restores originY without yanking to bottom
+        store.switchActiveSession(from: &activeKey, to: "host:A", scrollController: controller)
+        XCTAssertFalse(controller.isPinnedToBottom)
+        docView.frame.size.height = 1700
+        scrollView.layoutSubtreeIfNeeded()
+        // Drain one main runloop tick for post-layout restore
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        XCTAssertFalse(controller.isPinnedToBottom)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 560, accuracy: 1.0)
+
+        // Expanding window on a bottom-pinned session resets back to compact default on revisit,
+        // while an unpinned session keeps its expanded window.
+        store.update("host:A") { $0.windowState.loadMoreOlder() }
+        store.update("host:B") { $0.windowState.loadMoreOlder() }
+        store.switchActiveSession(from: &activeKey, to: "host:B", scrollController: controller)
+        XCTAssertEqual(store.state(for: "host:B").windowState, FeedWindowState())
+        store.switchActiveSession(from: &activeKey, to: "host:A", scrollController: controller)
+        XCTAssertNotEqual(store.state(for: "host:A").windowState, FeedWindowState())
+    }
+
+    // MARK: - Per-Session Store Isolation & New Reply Indicator
+
+    @MainActor
+    func testSessionStoreIsolatesDraftsErrorsExpansionsAndTracksUnseenReply() {
+        let store = AgentFeedSessionStore()
+
+        store.update("local:A") { s in
+            s.draft = "Draft for A"
+            s.composerError = "Error A"
+            s.expandedIDs.insert("group:1")
+            s.showFind = true
+            s.findQuery = "needle"
+            s.stepsExpanded = true
+        }
+        store.update("local:B") { s in
+            s.draft = "Draft for B"
+        }
+
+        XCTAssertEqual(store.state(for: "local:A").draft, "Draft for A")
+        XCTAssertEqual(store.state(for: "local:A").composerError, "Error A")
+        XCTAssertTrue(store.isExpanded("group:1", for: "local:A"))
+        XCTAssertEqual(store.state(for: "local:B").draft, "Draft for B")
+        XCTAssertNil(store.state(for: "local:B").composerError)
+        XCTAssertFalse(store.isExpanded("group:1", for: "local:B"))
+        XCTAssertFalse(store.state(for: "local:B").showFind)
+        XCTAssertFalse(store.state(for: "local:B").stepsExpanded)
+
+        // New reply pill tracking while unpinned
+        let initialItems = [AgentFeedItem(id: "a1", kind: .assistant, text: "First reply")]
+        store.observeAssistantReply(items: initialItems, isPinnedToBottom: true, for: "local:A")
+        XCTAssertFalse(store.state(for: "local:A").hasUnseenReply)
+
+        // Assistant streams new reply while user is scrolled up -> flags unseen reply
+        let updatedItems = initialItems + [AgentFeedItem(id: "a2", kind: .assistant, text: "New reply text")]
+        store.observeAssistantReply(items: updatedItems, isPinnedToBottom: false, for: "local:A")
+        XCTAssertTrue(store.state(for: "local:A").hasUnseenReply)
+
+        // Returning to bottom clears unseen reply
+        store.observeAssistantReply(items: updatedItems, isPinnedToBottom: true, for: "local:A")
+        XCTAssertFalse(store.state(for: "local:A").hasUnseenReply)
+    }
+
+    // MARK: - TextKit 1 Markdown Measurement & Styling
+
+    @MainActor
+    func testTextKit1ProseMeasurementRespondsToWidthAndFontSize() {
+        let md = """
+        Here is a summary with **bold**, *italic*, `inline_code`, and a [link](https://example.com).
+
+        - First bullet item that is long enough to wrap when the panel becomes narrower
+        - Second bullet item
+        """
+        let segments14 = FeedMarkdownCache.shared.segments(for: md, fontSize: 14, theme: .graphite, highlightQuery: "summary")
+        XCTAssertEqual(segments14.count, 1)
+        guard case .prose(let attr14) = segments14[0] else { return XCTFail("Expected prose") }
+
+        let view = FeedProseTextView.SizedProseTextView(usingTextLayoutManager: false)
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textStorage?.setAttributedString(attr14)
+
+        let wide = view.measuredSize(forWidth: 680)
+        let narrow = view.measuredSize(forWidth: 260)
+        XCTAssertGreaterThan(wide.height, 40)
+        XCTAssertGreaterThan(narrow.height, wide.height)
+
+        let segments20 = FeedMarkdownCache.shared.segments(for: md, fontSize: 20, theme: .githubLight, highlightQuery: "")
+        guard case .prose(let attr20) = segments20[0] else { return XCTFail("Expected prose") }
+        view.cachedMeasurement = nil
+        view.textStorage?.setAttributedString(attr20)
+        let large = view.measuredSize(forWidth: 680)
+        XCTAssertGreaterThan(large.height, wide.height)
+    }
+
+    // MARK: - Action Router Completeness Guard
+
+    @MainActor
+    func testActionRouterRejectsEvictedFullOutputInsteadOfReturningPreview() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("router-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let coordinator = try Coordinator(directory: root)
+        var session = Session(projectID: "p1", title: "Agy", workspace: root.path, manager: false)
+        session.modelChoice = ModelChoice(provider: .agy, model: "gemini-neon", effort: "high")
+        let item = AgentFeedItem(
+            id: "tool:clipped",
+            kind: .tool,
+            text: "run_command",
+            title: "Big run",
+            toolStatus: .completed,
+            output: "only preview",
+            outputTruncated: true,
+            outputTotalChars: 30_000
+        )
+
+        let router = AgentFeedActionRouter()
+        router.configure(model: coordinator, session: session)
+
+        // No full output cached -> must report incomplete and return nil (never preview!).
+        XCTAssertFalse(router.hasCompleteFullOutput(for: item))
+        XCTAssertNil(router.verifiedCompleteFullOutput(for: item))
+    }
+
+    // MARK: - Right Panel Composer: Return Newline & Cmd+Return Send Isolation (#521)
+
+    @MainActor
+    func testFeedComposerReturnInsertsNewlineAndCmdReturnSubmitsOnlyRightPanel() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let container = NSView(frame: window.contentView!.bounds)
+        window.contentView = container
+
+        // Simulate Goal Discussion's AttachmentTextView on the left and our FeedComposerTextView on the right.
+        let leftGoalEditor = AttachmentTextView(usingTextLayoutManager: false)
+        leftGoalEditor.frame = NSRect(x: 0, y: 0, width: 400, height: 100)
+        leftGoalEditor.isEditable = true
+        container.addSubview(leftGoalEditor)
+
+        let rightComposer = FeedComposerTextView(usingTextLayoutManager: false)
+        rightComposer.frame = NSRect(x: 450, y: 0, width: 400, height: 100)
+        rightComposer.isEditable = true
+        rightComposer.font = NSFont.systemFont(ofSize: 14)
+        rightComposer.textContainerInset = NSSize(width: 0, height: 2)
+        rightComposer.textContainer?.lineFragmentPadding = 0
+        container.addSubview(rightComposer)
+
+        var rightSubmitCount = 0
+        var allowSend = true
+        rightComposer.canSend = { allowSend }
+        rightComposer.onSubmit = { rightSubmitCount += 1 }
+
+        // Focus right composer.
+        XCTAssertTrue(window.makeFirstResponder(rightComposer))
+        rightComposer.string = "Line one"
+        rightComposer.setSelectedRange(NSRange(location: 8, length: 0))
+
+        // 1. Plain Return inserts a newline and does NOT submit!
+        let plainReturn = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        ))
+        XCTAssertFalse(rightComposer.performKeyEquivalent(with: plainReturn))
+        rightComposer.keyDown(with: plainReturn)
+        XCTAssertEqual(rightSubmitCount, 0)
+        XCTAssertEqual(rightComposer.string, "Line one\n")
+
+        // 2. Cmd+Return (keyCode 36) submits right panel and consumes the event (returns true).
+        let cmdReturn = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        ))
+        XCTAssertTrue(rightComposer.performKeyEquivalent(with: cmdReturn))
+        XCTAssertEqual(rightSubmitCount, 1)
+
+        // 3. Keypad Cmd+Enter (keyCode 76) also submits right panel and consumes the event.
+        let keypadCmdEnter = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command, .numericPad],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{03}",
+            charactersIgnoringModifiers: "\u{03}",
+            isARepeat: false,
+            keyCode: 76
+        ))
+        XCTAssertTrue(rightComposer.performKeyEquivalent(with: keypadCmdEnter))
+        XCTAssertEqual(rightSubmitCount, 2)
+
+        // 4. When canSend == false (empty draft), Cmd+Return does NOT submit, yet still returns true
+        //    so the event cannot leak to Goal Discussion's Cmd+Return button.
+        allowSend = false
+        XCTAssertTrue(rightComposer.performKeyEquivalent(with: cmdReturn))
+        XCTAssertEqual(rightSubmitCount, 2)
+
+        // 5. During active IME composition (marked text), Cmd+Return does NOT submit and yields to IME.
+        allowSend = true
+        rightComposer.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(rightComposer.hasMarkedText())
+        XCTAssertFalse(rightComposer.performKeyEquivalent(with: cmdReturn))
+        XCTAssertEqual(rightSubmitCount, 2)
+        rightComposer.unmarkText()
+
+        // 6. When focus is in left Goal Discussion's AttachmentTextView, FeedComposerTextView
+        //    MUST NOT intercept Cmd+Return!
+        XCTAssertTrue(window.makeFirstResponder(leftGoalEditor))
+        XCTAssertFalse(rightComposer.performKeyEquivalent(with: cmdReturn))
+        XCTAssertEqual(rightSubmitCount, 2)
+
+        // 7. Multiline height grows smoothly from 1 line to 3 lines and caps at 6 lines.
+        rightComposer.string = "One line"
+        let h1 = rightComposer.measuredHeight(forWidth: 400, minLines: 1, maxLines: 6)
+        rightComposer.string = "Line 1\nLine 2\nLine 3"
+        let h3 = rightComposer.measuredHeight(forWidth: 400, minLines: 1, maxLines: 6)
+        rightComposer.string = (1...12).map { "Line \($0)" }.joined(separator: "\n")
+        let h12 = rightComposer.measuredHeight(forWidth: 400, minLines: 1, maxLines: 6)
+        XCTAssertGreaterThan(h3, h1)
+        XCTAssertGreaterThan(h12, h3)
+        let h6 = rightComposer.measuredHeight(forWidth: 400, minLines: 6, maxLines: 6)
+        XCTAssertEqual(h12, h6, accuracy: 0.5)
+    }
+
+    // MARK: - Wide Panel Full-Width Markdown Adaptation (#521)
+
+    @MainActor
+    func testWidePanelProseExpandsBeyond720PtWithoutWidthCap() {
+        let paragraph = String(repeating: "Full-width timeline prose adapts cleanly to wide inspector panels just like TUI panes. ", count: 6)
+        let segments = FeedMarkdownCache.shared.segments(for: paragraph, fontSize: 14, theme: .graphite, highlightQuery: "")
+        guard case .prose(let attr) = segments.first else { return XCTFail("Expected prose") }
+
+        let view = FeedProseTextView.SizedProseTextView(usingTextLayoutManager: false)
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textStorage?.setAttributedString(attr)
+
+        let h420 = view.measuredSize(forWidth: 420)
+        let h720 = view.measuredSize(forWidth: 720)
+        let h960 = view.measuredSize(forWidth: 960)
+        XCTAssertEqual(h960.width, 960, accuracy: 0.5)
+        XCTAssertLessThan(h960.height, h720.height, "Prose at 960pt must use the full width rather than wrapping at 720pt")
+        XCTAssertLessThan(h720.height, h420.height)
+    }
+
+    @MainActor
+    func testSessionStoreCachesBuildByMaxBlocksAndEvictsOldestSessions() {
+        let store = AgentFeedSessionStore()
+        var computeCount = 0
+        func key(maxBlocks: Int) -> AgentFeedSessionStore.BuildCacheKey {
+            AgentFeedSessionStore.BuildCacheKey(
+                revision: 1,
+                itemCount: 10,
+                isActiveTurn: false,
+                isRemote: false,
+                canOpenRemoteInVSCode: false,
+                filterQuery: "",
+                visibleTurns: 3,
+                maxBlocks: maxBlocks
+            )
+        }
+        _ = store.cachedBuild(for: "s0", cacheKey: key(maxBlocks: 9)) { cache in
+            computeCount += 1
+            return FeedPresentation.build(items: [], cache: cache)
+        }
+        _ = store.cachedBuild(for: "s0", cacheKey: key(maxBlocks: 9)) { cache in
+            computeCount += 1
+            return FeedPresentation.build(items: [], cache: cache)
+        }
+        XCTAssertEqual(computeCount, 1)
+
+        // Changing maxBlocks misses cache and recomputes.
+        _ = store.cachedBuild(for: "s0", cacheKey: key(maxBlocks: 25)) { cache in
+            computeCount += 1
+            return FeedPresentation.build(items: [], cache: cache)
+        }
+        XCTAssertEqual(computeCount, 2)
+
+        // Filling beyond LRU capacity (32) evicts the oldest session key ("s0").
+        for i in 1...33 {
+            _ = store.cachedBuild(for: "s\(i)", cacheKey: key(maxBlocks: 9)) { cache in
+                FeedPresentation.build(items: [], cache: cache)
+            }
+        }
+        _ = store.cachedBuild(for: "s0", cacheKey: key(maxBlocks: 25)) { cache in
+            computeCount += 1
+            return FeedPresentation.build(items: [], cache: cache)
+        }
+        XCTAssertEqual(computeCount, 3)
+    }
+}

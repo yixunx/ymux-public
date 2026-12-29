@@ -212,7 +212,7 @@ extension SessionDiscussionKind {
             try persist("past_session.restoring")
             if !sameConversation {
                 resetAgentProcess(target.id)
-                if let opened, plan.choice.provider == .codex { applyThread(object(opened["thread"]), sessionID: target.id); deferredThreads.remove(target.id) }
+                if let opened, plan.choice.provider == .codex { deferredThreads.remove(target.id); startAskedCatchUp(target.id, again: true); applyThread(object(opened["thread"]), sessionID: target.id) }
                 else if plan.choice.provider == .agy { _ = try await ensureAgyACP(target.id) }
                 else { try await ensureTerminalCLI(target.id) }
             }
@@ -290,7 +290,7 @@ extension SessionDiscussionKind {
         if let chat = view.quickChat, chat.projectID == project.id, chat.workspace == conversation.workspace { return chat }
         if let original = state.sessions.first(where: { $0.id == past.sessionID }), original.isStandalone, !original.isSideChat, !original.isHistoryOnly,
            original.projectID == project.id, original.workspace == conversation.workspace {
-            guard original.activeTurn == nil, original.activity != "Running", !attention.contains(where: { $0.sessionID == original.id }) else {
+            guard original.activeTurn == nil, original.activity != "Running", !isHeldUp(original.id) else {
                 throw YmuxError.message("“\(original.title)” is still working. Wait for it to finish, or stop it.")
             }
             return original
@@ -343,7 +343,7 @@ extension SessionDiscussionKind {
         terminalRelays.removeValue(forKey: id)?.stop()
         claudeReady.remove(id); claudeHeartbeats[id] = nil; claudeCheckpoints[id] = nil
         claudePlugins[id] = nil; claudeCommands[id] = nil; claudeBackgroundTasks[id] = nil; claudeBackgroundTaskIDs[id] = nil; claudeQueued[id] = nil
-        claudeSkippedHooks[id] = nil; claudeWorkReports[id] = nil; claudePluginFeatures[id] = nil; clearClaudeTurnStarting(id)
+        claudeSkippedHooks[id] = nil; claudeWorkReports[id] = nil; claudePluginFeatures[id] = nil; clearClaudeTurnStarting(id); forgetClaudeDialogs(id)
         claudeStartProblems[id] = nil; claudeLaunchFailures[id] = nil; claudeNotConnected.remove(id)
         contextDuringTurn[id] = nil; outputBeforeTurn[id] = nil; pendingOutput[id] = nil; compactionTurns[id] = nil
         lostConversationIDs.remove(id)
@@ -385,6 +385,7 @@ extension Session {
         claudeHeldContext = other.claudeHeldContext; contextHistory = other.contextHistory; claudeCompaction = other.claudeCompaction
         claudeTurnPrompt = other.claudeTurnPrompt; claudePermissionMode = other.claudePermissionMode; claudeQuietSincePrompt = other.claudeQuietSincePrompt
         claudeWork = other.claudeWork; seenDiscussion = other.seenDiscussion; seenReview = other.seenReview; readGuides = other.readGuides; deniedCalls = other.deniedCalls
+        askedQuestions = other.askedQuestions; askedProgress = other.askedProgress
         selfStartedTurnID = other.selfStartedTurnID; reportedTurnID = other.reportedTurnID; reportedTurnStatus = other.reportedTurnStatus
         intent = other.intent; latestOutput = other.latestOutput; lastOutcome = other.lastOutcome
         activeTurn = nil; activity = "Idle"; unread = false; terminalPID = nil; revision += 1

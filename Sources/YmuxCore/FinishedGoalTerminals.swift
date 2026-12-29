@@ -23,7 +23,7 @@ extension Coordinator {
     func waitsForFinishedGoal(_ s: Session) -> Bool { view.waitsForFinishedGoal(s) }
     func finishedGoalTerminalIsSettled(_ s: Session) -> Bool {
         s.activity == "Idle" && s.activeTurn == nil && !inFlight.contains(s.id) && !switchingModels.contains(s.id)
-            && !attention.contains(where: { $0.sessionID == s.id }) && !backgroundWorkKeepsRunning(s.id)
+            && !isHeldUp(s.id) && !backgroundWorkKeepsRunning(s.id)
     }
     /// Queues the goal's agents for closing; called when the goal is marked done.
     func parkTerminals(ofGoal goalID: String) {
@@ -67,6 +67,7 @@ extension Coordinator {
     /// Unsubscribes ymux's connection from a thread nothing uses any more. A failure
     /// only leaves the thread loaded until the host restarts.
     @discardableResult func releaseThread(_ threadID: String) -> Task<Void, Never>? {
+        endAskedCatchUp(thread: threadID)
         guard !threadID.isEmpty, client.connected else { return nil }
         return Task { [client] in _ = try? await client.call("thread/unsubscribe", ["threadId": threadID]) }
     }

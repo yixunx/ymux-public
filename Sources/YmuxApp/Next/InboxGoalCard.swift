@@ -141,8 +141,8 @@ struct InboxGoalCard<Content: View, Outcome: View>: View {
     /// What it is, when it isn't a plain request.
     private func kindName(_ item: InboxItem) -> String? {
         switch item.kind {
-        case .action: return nil
-        case .attention: return "Question"
+        // An agent's request has it in its title.
+        case .action, .attention: return nil
         case .localTask: return "Local task"
         case .review, .reviews: return "Review"
         case .problem: return "Problem"

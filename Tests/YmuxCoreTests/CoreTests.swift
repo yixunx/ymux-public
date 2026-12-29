@@ -121,7 +121,7 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(c.attention.count, 2)
         let old = c.attention[0]
         c.client.onNotification?("serverRequest/resolved", ["requestId": 42])
-        XCTAssertEqual(c.attention.map(\.id), ["43"])
+        XCTAssertEqual(c.attention.map { jsonText($0.wireID) }, ["43"])
         do { try await c.answer(old, response: [:]); XCTFail("Stale reply was accepted") } catch { }
         c.client.onNotification?("turn/completed", ["threadId": "thread", "turn": ["id": "older-turn", "status": "completed"]])
         XCTAssertEqual(c.state.sessions[0].activeTurn, "turn")

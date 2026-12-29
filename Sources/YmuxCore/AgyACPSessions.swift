@@ -12,37 +12,46 @@ import Musl
 /// `agyToolOutputLimit` and no on-disk `outputFile` exists). Kept per ACP session so feed
 /// snapshots stay small while the user can still open the full output on demand.
 struct AgyBoundedToolOutputStore {
+    struct Entry: Equatable, Sendable {
+        let text: String
+        let isComplete: Bool
+    }
+
     static let maxItems = 30
     static let maxTotalBytes = 4 * 1024 * 1024
 
     private var order: [String] = []
-    private var values: [String: String] = [:]
+    private var values: [String: Entry] = [:]
     private(set) var totalBytes = 0
 
     mutating func store(_ text: String, for itemID: String) {
         let stored: String
+        let isComplete: Bool
         if text.utf8.count > Self.maxTotalBytes {
             stored = AgyToolOutputFiles.utf8SafePrefix(Array(text.utf8.prefix(Self.maxTotalBytes)), wasTruncated: true)
+            isComplete = false
         } else {
             stored = text
+            isComplete = true
         }
         let storedBytes = stored.utf8.count
         if let old = values.removeValue(forKey: itemID) {
-            totalBytes -= old.utf8.count
+            totalBytes -= old.text.utf8.count
             order.removeAll { $0 == itemID }
         }
         while !order.isEmpty && (order.count >= Self.maxItems || totalBytes + storedBytes > Self.maxTotalBytes) {
             let evicted = order.removeFirst()
             if let old = values.removeValue(forKey: evicted) {
-                totalBytes -= old.utf8.count
+                totalBytes -= old.text.utf8.count
             }
         }
         order.append(itemID)
-        values[itemID] = stored
+        values[itemID] = Entry(text: stored, isComplete: isComplete)
         totalBytes += storedBytes
     }
 
-    func text(for itemID: String) -> String? { values[itemID] }
+    func text(for itemID: String) -> String? { values[itemID]?.text }
+    func entry(for itemID: String) -> Entry? { values[itemID] }
 
     mutating func clear() {
         order.removeAll()
@@ -193,13 +202,20 @@ public enum AgyToolOutputFiles {
     var acpSessionID: String = ""
     var connected = false
     var replayingHistory = false
+    var suppressingReplayFeed = false
     var closing = false
     var failure: String?
+
+    struct PendingCompaction {
+        let itemID: String
+        let previousTokens: Int
+    }
 
     var activePromptIDs: Set<UUID> = []
     var currentTurnID: String?
     var interrupting = false
     var expectingCompaction = false
+    var pendingCompaction: PendingCompaction?
 
     var appliedSystemPromptDigest: String?
     var reportedModel: ModelChoice?
@@ -237,6 +253,7 @@ public enum AgyToolOutputFiles {
 extension Coordinator {
     static let agyFeedItemLimit = 400
     static let agyToolOutputLimit = 12_000
+    nonisolated static let agyToolArgumentsLimit = 6_000
     private static let agyReadOnlyAllowedTools: Set<String> = [
         "read_file", "search_web", "list_resources", "read_resource"
     ]
@@ -291,6 +308,10 @@ extension Coordinator {
         agyACPSessions[sessionID]?.fullToolOutputs.text(for: itemID)
     }
 
+    func agyFullToolOutputEntry(sessionID: String, itemID: String) -> (text: String, isComplete: Bool)? {
+        agyACPSessions[sessionID]?.fullToolOutputs.entry(for: itemID).map { ($0.text, $0.isComplete) }
+    }
+
     func clearAgyAttention(_ id: String) {
         guard attention.contains(where: { $0.sessionID == id && $0.method.hasPrefix("agy/") }) else { return }
         attention.removeAll { $0.sessionID == id && $0.method.hasPrefix("agy/") }
@@ -334,7 +355,9 @@ extension Coordinator {
     @discardableResult
     func ensureAgyACP(_ id: String) async throws -> AgyACPSession {
         if let existing = agyACPSessions[id], existing.connected, existing.failure == nil, existing.client.isRunning {
-            claudeStartProblems[id] = nil
+            if claudeStartProblems[id] != nil {
+                claudeStartProblems[id] = nil
+            }
             return existing
         }
         if let inFlightTask = agyConnecting[id] {
@@ -414,24 +437,9 @@ extension Coordinator {
             }
 
             // 2. Prepare per-session Streamable HTTP MCP server & system prompt append
-            let roleTools = Self.dynamicTools(for: latest, localTasks: offersLocalTasks)
-            var mcpServers: [Object] = []
-            if !roleTools.isEmpty {
-                mcpServers.append([
-                    "type": "http",
-                    "name": acp.mcpServerName,
-                    "url": transport.agyMCPEndpoint(for: id),
-                    "headers": [["name": "Authorization", "value": "Bearer " + transport.token]]
-                ])
-            }
-
-            let context = terminalContext(latest)
-            var appendText = context.text
-            if latest.readOnly {
-                let roNote = "READ-ONLY SESSION: Do not create, edit, or delete files, or run commands that modify state. Only read and inspect."
-                appendText = appendText.isEmpty ? roNote : appendText + "\n\n" + roNote
-            }
-            let meta: Object = appendText.isEmpty ? [:] : ["antigravity": ["systemPrompt": ["append": appendText]]]
+            let mcpServers = agyMCPServers(for: latest, mcpServerName: acp.mcpServerName, transport: transport)
+            let systemPrompt = agySystemPrompt(for: latest)
+            let meta: Object = systemPrompt.text.isEmpty ? [:] : ["antigravity": ["systemPrompt": ["append": systemPrompt.text]]]
 
             // 3. Create or load ACP session
             let isPlaceholder = latest.threadID.isEmpty || latest.threadID == "agy-new-" + id || UUID(uuidString: latest.threadID) == nil
@@ -503,9 +511,13 @@ extension Coordinator {
                 state.sessions[index].threadID = acp.acpSessionID
             }
             acp.connected = true
-            acp.appliedSystemPromptDigest = context.text.isEmpty ? nil : Self.contextDigest(context.text)
-            claudeStartProblems[id] = nil
-            claudeLaunchFailures[id] = nil
+            acp.appliedSystemPromptDigest = systemPrompt.digest
+            if claudeStartProblems[id] != nil {
+                claudeStartProblems[id] = nil
+            }
+            if claudeLaunchFailures[id] != nil {
+                claudeLaunchFailures[id] = nil
+            }
 
             if let interrupted = state.sessions[index].activeTurn {
                 returnLostTurn(id, turnID: interrupted)
@@ -519,16 +531,17 @@ extension Coordinator {
             }
             terminalStartedAt[id] = Date()
             noteAwake(index)
-            if !context.text.isEmpty {
-                let digest = Self.contextDigest(context.text)
+            if let digest = systemPrompt.digest {
+                let previous = state.sessions[index].claudeHeldContext
+                let changed = previous?.threadID == state.sessions[index].threadID && previous?.digest != digest
                 state.sessions[index].claudeHeldContext = HeldContext(threadID: state.sessions[index].threadID, digest: digest)
                 noteApplicationContext(
                     index,
                     threadID: state.sessions[index].threadID,
-                    sent: .init(digest: digest, parts: context.parts, bytes: context.text.utf8.count),
+                    sent: .init(digest: digest, parts: systemPrompt.parts, bytes: systemPrompt.text.utf8.count),
                     turnID: nil,
                     viaTurn: false,
-                    didSend: true
+                    didSend: createdNew || changed
                 )
             }
             try persist("agy.connected")
@@ -547,6 +560,94 @@ extension Coordinator {
             }
             if error is NothingDelivered { throw error }
             throw ClaudeNotConnected(message: error.localizedDescription)
+        }
+    }
+
+    private func agyMCPServers(for session: Session, mcpServerName: String, transport: TerminalCLITransport) -> [Object] {
+        let roleTools = Self.dynamicTools(for: session, localTasks: offersLocalTasks)
+        guard !roleTools.isEmpty else { return [] }
+        return [[
+            "type": "http",
+            "name": mcpServerName,
+            "url": transport.agyMCPEndpoint(for: session.id),
+            "headers": [["name": "Authorization", "value": "Bearer " + transport.token]]
+        ]]
+    }
+
+    private func agySystemPrompt(for session: Session) -> (text: String, digest: String?, parts: ApplicationContextParts?) {
+        let context = terminalContext(session)
+        var appendText = context.text
+        if session.readOnly {
+            let roNote = "READ-ONLY SESSION: Do not create, edit, or delete files, or run commands that modify state. Only read and inspect."
+            appendText = appendText.isEmpty ? roNote : appendText + "\n\n" + roNote
+        }
+        return (appendText, appendText.isEmpty ? nil : Self.contextDigest(appendText), context.parts)
+    }
+
+    /// Refreshes Antigravity's `_meta.antigravity.systemPrompt.append` at an idle turn boundary
+    /// via in-place `session/load` on the live ACP subprocess (falling back to a fresh ACP
+    /// connection if in-place reload fails). Only advances `appliedSystemPromptDigest` after the
+    /// refresh succeeds, and never interrupts an active turn or steer.
+    @discardableResult
+    private func refreshAgySystemPromptIfNeeded(_ id: String, acp: AgyACPSession) async throws -> AgyACPSession {
+        guard acp.isIdle,
+              let session = state.sessions.first(where: { $0.id == id && $0.provider == .agy && !$0.archived }) else {
+            return acp
+        }
+        let prompt = agySystemPrompt(for: session)
+        guard prompt.digest != acp.appliedSystemPromptDigest,
+              !acp.acpSessionID.isEmpty,
+              UUID(uuidString: acp.acpSessionID) != nil else {
+            return acp
+        }
+        let transport = try await ensureTransportRunning()
+        let environment = await loadTerminalEnvironment()
+        let addDirs = agyFolders(for: session, environment: environment)
+        let mcpServers = agyMCPServers(for: session, mcpServerName: acp.mcpServerName, transport: transport)
+        var loadParams: Object = ["sessionId": acp.acpSessionID, "cwd": session.workspace, "mcpServers": mcpServers]
+        if !addDirs.isEmpty { loadParams["additionalDirectories"] = addDirs }
+        if !prompt.text.isEmpty {
+            loadParams["_meta"] = ["antigravity": ["systemPrompt": ["append": prompt.text]]]
+        }
+        acp.replayingHistory = true
+        acp.suppressingReplayFeed = true
+        do {
+            _ = try await acp.client.call("session/load", params: loadParams, timeout: 60)
+            acp.replayingHistory = false
+            acp.suppressingReplayFeed = false
+            if let latest = state.sessions.first(where: { $0.id == id }) {
+                if let choice = latest.modelChoice, choice.provider == .agy, !choice.model.isEmpty {
+                    try await applyAgyConfig(acp, choice: choice, readOnly: latest.readOnly)
+                } else {
+                    _ = try await acp.client.call("session/set_config_option", params: [
+                        "sessionId": acp.acpSessionID,
+                        "configId": "mode",
+                        "value": latest.readOnly ? "plan" : "auto"
+                    ], timeout: 20)
+                }
+            }
+            acp.appliedSystemPromptDigest = prompt.digest
+            if let index = state.sessions.firstIndex(where: { $0.id == id }) {
+                let threadID = state.sessions[index].threadID
+                state.sessions[index].claudeHeldContext = prompt.digest.map { HeldContext(threadID: threadID, digest: $0) }
+                if let digest = prompt.digest {
+                    noteApplicationContext(
+                        index,
+                        threadID: threadID,
+                        sent: .init(digest: digest, parts: prompt.parts, bytes: prompt.text.utf8.count),
+                        turnID: nil,
+                        viaTurn: false,
+                        didSend: true
+                    )
+                }
+            }
+            return acp
+        } catch {
+            acp.replayingHistory = false
+            acp.suppressingReplayFeed = false
+            // Fall back to a fresh ACP subprocess + session/load if in-place reload fails.
+            closeAgyACP(id, preserveFeed: true)
+            return try await ensureAgyACP(id)
         }
     }
 
@@ -635,7 +736,7 @@ extension Coordinator {
         } else {
             let tail = stderrText.isEmpty ? "" : ": " + String(stderrText.suffix(300))
             message = "Antigravity process exited (status \(status))\(tail)"
-            appendAgyFeedItem(acp, AgentFeedItem(kind: .status, text: message, title: "Disconnected"))
+            appendAgyFeedItem(acp, AgentFeedItem(kind: .status, text: message, title: "Disconnected", timestampKnown: true))
         }
         flushAgyFeed(id, acp: acp)
         agyACPSessions.removeValue(forKey: id)
@@ -748,31 +849,24 @@ extension Coordinator {
 
     // MARK: - Turns, Steer, Verbatim Prompt, Cancel & Model Switch
 
-    private func buildAgyTurnText(_ session: Session, acp: AgyACPSession, text: String, human: Bool, verbatim: Bool) -> String {
+    private func buildAgyTurnText(_ session: Session, text: String, human: Bool, verbatim: Bool) -> String {
         if verbatim { return text }
         var body = (human ? "The user submitted through ymux:\n" : "") + text
-        var notes: [String] = []
-        let context = terminalContext(session)
-        let digest = context.text.isEmpty ? nil : Self.contextDigest(context.text)
-        if !context.text.isEmpty, digest != acp.appliedSystemPromptDigest {
-            notes.append(context.text)
-            acp.appliedSystemPromptDigest = digest
-        }
         let perPrompt = [managerInboxPrompt(session), otherManagerContext(session)].compactMap { $0 }
-        notes.append(contentsOf: perPrompt)
-        if !notes.isEmpty {
-            body += "\n\n<ymux-application-context>\n" + notes.joined(separator: "\n\n") + "\n</ymux-application-context>"
+        if !perPrompt.isEmpty {
+            body += "\n\n<ymux-application-context>\n" + perPrompt.joined(separator: "\n\n") + "\n</ymux-application-context>"
         }
         return body
     }
 
     func sendAgyTurn(_ session: Session, text: String, human: Bool) async throws -> Object {
-        let acp = try await ensureAgyACP(session.id)
+        let connected = try await ensureAgyACP(session.id)
+        let acp = try await refreshAgySystemPromptIfNeeded(session.id, acp: connected)
         guard let current = state.sessions.first(where: { $0.id == session.id }), !current.archived else {
             throw YmuxError.message("Unknown session")
         }
         let turnID = UUID().uuidString
-        let payloadText = buildAgyTurnText(current, acp: acp, text: text, human: human, verbatim: false)
+        let payloadText = buildAgyTurnText(current, text: text, human: human, verbatim: false)
         startAgyPromptTask(id: session.id, acp: acp, threadID: current.threadID, turnID: turnID, visibleText: text, wireText: payloadText, isSteer: false)
         return ["turn": ["id": turnID]]
     }
@@ -800,7 +894,7 @@ extension Coordinator {
             state.sessions[i] = before
             throw error
         }
-        let payloadText = buildAgyTurnText(state.sessions[i], acp: acp, text: text, human: human, verbatim: false)
+        let payloadText = buildAgyTurnText(state.sessions[i], text: text, human: human, verbatim: false)
         startAgyPromptTask(id: id, acp: acp, threadID: state.sessions[i].threadID, turnID: turnID, visibleText: text, wireText: payloadText, isSteer: true)
         setReceipt(receipt.id, "Accepted")
         finishInboxWait(id, reason: "New input received")
@@ -809,17 +903,19 @@ extension Coordinator {
     }
 
     func promptAgySession(_ id: String, text: String, steers: Bool) async throws -> HostAPI.SessionPromptOutcome {
-        let acp = try await ensureAgyACP(id)
+        let connected = try await ensureAgyACP(id)
         guard let session = state.sessions.first(where: { $0.id == id }), !session.archived else {
             throw YmuxError.message("Unknown session")
         }
         if let activeTurn = session.activeTurn {
             guard steers else { throw SessionTurnRunning() }
-            startAgyPromptTask(id: id, acp: acp, threadID: session.threadID, turnID: activeTurn, visibleText: text, wireText: text, isSteer: true)
+            startAgyPromptTask(id: id, acp: connected, threadID: session.threadID, turnID: activeTurn, visibleText: text, wireText: text, isSteer: true)
             return .steered
         }
+        let acp = try await refreshAgySystemPromptIfNeeded(id, acp: connected)
+        let current = state.sessions.first(where: { $0.id == id }) ?? session
         let turnID = UUID().uuidString
-        startAgyPromptTask(id: id, acp: acp, threadID: session.threadID, turnID: turnID, visibleText: text, wireText: text, isSteer: false)
+        startAgyPromptTask(id: id, acp: acp, threadID: current.threadID, turnID: turnID, visibleText: text, wireText: text, isSteer: false)
         return .started
     }
 
@@ -846,7 +942,7 @@ extension Coordinator {
         if visibleText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("/compact") {
             acp.expectingCompaction = true
         }
-        appendAgyFeedItem(acp, AgentFeedItem(kind: .user, text: visibleText))
+        appendAgyFeedItem(acp, AgentFeedItem(kind: .user, text: visibleText, timestampKnown: true))
         flushAgyFeed(id, acp: acp)
 
         if !isSteer {
@@ -875,9 +971,14 @@ extension Coordinator {
                 guard acp.activePromptIDs.isEmpty else { return }
                 guard self.agyACPSessions[id] === acp else { return }
 
+                let finalTurnID = acp.currentTurnID ?? turnID
+                acp.currentTurnID = nil
+                let wasInterrupted = acp.interrupting || stopReason == "cancelled"
+                acp.interrupting = false
+
                 let wasExpectingCompact = acp.expectingCompaction
                 acp.expectingCompaction = false
-                if wasExpectingCompact, errorMessage == nil {
+                if wasExpectingCompact, errorMessage == nil, !wasInterrupted {
                     self.noteAgyCompaction(id, acp: acp, previousTokens: acp.peakContextTokens, newTokens: nil)
                 }
 
@@ -886,11 +987,6 @@ extension Coordinator {
                 acp.activeStatus = nil
                 self.claudeBackgroundTasks[id] = nil
                 self.rejectAllPendingAgyPermissions(id, acp: acp)
-
-                let finalTurnID = acp.currentTurnID ?? turnID
-                acp.currentTurnID = nil
-                let wasInterrupted = acp.interrupting || stopReason == "cancelled"
-                acp.interrupting = false
                 let status: String
                 if wasInterrupted {
                     status = "interrupted"
@@ -909,7 +1005,7 @@ extension Coordinator {
                     : (!acp.lastNonEmptyAssistantText.isEmpty ? acp.lastNonEmptyAssistantText : (errorMessage ?? ""))
 
                 if let errorMessage, !wasInterrupted {
-                    self.appendAgyFeedItem(acp, AgentFeedItem(kind: .status, text: errorMessage, title: "Error"))
+                    self.appendAgyFeedItem(acp, AgentFeedItem(kind: .status, text: errorMessage, title: "Error", timestampKnown: true))
                 }
                 self.flushAgyFeed(id, acp: acp)
 
@@ -989,6 +1085,7 @@ extension Coordinator {
     // MARK: - ACP Stream Updates (`session/update`)
 
     private func handleAgyUpdate(_ id: String, acp: AgyACPSession, params: Object) {
+        if acp.suppressingReplayFeed { return }
         let update = object(params["update"])
         let kind = string(update["sessionUpdate"])
 
@@ -1007,7 +1104,8 @@ extension Coordinator {
                         acp.steps = []
                     }
                 }
-                appendAgyFeedItem(acp, AgentFeedItem(kind: .user, text: text))
+                let stamp = Self.resolveAgyUpdateTimestamp(update, replayingHistory: acp.replayingHistory)
+                appendAgyFeedItem(acp, AgentFeedItem(kind: .user, text: text, timestamp: stamp.date, timestampKnown: stamp.known))
             }
             scheduleAgyFeedFlush(id, acp: acp)
 
@@ -1019,7 +1117,8 @@ extension Coordinator {
                idx == acp.feedItems.count - 1 {
                 acp.feedItems[idx].text += text
             } else {
-                let item = AgentFeedItem(kind: .thought, text: text, title: "Thinking")
+                let stamp = Self.resolveAgyUpdateTimestamp(update, replayingHistory: acp.replayingHistory)
+                let item = AgentFeedItem(kind: .thought, text: text, title: "Thinking", timestamp: stamp.date, timestampKnown: stamp.known)
                 acp.currentThoughtItemID = item.id
                 appendAgyFeedItem(acp, item)
             }
@@ -1040,7 +1139,8 @@ extension Coordinator {
             if sameBlock, let idx = acp.feedItems.indices.last {
                 acp.feedItems[idx].text += text
             } else {
-                let item = AgentFeedItem(kind: .assistant, text: text)
+                let stamp = Self.resolveAgyUpdateTimestamp(update, replayingHistory: acp.replayingHistory)
+                let item = AgentFeedItem(kind: .assistant, text: text, timestamp: stamp.date, timestampKnown: stamp.known)
                 acp.currentAssistantItemID = item.id
                 acp.lastAssistantMessageID = msgID.isEmpty ? nil : msgID
                 if !acp.replayingHistory {
@@ -1083,10 +1183,31 @@ extension Coordinator {
                 if let index = state.sessions.firstIndex(where: { $0.id == id }) {
                     setContext(index, tokens: used)
                 }
-                if !acp.replayingHistory, acp.peakContextTokens >= 20_000, used > 0,
-                   Double(used) < Double(acp.peakContextTokens) * 0.55 {
+                guard !acp.replayingHistory else {
+                    acp.peakContextTokens = max(acp.peakContextTokens, used)
+                    return
+                }
+                if used > 0, let pending = acp.pendingCompaction {
+                    acp.pendingCompaction = nil
+                    acp.peakContextTokens = used
+                    if pending.previousTokens > 0, used < pending.previousTokens,
+                       let idx = acp.feedItems.lastIndex(where: { $0.id == pending.itemID }) {
+                        acp.feedItems[idx].subtitle = Self.formatCompactionSubtitle(
+                            previousTokens: pending.previousTokens,
+                            newTokens: used
+                        )
+                        flushAgyFeed(id, acp: acp)
+                    }
+                    return
+                }
+                let autoDrop = acp.peakContextTokens >= 20_000 && used > 0
+                    && Double(used) < Double(acp.peakContextTokens) * 0.55
+                let manualDrop = acp.expectingCompaction && acp.peakContextTokens > 0 && used > 0
+                    && Double(used) < Double(acp.peakContextTokens) * 0.85
+                if autoDrop || manualDrop {
                     let prev = acp.peakContextTokens
                     acp.peakContextTokens = used
+                    acp.expectingCompaction = false
                     noteAgyCompaction(id, acp: acp, previousTokens: prev, newTokens: used)
                 } else {
                     acp.peakContextTokens = max(acp.peakContextTokens, used)
@@ -1142,6 +1263,7 @@ extension Coordinator {
         let rawTitle = string(update["title"])
         let (title, subtitle) = Self.formatToolPresentation(name: name, args: args, fallbackTitle: rawTitle)
         let extracted = Self.extractToolContent(update)
+        let stamp = Self.resolveAgyUpdateTimestamp(update, replayingHistory: acp.replayingHistory)
 
         if let fullOutput = extracted.fullOutput {
             acp.fullToolOutputs.store(fullOutput, for: itemID)
@@ -1152,6 +1274,8 @@ extension Coordinator {
 
         if let existingIdx = acp.feedItems.lastIndex(where: { $0.id == itemID }) {
             var item = acp.feedItems[existingIdx]
+            let effectiveName = !name.isEmpty ? name : item.text
+            let hasDiff = (extracted.diffNew ?? item.diffNew) != nil
             if item.text.isEmpty, !name.isEmpty { item.text = name }
             if (!name.isEmpty || !rawTitle.isEmpty), !title.isEmpty { item.title = title }
             if !subtitle.isEmpty { item.subtitle = subtitle }
@@ -1165,8 +1289,16 @@ extension Coordinator {
             if let outputTruncated = extracted.outputTruncated { item.outputTruncated = outputTruncated }
             if let outputTotalChars = extracted.outputTotalChars { item.outputTotalChars = outputTotalChars }
             if let outputFileBytes = extracted.outputFileBytes { item.outputFileBytes = outputFileBytes }
+            if !args.isEmpty, let formattedArgs = Self.formatToolArguments(args, toolName: effectiveName, hasDiff: hasDiff) {
+                item.arguments = formattedArgs
+            }
+            if !item.hasKnownTimestamp, let parsed = Self.parseAgyUpdateTimestamp(update) {
+                item.timestamp = parsed
+                item.timestampKnown = true
+            }
             acp.feedItems[existingIdx] = item
         } else {
+            let formattedArgs = Self.formatToolArguments(args, toolName: name, hasDiff: extracted.diffNew != nil)
             let item = AgentFeedItem(
                 id: itemID,
                 kind: isBackground ? .background : .tool,
@@ -1182,7 +1314,10 @@ extension Coordinator {
                 outputFile: extracted.outputFile,
                 outputTruncated: extracted.outputTruncated,
                 outputTotalChars: extracted.outputTotalChars,
-                outputFileBytes: extracted.outputFileBytes
+                outputFileBytes: extracted.outputFileBytes,
+                arguments: formattedArgs,
+                timestamp: stamp.date,
+                timestampKnown: stamp.known
             )
             appendAgyFeedItem(acp, item)
         }
@@ -1210,18 +1345,33 @@ extension Coordinator {
     private func noteAgyCompaction(_ id: String, acp: AgyACPSession, previousTokens: Int, newTokens: Int?) {
         if let index = state.sessions.firstIndex(where: { $0.id == id }) {
             let threadID = state.sessions[index].threadID
-            invalidateApplicationContext(index, threadID: threadID, cause: .compacted)
             forgetDeliveredContext(threadID: threadID)
             forgetContext(index)
         }
         let subtitle: String?
-        if let newTokens, previousTokens > 0 {
-            subtitle = "\(previousTokens / 1000)k → \(newTokens / 1000)k tokens"
+        if let newTokens {
+            subtitle = Self.formatCompactionSubtitle(previousTokens: previousTokens, newTokens: newTokens)
         } else {
             subtitle = nil
         }
-        appendAgyFeedItem(acp, AgentFeedItem(kind: .compaction, title: "Context compacted", subtitle: subtitle))
+        let item = AgentFeedItem(kind: .compaction, title: "Context compacted", subtitle: subtitle, timestampKnown: true)
+        if let newTokens {
+            acp.pendingCompaction = nil
+            acp.peakContextTokens = newTokens
+        } else {
+            acp.pendingCompaction = AgyACPSession.PendingCompaction(itemID: item.id, previousTokens: previousTokens)
+            acp.peakContextTokens = 0
+        }
+        appendAgyFeedItem(acp, item)
         flushAgyFeed(id, acp: acp)
+    }
+
+    nonisolated static func formatCompactionSubtitle(previousTokens: Int, newTokens: Int) -> String? {
+        guard previousTokens > 0, newTokens > 0 else { return nil }
+        if previousTokens >= 1_000, newTokens >= 1_000 {
+            return "\(previousTokens / 1_000)k → \(newTokens / 1_000)k tokens"
+        }
+        return "\(previousTokens) → \(newTokens) tokens"
     }
 
     // MARK: - Native Permission Handling & Approval Rules
@@ -1251,7 +1401,7 @@ extension Coordinator {
                 replySelected(allowOptionID)
             } else {
                 replySelected(denyOptionID)
-                appendAgyFeedItem(acp, AgentFeedItem(kind: .status, text: "Blocked \(toolName) in read-only mode.", title: "Read-only guard"))
+                appendAgyFeedItem(acp, AgentFeedItem(kind: .status, text: "Blocked \(toolName) in read-only mode.", title: "Read-only guard", timestampKnown: true))
                 scheduleAgyFeedFlush(id, acp: acp)
             }
             return
@@ -1651,11 +1801,165 @@ extension Coordinator {
         }
     }
 
-    private static func prettyJSON(_ value: Any) -> String? {
+    private nonisolated static func prettyJSON(_ value: Any) -> String? {
         guard JSONSerialization.isValidJSONObject(value),
-              let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
               let str = String(data: data, encoding: .utf8), !str.isEmpty else { return nil }
         return str
+    }
+
+    /// Parses an optional protocol-supplied timestamp from an ACP `session/update` payload.
+    /// Returns `nil` when absent (standard `agy acp` `session/load` replays omit timestamps).
+    package nonisolated static func parseAgyUpdateTimestamp(_ update: Object) -> Date? {
+        let meta = object(update["_meta"])
+        let candidates: [Any?] = [
+            update["timestamp"],
+            update["createdAt"],
+            update["created_at"],
+            meta["timestamp"],
+            object(meta["antigravity"])["timestamp"]
+        ]
+        for raw in candidates {
+            guard let raw else { continue }
+            if let str = raw as? String, !str.isEmpty {
+                let frac = ISO8601DateFormatter()
+                frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let d = frac.date(from: str) { return d }
+                if let d = ISO8601DateFormatter().date(from: str) { return d }
+            } else {
+                let val = HostAPI.JSONValue(any: raw)
+                if case .number(let n) = val, n > 1_000_000_000 {
+                    // Accept Unix seconds (~1e9) or milliseconds (~1e12).
+                    let seconds = n > 1_000_000_000_000 ? n / 1000.0 : n
+                    return Date(timeIntervalSince1970: seconds)
+                }
+            }
+        }
+        return nil
+    }
+
+    package nonisolated static func resolveAgyUpdateTimestamp(_ update: Object, replayingHistory: Bool, now: Date = Date()) -> (date: Date, known: Bool) {
+        if let parsed = parseAgyUpdateTimestamp(update) {
+            return (parsed, true)
+        }
+        if replayingHistory {
+            return (now, false)
+        }
+        return (now, true)
+    }
+
+    private nonisolated static let agyPreferredArgOrder: [String] = [
+        "CommandLine", "toolSummary", "BypassSandbox", "WaitMsBeforeAsync", "NotificationTimeoutSeconds", "IsDaemon",
+        "Path", "TargetFile", "AbsolutePath", "StartLine", "EndLine", "ByteOffset", "Overwrite", "Append",
+        "ServerName", "ToolName", "Arguments",
+        "query", "domain",
+        "Role", "TypeName", "Model", "Workspace", "Prompt",
+        "Action", "TaskId", "Input",
+        "DurationSeconds", "CronExpression", "MaxIterations", "TimerCondition", "ExactTiming"
+    ]
+
+    private nonisolated static let agyEditBodyArgKeys: Set<String> = [
+        "Content", "Target", "Replacement", "oldText", "newText", "Edits"
+    ]
+
+    private nonisolated static let agySingleArgLimit = 3_500
+
+    /// Formats ACP tool call `args` / `rawInput` into a readable, bounded representation suitable
+    /// for feed snapshots and `⌘F` search. Returns `nil` when `args` is empty so argumentless
+    /// tools are never falsely marked expandable.
+    package nonisolated static func formatToolArguments(_ args: Object, toolName: String, hasDiff: Bool = false) -> String? {
+        guard !args.isEmpty else { return nil }
+        let isEditTool = toolName == "edit_file" || toolName == "write_file" || hasDiff
+        let rank: [String: Int] = Dictionary(uniqueKeysWithValues: agyPreferredArgOrder.enumerated().map { ($0.element, $0.offset) })
+        let sortedKeys = args.keys.sorted { a, b in
+            let ra = rank[a] ?? Int.max
+            let rb = rank[b] ?? Int.max
+            if ra != rb { return ra < rb }
+            return a < b
+        }
+
+        var lines: [String] = []
+        for key in sortedKeys {
+            guard let rawVal = args[key] else { continue }
+            let val = HostAPI.JSONValue(any: rawVal)
+            if case .null = val { continue }
+
+            // Avoid duplicating huge edit/write file bodies in snapshots (especially when a diff exists).
+            if isEditTool && agyEditBodyArgKeys.contains(key) {
+                if case .string(let text) = val {
+                    let threshold = hasDiff ? 200 : 500
+                    if text.count > threshold {
+                        let lineCount = text.split(separator: "\n", omittingEmptySubsequences: false).count
+                        let suffix = hasDiff ? " — shown in diff" : " omitted"
+                        lines.append("\(key): <\(FeedFormatting.formatCount(text.count)) chars, \(FeedFormatting.formatCount(lineCount)) line\(lineCount == 1 ? "" : "s")\(suffix)>")
+                        continue
+                    }
+                } else if case .array(let arr) = val, key == "Edits" {
+                    let serializedLen = prettyJSON(rawVal)?.count ?? 0
+                    let threshold = hasDiff ? 250 : 600
+                    if serializedLen > threshold {
+                        let suffix = hasDiff ? " — shown in diff" : ""
+                        lines.append("\(key): <\(arr.count) edit\(arr.count == 1 ? "" : "s"), \(FeedFormatting.formatCount(serializedLen)) chars\(suffix)>")
+                        continue
+                    }
+                }
+            }
+
+            switch val {
+            case .null:
+                continue
+            case .bool(let b):
+                lines.append("\(key): \(b ? "true" : "false")")
+            case .number(let n):
+                if n.rounded() == n && abs(n) < 1e15 {
+                    lines.append("\(key): \(Int(n))")
+                } else {
+                    lines.append("\(key): \(n)")
+                }
+            case .string(let rawStr):
+                let normalized = rawStr.replacingOccurrences(of: "\r\n", with: "\n")
+                let clipped: String
+                if normalized.count > agySingleArgLimit {
+                    clipped = String(normalized.prefix(agySingleArgLimit)) + "… (truncated, \(FeedFormatting.formatCount(normalized.count)) chars total)"
+                } else {
+                    clipped = normalized
+                }
+                if clipped.contains("\n") {
+                    let indented = clipped
+                        .split(separator: "\n", omittingEmptySubsequences: false)
+                        .map { "  " + $0 }
+                        .joined(separator: "\n")
+                    lines.append("\(key):\n\(indented)")
+                } else {
+                    lines.append("\(key): \(clipped)")
+                }
+            case .object(let dict):
+                if dict.isEmpty {
+                    lines.append("\(key): {}")
+                } else if let json = prettyJSON(rawVal) {
+                    let clipped = json.count > agySingleArgLimit
+                        ? String(json.prefix(agySingleArgLimit)) + "\n… (truncated, \(FeedFormatting.formatCount(json.count)) chars total)"
+                        : json
+                    lines.append("\(key): \(clipped)")
+                }
+            case .array(let arr):
+                if arr.isEmpty {
+                    lines.append("\(key): []")
+                } else if let json = prettyJSON(rawVal) {
+                    let clipped = json.count > agySingleArgLimit
+                        ? String(json.prefix(agySingleArgLimit)) + "\n… (truncated, \(FeedFormatting.formatCount(json.count)) chars total)"
+                        : json
+                    lines.append("\(key): \(clipped)")
+                }
+            }
+        }
+
+        let joined = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !joined.isEmpty else { return nil }
+        if joined.count > agyToolArgumentsLimit {
+            return String(joined.prefix(agyToolArgumentsLimit)) + "\n… (truncated, \(FeedFormatting.formatCount(joined.count)) chars total)"
+        }
+        return joined
     }
 
     package static func extractToolContent(_ update: Object) -> ExtractedToolContent {

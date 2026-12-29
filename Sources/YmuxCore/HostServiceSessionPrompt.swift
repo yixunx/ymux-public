@@ -16,7 +16,8 @@ import YmuxProtocol
         @MainActor init(_ model: Coordinator) {
             titles = Dictionary((model.state.goals ?? []).map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
             canStart = Dictionary(uniqueKeysWithValues: AgentProvider.allCases.map { ($0, model.canStartWork(provider: $0)) })
-            attention = Dictionary(model.attention.map { ($0.sessionID, $0.title) }, uniquingKeysWith: { a, _ in a })
+            // One that holds the agent up goes first, as in `requestTitle`.
+            attention = Dictionary((model.attention.filter(\.holdsAgent) + model.attention).map { ($0.sessionID, $0.title) }, uniquingKeysWith: { a, _ in a })
         }
     }
 

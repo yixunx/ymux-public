@@ -44,11 +44,11 @@ struct NextManagerPage: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    let managerApprovals = workspaceView.attention.filter { $0.sessionID == manager.id && $0.method == "agy/requestPermission" }
+                    let managerApprovals = workspaceView.attention.filter { $0.sessionID == manager.id && $0.card != nil }
                     if !managerApprovals.isEmpty {
                         VStack(spacing: 8) {
                             ForEach(managerApprovals) { req in
-                                ApprovalCardView(model: model, request: req, showViewAgent: false)
+                                AttentionView(model: model, request: req)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -474,11 +474,11 @@ struct NextQuickChatPage: View {
                                   apps: InlineAppPage.session(model, surface: .quickChat, entries: entries, draftKey: "quickChatComposerDraft", send: { _ = try await model.messageQuickChat($0) }))
                 Divider()
             }
-            let chatApprovals = chat.map { c in workspaceView.attention.filter { $0.sessionID == c.id && $0.method == "agy/requestPermission" } } ?? []
+            let chatApprovals = chat.map { c in workspaceView.attention.filter { $0.sessionID == c.id && $0.card != nil } } ?? []
             if !chatApprovals.isEmpty {
                 VStack(spacing: 8) {
                     ForEach(chatApprovals) { req in
-                        ApprovalCardView(model: model, request: req, showViewAgent: false)
+                        AttentionView(model: model, request: req)
                     }
                 }
                 .padding(.horizontal, 16)

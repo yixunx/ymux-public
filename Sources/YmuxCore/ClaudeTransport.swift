@@ -32,11 +32,6 @@ extension TerminalCLITransport {
     let lastEndedTurn = null;
     let checkpointing = false;
     let completing = false;
-    // The application context this conversation already holds. It is sent again
-    // only when it changes or the conversation loses it (/clear, compaction), so
-    // routine prompts carry just their message. ymux keeps a record of it, which
-    // restores it on reconnect.
-    let heldContext = null;
     // Texts of messages Claude Code has queued but not yet delivered.
     const queuedTexts = new Map();
     function pendingQueued() { return [...queuedTexts.values()].reduce((sum, n) => sum + n, 0); }
@@ -290,30 +285,17 @@ extension TerminalCLITransport {
       if (!match) return;
       try { await request($, 'hook-skipped', {threadId: await $.session.id(), event: match[1], by: (match[2] || match[3] || '').trim()}); } catch (_) {}
     }
-    let contextReceipt = 0, reportingContext = false;
+    let reportingContext = false;
     const contextReports = [];
-    function pendingContext(threadId, text, contextParts, compactedAt) {
-      if (heldContext?.threadId === threadId && compactedAt > heldContext.offeredAt) heldContext = null;
-      if (!text || (heldContext?.threadId === threadId && heldContext.text === text)) return null;
-      return {threadId, text, contextParts, offeredAt: Date.now()};
-    }
-    // Context that goes with one prompt and isn't part of what the conversation holds (the goal
-    // manager's waiting inbox), in a block of its own.
+    // Per-prompt transient context (e.g. goal manager waiting inbox) that isn't part of the
+    // session's stable system prompt (`--append-system-prompt-file`), in a block of its own.
     function contextBlock(text) { return text ? '\n\n<ymux-application-context>\n' + text + '\n</ymux-application-context>' : ''; }
-    function acceptContext(context, turnId) {
-      heldContext = context;
-      contextReports.push({...context, turnId, receipt: Date.now() + '.' + ++contextReceipt, sentAt: Date.now()});
-    }
-    async function reportContext($, closing = false) {
+    async function reportContext($) {
       if (reportingContext) return;
       reportingContext = true;
       try {
         while (contextReports.length) {
-          const report = contextReports[0];
-          // Usually turn.start supplies the ID. A skipped hook must not keep a confirmed send
-          // (or a later compaction) from reaching ymux.
-          if (!report.turnId && report.text !== null && !closing && Date.now() - report.sentAt < 2000) break;
-          await request($, 'context', report);
+          await request($, 'context', contextReports[0]);
           contextReports.shift();
         }
       } finally { reportingContext = false; }
@@ -337,6 +319,103 @@ extension TerminalCLITransport {
     const promptingToolDelay = 3000;
     // The server of the MCP question last asked; its Notification doesn't say.
     let elicitingServer = null;
+    // Approvals and questions that are open now, by call. ymux shows each one and may answer
+    // it while Claude Code shows its own dialog: whoever answers first counts.
+    const callInputs = new Map(), dialogs = new Map();
+    let dialogCount = 0;
+    function openDialog(call, fields) {
+      let dialog = dialogs.get(call);
+      // One call can ask more than once.
+      if (!dialog || !dialog.open) dialogs.set(call, dialog = {id: (typeof call === 'string' ? call : 'dialog') + '.' + Date.now() + '.' + ++dialogCount, open: true, fields: {}});
+      Object.assign(dialog.fields, fields);
+      return dialog;
+    }
+    // Dialogs that are over, by ID, until ymux knows: nothing else would take a subagent's from it.
+    const unclosed = new Set();
+    // Not awaited where a tool is about to run: ymux may be slow to answer.
+    async function closeDialog($, call) {
+      const dialog = dialogs.get(call);
+      if (!dialog) return;
+      dialogs.delete(call); dialog.open = false; unclosed.add(dialog.id);
+      await tellClosed($, dialog.id);
+    }
+    async function tellClosed($, id) {
+      try { await request($, 'attention-resolved', {dialogId: id}); unclosed.delete(id); }
+      catch (error) { if (!error.transport) unclosed.delete(id); }
+    }
+    // What a lost request should have told ymux, with the heartbeat.
+    async function resendDialogs($) {
+      for (const id of [...unclosed]) await tellClosed($, id);
+      for (const dialog of dialogs.values()) if (dialog.open && dialog.unsent) await showDialog($, dialog);
+    }
+    // The call an approval is for: PermissionRequest names only the tool, its input and the
+    // agent, and two subagents can ask for the same command at once. Each approval gets a call of
+    // its own, so an answer can't go to another one's. Where several calls fit, such as the same
+    // command twice at once, the approval isn't filed under a guess: starting that one would
+    // close a dialog another one waits for. It gets an object with the calls it may be for.
+    function callOf($, tool, input, agentId) {
+      const text = JSON.stringify(sorted(input)), asked = call => { const dialog = dialogs.get(call); return !!dialog && dialog.open && dialog.asked; };
+      // A call that runs already waits for no approval.
+      const same = [...callInputs].filter(([call, known]) => known.tool === tool && !letThrough.has(call)), exact = same.filter(([, known]) => JSON.stringify(sorted(known.input)) === text);
+      const mine = calls => calls.filter(([, known]) => known.agentId === agentId);
+      // The last two: an agent named otherwise in one of the events, and input that a hook changed.
+      const own = mine(exact), fitting = [own, exact, mine(same)].find(calls => calls.length) || [], call = fitting.length === 1 ? fitting[0][0] : null;
+      if (call !== null && own.length) {
+        // One call can ask more than once: its earlier approval was answered in the terminal.
+        for (const key of sharedDialogs(call)) if (key.calls.size === 1) closeDialog($, key);
+        if (asked(call)) closeDialog($, call);
+        return call;
+      }
+      return call !== null && !asked(call) ? call : {calls: new Set(fitting.map(([call]) => call))};
+    }
+    // The approvals that may be for this call.
+    function sharedDialogs(call) { return [...dialogs].filter(([key, dialog]) => key.calls && key.calls.has(call) && dialog.open).map(([key]) => key); }
+    // This call no longer waits. An approval that may be for several is over once none of them does.
+    async function settleCall($, call) {
+      const over = sharedDialogs(call).filter(key => { key.calls.delete(call); return !key.calls.size; });
+      await Promise.all([call, ...over].map(key => closeDialog($, key)));
+    }
+    function sorted(value) {
+      if (Array.isArray(value)) return value.map(sorted);
+      if (!value || typeof value !== 'object') return value;
+      return Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])]));
+    }
+    // Shows a dialog in ymux without waiting for an answer.
+    async function showDialog($, dialog) {
+      dialog.unsent = false;
+      try { await request($, 'dialog', {...dialog.fields, dialogId: dialog.id}); } catch (error) { dialog.unsent = !!error.transport; }
+    }
+    // Waits for ymux's answer to an open dialog; null once it's over another way. ymux holds each
+    // request for a while (Claude Code allows 30 s), and requests in flight don't use up the
+    // hook's 10 seconds. Only the first request, or one ymux asks for, carries the fields.
+    async function holdDialog($, dialog) {
+      let failures = 0, known = false;
+      while (dialog.open) {
+        let value;
+        try { value = await request($, 'dialog', {...(known ? {} : dialog.fields), dialogId: dialog.id, hold: true}); failures = 0; }
+        catch (error) { if (!error.transport || ++failures >= 3) return null; continue; }
+        if (value.closed) return null;
+        known = !value.unknown;
+        if (value.answer) return dialog.open ? value.answer : null;
+      }
+      return null;
+    }
+    // Answers AskUserQuestion from its own call, so it also works where a managed plugin sends
+    // classic events past this one. Returning closes Claude Code's dialog.
+    async function askUser($, e, next, call) {
+      const dialog = openDialog(call, {tool: e.tool, input: {questions: e.questions}, agentId: e.agentId, answerable: true});
+      const native = next(e);
+      const answered = holdDialog($, dialog).then(answer => answer && answer.answers ? answer : new Promise(() => {}));
+      const first = await Promise.race([native.then(result => ({result})), answered]);
+      if (!first.answers) return first.result;
+      native.catch(() => {});
+      const annotations = {};
+      for (const question of e.questions || []) {
+        const chosen = (question.options || []).find(option => option.label === first.answers[question.question]);
+        if (chosen && chosen.preview) annotations[question.question] = {preview: chosen.preview};
+      }
+      return {result: {questions: e.questions, answers: first.answers, ...(Object.keys(annotations).length ? {annotations} : {})}};
+    }
     // The latest running call of an MCP server's tools, as Claude Code names them.
     function serverTool(server) {
       const prefix = 'mcp__' + String(server || '').replace(/[^A-Za-z0-9_-]/g, '_') + '__';
@@ -488,6 +567,7 @@ extension TerminalCLITransport {
       try {
         await introduce($);
         try { await reportContext($); } catch (_) { /* Retried on the next poll; a stale record only resends. */ }
+        await resendDialogs($);
         await flushCompletions($);
         const threadId = await $.session.id(), mode = permissionMode, row = lastRow, settled = settledWork();
         const idle = !currentTurn && !submitting && !phonePrompts && !completing && !checkpointing && !completedTurns.length && !turnStarting() && !compacting;
@@ -555,14 +635,8 @@ extension TerminalCLITransport {
                   try { box = (await $.prompt.read()).text; } catch (_) {}
                   if (box !== '') throw new Error("There's text in the prompt box, or it can't be read; the prompt was not submitted");
                 }
-                const lastTurn = lastStartedTurn;
-                const threadId = await $.session.id();
-                let check = {};
-                try { check = await request($, 'context-check', {threadId}); } catch (_) {}
-                const context = pendingContext(threadId, command.context, command.contextParts, check.compactedAt);
-                const result = await $.prompt.submit({text: (command.human ? 'The user submitted through ymux:\n' : '') + command.text + contextBlock(context?.text) + contextBlock(command.promptContext)});
+                const result = await $.prompt.submit({text: (command.human ? 'The user submitted through ymux:\n' : '') + command.text + contextBlock(command.promptContext)});
                 if (result.drop) throw new Error(result.drop);
-                if (context) acceptContext(context, lastStartedTurn === lastTurn ? null : lastStartedTurn);
                 answer = {id: command.id, result: {turn: {id: lastStartedTurn}}};
               } else {
                 // The goal manager's Clear (#280): what /clear typed in the terminal does.
@@ -587,7 +661,7 @@ extension TerminalCLITransport {
     export function register(on) {
       on('session.start', async ($, e, next) => {
         const threadId = await $.session.id();
-        const value = await request($, 'ready', {threadId, features: ['quiesce', 'cronList', 'emptyPromptBox', 'verbatim']});
+        const value = await request($, 'ready', {threadId, features: ['quiesce', 'cronList', 'emptyPromptBox', 'verbatim', 'dialogs']});
         configuration = value.configuration;
         deniedCalls = new Set(value.deniedCalls || []);
         await noteRow($);
@@ -600,7 +674,6 @@ extension TerminalCLITransport {
             for (const reason of value.work.unknown) unknownWork.add(reason);
           } else unknownWork.add(unfollowed);
         }
-        heldContext = value.heldContext ? {threadId, text: value.heldContext, offeredAt: value.heldContextSince ?? Date.now()} : null;
         // All at once (#427): each register reconnects the plugin's MCP server with the tools so far
         // and waits for its tool to be listed, so registering one at a time made Claude Code redraw
         // the conversation's earlier ymux calls for seconds after a resume.
@@ -629,9 +702,7 @@ extension TerminalCLITransport {
             value = await request($, 'prompt', {threadId, text: e.text, origin: e.origin, isMeta: e.isMeta, turnId: e.turnId, pending: pendingQueued()});
             configuration = value.configuration;
           } catch (error) { if (person) throw error; }
-          const context = pendingContext(threadId, value.context, value.contextParts, value.compactedAt);
-          const result = await next({...e, context: [...(e.context || []), context?.text, value.promptContext].filter(Boolean)});
-          if (context && !result.drop) acceptContext(context, e.turnId ?? (lastStartedTurn === lastTurn ? null : lastStartedTurn));
+          const result = await next({...e, context: [...(e.context || []), value.promptContext].filter(Boolean)});
           entered = !result.drop;
           return result;
         } finally {
@@ -649,7 +720,6 @@ extension TerminalCLITransport {
         if ((e.text || '').startsWith('<bash-')) unknownWork.add('shell');
         const threadId = await $.session.id();
         await request($, 'event', {kind: 'started', threadId, turnId: e.turnId, text: e.text, startedBy: takeTurnStarter(e.text || ''), pending: pendingQueued(), row: await promptRow($)});
-        for (const report of contextReports) if (!report.turnId && report.text !== null && report.threadId === threadId) report.turnId = e.turnId;
         return next(e);
       });
       on('turn.step', async function* ($, e, next) {
@@ -671,6 +741,7 @@ extension TerminalCLITransport {
         if (pendingQueued()) expectTurn(turnDueDelay);
         // ymux clears the session's requests when the turn completes.
         sessionDialogOpen = false;
+        for (const [call, dialog] of dialogs) if (!dialog.fields.agentId) { dialog.open = false; dialogs.delete(call); }
         // Saved before any request: each can take 30 s when ymux doesn't answer (#384).
         const threadId = await $.session.id();
         const ended = {kind: 'completed', threadId, turnId: e.turnId, inputAck, answer: clipAnswer(e.answer || ''), aborted: e.isAborted, reason: e.reason, model: e.usage ? e.usage.model : '', previous: lastEndedTurn && lastEndedTurn.threadId === threadId ? lastEndedTurn.turnId : ''};
@@ -698,23 +769,26 @@ extension TerminalCLITransport {
       on('tool.call', async ($, e, next) => {
         const turnId = e.agentId === undefined ? currentTurn : null;
         if (!e.tool.startsWith('mcp__ymux__')) {
-          if (e.tool === 'AskUserQuestion') { try { await request($, 'attention', {tool: e.tool, title: 'Question'}); } catch (_) {} }
           await settleSessionDialog($);
           const call = e.tool_use_id || {};
-          runningTools.set(call, e.tool);
+          const {tool: _name, tool_use_id: _id, agentId: _loop, requestMeta: _request, ...input} = e;
+          runningTools.set(call, e.tool); callInputs.set(call, {tool: e.tool, input, agentId: e.agentId});
           let prompting = null;
           if (promptingTools.includes(e.tool)) {
             try { prompting = $.clock.after(promptingToolDelay, () => { if (runningTools.has(call)) raiseDialog($, e.tool, 'Approval needed'); }); } catch (_) {}
           }
           let result, notes = [];
           try {
-            result = await next(e);
+            result = e.tool === 'AskUserQuestion' ? await askUser($, e, next, call) : await next(e);
             // Subagents' calls count too: Claude Code lists their background work under the main loop.
             try { await trackToolResult($, e, result); } catch (_) { /* Sent again with the next change. */ }
             try { notes = [await noteDenial($, e, result)]; } catch (_) { /* The agent reports the denial in its own words. */ }
           } finally {
-            runningTools.delete(call); letThrough.delete(call);
+            runningTools.delete(call); callInputs.delete(call); letThrough.delete(call);
             if (prompting) { try { prompting.cancel(); } catch (_) {} }
+            await settleCall($, call);
+            // An approval no known call fits is over by the end of its agent's next call of the tool.
+            for (const [key, dialog] of [...dialogs]) if (key.calls && !key.calls.size && dialog.fields.tool === e.tool && dialog.fields.agentId === e.agentId) await closeDialog($, key);
             try { await request($, 'attention-resolved', {tool: e.tool}); } catch (_) {}
           }
           if (e.agentId === undefined && result && result.deny === undefined) {
@@ -745,18 +819,67 @@ extension TerminalCLITransport {
           }
         }
       }).catch(($, e, next) => next.called ? next(e) : ({deny: 'ymux could not return this tool result (' + (next.error ? next.error.kind + (next.error.message ? ': ' + next.error.message : '') : 'unknown') + '). The action may still have run; inspect the affected sessions before retrying.' + (['mcp__ymux__ymux_wait_for_updates', 'mcp__ymux__ymux_read_inbox'].includes(e.tool) ? ' No inbox message was lost: messages stay in your inbox until you acknowledge them, so read it again with ymux_read_inbox.' : '')}));
-      on('tool.run', async ($, e, next) => { if (runningTools.has(e.tool_use_id)) letThrough.add(e.tool_use_id); return next(e); });
-      on('classic.PermissionRequest', async ($, e, next) => {
-        try { await request($, 'attention', {tool: e.tool_name, title: 'Approval needed'}); } catch (_) {}
+      on('tool.run', async ($, e, next) => {
+        if (runningTools.has(e.tool_use_id)) letThrough.add(e.tool_use_id);
+        // Approved: a long command mustn't look like an open request.
+        settleCall($, e.tool_use_id);
         return next(e);
       });
+      on('classic.PermissionRequest', async ($, e, next) => {
+        // Its tool.call hook takes the answer.
+        if (e.tool_name === 'AskUserQuestion') return next(e);
+        const call = callOf($, e.tool_name, e.tool_input, e.agent_id), suggestions = e.permission_suggestions || [];
+        const dialog = openDialog(call, {tool: e.tool_name, input: e.tool_input, suggestions, agentId: e.agent_id, answerable: true});
+        dialog.asked = true;
+        // Another hook's decision, such as one from the person's settings, comes first.
+        const others = next(e);
+        const answer = await Promise.race([holdDialog($, dialog), others.then(result => result && result.decision ? null : new Promise(() => {}))]);
+        const result = await others;
+        const decided = result && result.decision;
+        if (!answer && !decided && dialog.open) {
+          // ymux stopped answering: the dialog stays for the terminal.
+          dialog.fields.answerable = false; showDialog($, dialog);
+          return result;
+        }
+        dialog.open = false;
+        // A call's own dialog closes when it starts or ends.
+        if (call.calls) closeDialog($, call);
+        if (!answer || decided) return result;
+        if (answer.decision === 'deny') return {...result, decision: {behavior: 'deny', message: 'The user denied this in ymux.'}};
+        const decision = {behavior: 'allow'};
+        if (answer.decision === 'allow_similar' && suggestions.length) decision.updatedPermissions = suggestions;
+        // Claude Code takes an approved plan only with its input.
+        if (e.tool_name === 'ExitPlanMode') decision.updatedInput = e.tool_input;
+        return {...result, decision};
+      }).catch(($, e, next) => {
+        const text = JSON.stringify(e.tool_input);
+        const dialog = [...dialogs.values()].filter(shown => shown.open && shown.asked && shown.fields.tool === e.tool_name && shown.fields.agentId === e.agent_id && JSON.stringify(shown.fields.input) === text).pop();
+        if (dialog) { dialog.fields.answerable = false; showDialog($, dialog); }
+        return next(e);
+      });
+      // Claude Code is drawing an approval: it names the call and says why it asks. This reaches
+      // ymux even where a managed plugin sends PermissionRequest past it; there only the terminal
+      // takes the answer. An older Claude Code doesn't know the event.
+      try {
+        on('ui.render', {component: 'Ask'}, async ($, e, next) => {
+          const {tool, input, tool_use_id: call, reason} = e.props, known = callInputs.get(call), shown = dialogs.get(call);
+          // Drawn again at every resize.
+          if (known && !sharedDialogs(call).length && (!shown || (shown.open && !shown.drawn))) {
+            const dialog = openDialog(call, {tool, input, reason, agentId: known.agentId});
+            dialog.drawn = true;
+            $.clock.after(1, async () => { if (dialog.open) await showDialog($, dialog); });
+          }
+          return next(e);
+        });
+      } catch (_) {}
       // Dialogs with no PermissionRequest of their own, such as computer-use's
       // app access or an MCP server's question, still notify (probed on 2.1.322).
       // The dialog is filed under the call it holds, so that call's end clears it.
       on('classic.Notification', async ($, e, next) => {
         const title = Object.prototype.hasOwnProperty.call(dialogNotifications, e.notification_type) ? dialogNotifications[e.notification_type] : null;
         const eliciting = /^elicitation_/.test(e.notification_type || '');
-        if (title) await raiseDialog($, (eliciting && serverTool(elicitingServer)) || blockedTool(), title);
+        // An approval ymux already shows notifies too.
+        if (title && (eliciting || !dialogs.size)) await raiseDialog($, (eliciting && serverTool(elicitingServer)) || blockedTool(), title);
         return next(e);
       });
       // Raising a request waits for the Notification: a question answered
@@ -836,7 +959,6 @@ extension TerminalCLITransport {
           const result = await next(e);
           const threadId = await $.session.id();
           contextReports.push({threadId, text: null, compactStartedAt, compactedAt: Date.now()});
-          heldContext = null;
           try { await reportContext($); } catch (_) {}
           return result;
         } finally { compacting--; }
@@ -854,7 +976,7 @@ extension TerminalCLITransport {
         }
       }).catch(($, e, next) => next(e));
       on('session.end', async ($, e, next) => {
-        try { await reportContext($, true); } catch (_) {}
+        try { await reportContext($); } catch (_) {}
         try { await flushCompletions($); } catch (_) {}
         if (e.reason === 'clear' && clearing) clearing.ended = true;
         else try { await request($, 'event', {kind: 'ended', reason: e.reason}); } catch (_) {}

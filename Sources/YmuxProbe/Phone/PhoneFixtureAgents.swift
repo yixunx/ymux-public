@@ -13,9 +13,10 @@ import YmuxCore
 
     static func remove(_ c: Coordinator) {
         let ids = Set((c.state.goals ?? []).filter { $0.title == goalTitle }.map(\.id))
-        c.state.sessions.removeAll { titles.contains($0.title) }
+        let agents = Set(c.state.sessions.filter { titles.contains($0.title) }.map(\.id))
+        c.state.sessions.removeAll { agents.contains($0.id) }
         c.state.goals?.removeAll { ids.contains($0.id) }
-        c.attention.removeAll { $0.id == "fixture-brush-approval" }
+        c.attention.removeAll { agents.contains($0.sessionID) }
         received = [:]
     }
 
@@ -42,11 +43,11 @@ import YmuxCore
         c.state.sessions += [lead] + workers
         c.markFixtureHibernated(colour.id)
         if let i = c.state.goals?.firstIndex(where: { $0.id == goal.id }) { c.state.goals?[i].managerID = lead.id }
-        c.addFixtureApproval(brush.id, key: "fixture-brush-approval")
         for s in [lead, primer, brush, old] {
             let title = s.title
             c.connectFixtureTerminalAgent(s.id, verbatim: title != "Old helper") { text in received[title, default: []].append(text) }
         }
+        c.askFixtureUser(brush.id, .command)
         try c.persist()
     }
 

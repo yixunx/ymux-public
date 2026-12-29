@@ -212,7 +212,13 @@ extension WorkspaceView {
     }
     /// What became of an item that's no longer in the queue (`InboxSession`).
     public func inboxOutcome(_ item: InboxItem, baseline: String?) -> InboxSession.Outcome {
-        if case .attention(let session, _) = item.kind {
+        if case .attention(let session, let id) = item.kind {
+            if id.hasPrefix(Coordinator.askedPrefix) {
+                // A remote host doesn't say how a question ended.
+                let asked = state.sessions.first { $0.id == session }?.askedQuestions?.first { Coordinator.askedID(session, $0) == id }
+                guard let asked else { return .closed }
+                if asked.questions.contains(where: { $0.outcome == .dismissed }) { return .dismissed }
+            }
             guard let goal = inboxPageGoal(session), goal.status == "done" else { return .answered }
             return goal.wasClosedByUser ? .goalDone : .closed
         }

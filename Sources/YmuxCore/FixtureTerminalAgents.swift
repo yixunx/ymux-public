@@ -44,8 +44,4 @@ import Foundation
         guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { return }
         state.sessions[i].hibernatedAt = Date()
     }
-    /// An approval the agent waits for, for a fixture's screens; nothing answers it.
-    public func addFixtureApproval(_ id: String, key: String) {
-        attention.append(Attention(id: key, wireID: 0, method: "item/commandExecution/requestApproval", params: [:], sessionID: id, generation: 0))
-    }
 }

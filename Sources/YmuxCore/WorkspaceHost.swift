@@ -197,6 +197,7 @@ public extension WorkspaceDiscussionActions {
     @discardableResult func promptSession(_ id: String, text: String, steers: Bool) async throws -> HostAPI.SessionPromptOutcome
     func loadSessionFeed(_ id: String) async
     func fullToolOutput(sessionID: String, itemID: String) -> String?
+    func fullToolOutputEntry(sessionID: String, itemID: String) -> (text: String, isComplete: Bool)?
     func openInNativeTUI(_ id: String) async throws
     func canArchiveSettledSession(_ s: Session) -> Bool
     func changeModel(_ id: String, to choice: ModelChoice) async throws
@@ -221,6 +222,9 @@ public extension WorkspaceDiscussionActions {
 /// What the coordinator's own functions default, filled in.
 public extension WorkspaceAgentActions {
     func fullToolOutput(sessionID: String, itemID: String) -> String? { nil }
+    func fullToolOutputEntry(sessionID: String, itemID: String) -> (text: String, isComplete: Bool)? {
+        fullToolOutput(sessionID: sessionID, itemID: itemID).map { ($0, true) }
+    }
     func send(_ id: String, text: String, caller: String = "human", expectedRevision: Int? = nil) async throws { try await send(id, text: text, caller: caller, expectedRevision: expectedRevision, title: nil) }
     @discardableResult func promptSession(_ id: String, text: String) async throws -> HostAPI.SessionPromptOutcome { try await promptSession(id, text: text, steers: true) }
     func createStandaloneSession(projectID: String, readOnly: Bool = false) async throws -> String { try await createStandaloneSession(projectID: projectID, readOnly: readOnly, modelChoice: nil) }
@@ -373,6 +377,9 @@ extension Coordinator: WorkspaceHost, WorkspaceClientHints, WorkspaceFeedback, W
     }
     public func fullToolOutput(sessionID: String, itemID: String) -> String? {
         agyFullToolOutput(sessionID: sessionID, itemID: itemID)
+    }
+    public func fullToolOutputEntry(sessionID: String, itemID: String) -> (text: String, isComplete: Bool)? {
+        agyFullToolOutputEntry(sessionID: sessionID, itemID: itemID)
     }
     public func openInNativeTUI(_ id: String) async throws { try await openAgyInNativeTUI(id) }
 }

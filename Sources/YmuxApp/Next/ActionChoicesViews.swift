@@ -95,12 +95,18 @@ struct ChoiceFlow: Layout {
         return CGSize(width: proposal.width ?? widest, height: y + row)
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, row: CGFloat = 0
+        var x = bounds.minX, y = bounds.minY, height: CGFloat = 0
+        var row: [(view: LayoutSubview, x: CGFloat, size: CGSize)] = []
+        // Centered in their row: a prominent button is taller than a plain one.
+        func place() {
+            for item in row { item.view.place(at: CGPoint(x: item.x, y: y + (height - item.size.height) / 2), proposal: ProposedViewSize(item.size)) }
+        }
         for view in subviews {
             let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-            if x > bounds.minX, x + size.width > bounds.maxX { x = bounds.minX; y += row + spacing; row = 0 }
-            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing; row = max(row, size.height)
+            if x > bounds.minX, x + size.width > bounds.maxX { place(); x = bounds.minX; y += height + spacing; height = 0; row = [] }
+            row.append((view, x, size))
+            x += size.width + spacing; height = max(height, size.height)
         }
+        place()
     }
 }

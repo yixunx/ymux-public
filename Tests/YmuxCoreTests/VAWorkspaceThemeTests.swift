@@ -128,6 +128,18 @@ final class VAWorkspaceThemeTests: XCTestCase {
         }
     }
 
+    func testEverforestLightSelectionStandsOutOnRowsAndTabs() {
+        let theme = WorkspaceTheme.everforestLight
+        let selection = theme.color(.selection)
+        for base in [theme.color(.sidebar), theme.surface, theme.raised, theme.background] {
+            XCTAssertGreaterThanOrEqual(WorkspaceTheme.contrast(selection, base), 1.15, "Selection \(selection) contrast on \(base)")
+            let distance = Self.deltaE2000(Self.lab(selection), Self.lab(base))
+            XCTAssertGreaterThanOrEqual(distance, 8, "Selection \(selection) ΔE00 on \(base)")
+        }
+        XCTAssertGreaterThan(WorkspaceTheme.contrast(theme.color(.text), selection), 7)
+        XCTAssertGreaterThanOrEqual(WorkspaceTheme.contrast(theme.color(.secondaryText), selection), 4.5)
+    }
+
     func testDimLightThemeLayersAndStatusesStayDistinct() {
         let roles: [WorkspaceTheme.Role] = [.attention, .working, .success, .danger, .unread]
         for theme in Self.dimLightFamilies.flatMap({ $0.dropFirst() }) {

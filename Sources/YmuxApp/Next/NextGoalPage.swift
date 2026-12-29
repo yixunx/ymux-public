@@ -139,11 +139,12 @@ struct NextGoalPage: View {
                         let _ = PerfMarks.mark("thread.begin")
                         let thread = NextThreadHTML.thread(model, goal: goal, entries: entries, discussion: discussion)
                         let _ = PerfMarks.mark("thread.end")
+                        let apps = InlineAppPage.goal(model, goalID: goalID, entries: discussion.visibleEntries)
                         let assets: URL? = model.goalLedgerURL(goalID)?.deletingLastPathComponent()
                         LedgerWebView(html: thread.html, patchable: (thread.head, thread.blocks), assetDirectory: assets, identity: goalID, entryCount: discussion.entryCount, opensAtBottom: true, revealNewEntry: discussion.lastAuthorID == "human", opensTallIncomingAtStart: true, scrollTarget: target, highlightScrollTarget: highlight,
                                       find: find, onFindEdge: moveFind, fetchAsset: (model as? RemoteHost).map { host in { path in await host.fetchAttachment(goalID: goalID, path: path) } }, onAttachmentError: { model.ui.errorMessage = $0 },
                                       onLink: { LocalLinks.openGoalLink($0, model: model, goalID: goalID) }, handle: workspace?.commands.discussion,
-                                      mentionHost: model, apps: InlineAppPage.goal(model, goalID: goalID, entries: entries), onChoice: answerChoice, onAction: handle)
+                                      mentionHost: model, apps: apps, onChoice: answerChoice, onAction: handle)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .keyboardRegion(.discussion)
                     }
@@ -365,14 +366,14 @@ struct NeedsYouPanel: View {
                 // Many questions or expanded actions scroll inside the panel instead of
                 // pushing the discussion off the page (#109).
                 let inputIDs = Set(inputs.filter { !leadWarning || $0.id != goal.managerID }.map(\.id))
-                let nativeApprovals = workspaceView.attention.filter { inputIDs.contains($0.sessionID) && $0.method == "agy/requestPermission" }
-                let nativeSessionIDs = Set(nativeApprovals.map(\.sessionID))
-                let panelMaxHeight = nativeApprovals.isEmpty ? layout.maxRowsHeight : max(layout.maxRowsHeight, min(360, pageHeight * 0.44))
+                let asked = workspaceView.attention.filter { inputIDs.contains($0.sessionID) }
+                let cards = asked.compactMap { request in request.card.map { (request: request, card: $0) } }
+                // What an agent asks that has no card gets a row that leads to its terminal.
+                let rowIDs = Set(asked.filter { $0.card == nil }.map(\.sessionID))
+                let panelMaxHeight = cards.isEmpty ? layout.maxRowsHeight : max(layout.maxRowsHeight, min(360, pageHeight * 0.44))
                 let rows = VStack(alignment: .leading, spacing: layout.rowSpacing) {
-                    ForEach(nativeApprovals) { request in
-                        ApprovalCardView(model: model, request: request, showViewAgent: true)
-                    }
-                    ForEach(inputs.filter { (!leadWarning || $0.id != goal.managerID) && !nativeSessionIDs.contains($0.id) }) { session in
+                    ForEach(cards, id: \.request.id) { item in ApprovalCardView(model: model, request: item.request, card: item.card) }
+                    ForEach(inputs.filter { inputIDs.contains($0.id) && rowIDs.contains($0.id) }) { session in
                         let agy = session.provider == .agy
                         let action = agy ? (workspaceView.claudeStartProblems[session.id] == nil ? " needs tool approval" : " disconnected from ymux") : " is asking a question"
                         row(icon: "bubble.left.and.exclamationmark.bubble.right", text: workspaceView.agentName(session) + action, context: nil, layout: layout) {

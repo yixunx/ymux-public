@@ -33,7 +33,7 @@ enum PiCatalog {
     }
     /// A bounded, noninteractive CLI query. stderr is deliberately not returned: extensions
     /// and auth commands can log sensitive configuration there.
-    static func query(executable: String, arguments: [String], input: String? = nil, environment: [String: String], cli: String = "pi", until: ((String) -> Bool)? = nil) throws -> String {
+    static func query(executable: String, arguments: [String], input: String? = nil, environment: [String: String], cli: String = "pi", timeout: TimeInterval = 45, until: ((String) -> Bool)? = nil) throws -> String {
         let process = Process(), output = Pipe(), stdin = Pipe()
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
         process.environment = environment; process.currentDirectoryURL = FileManager.default.temporaryDirectory
@@ -42,7 +42,7 @@ enum PiCatalog {
         try process.run()
         defer { try? stdin.fileHandleForWriting.close(); if process.isRunning { process.terminate() }; try? output.fileHandleForReading.close() }
         if let input { try stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8)) } else { try? stdin.fileHandleForWriting.close() }
-        var bytes = Data(); let deadline = Date().addingTimeInterval(45)
+        var bytes = Data(); let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             var fd = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
             if poll(&fd, 1, 100) > 0 {

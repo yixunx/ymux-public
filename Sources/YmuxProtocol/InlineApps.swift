@@ -111,8 +111,31 @@ public enum InlineApp {
         case app(index: Int, block: Block?)
     }
 
-    /// Whether `markdown` may hold a block: a cheap check before parsing.
-    public static func mayContainBlock(_ markdown: String) -> Bool { markdown.contains(language) }
+    private static let languageUTF8 = Array(language.utf8)
+
+    /// Whether `markdown` may hold a block: a cheap ASCII UTF-8 byte scan before parsing.
+    public static func mayContainBlock(_ markdown: String) -> Bool {
+        let needle = languageUTF8
+        let needleCount = needle.count
+        guard needleCount > 0 else { return false }
+        var copy = markdown
+        return copy.withUTF8 { bytes in
+            let count = bytes.count
+            guard count >= needleCount else { return false }
+            let first = needle[0]
+            let lastStart = count - needleCount
+            var i = 0
+            while i <= lastStart {
+                if bytes[i] == first {
+                    var j = 1
+                    while j < needleCount && bytes[i + j] == needle[j] { j += 1 }
+                    if j == needleCount { return true }
+                }
+                i += 1
+            }
+            return false
+        }
+    }
 
     private static func lines(_ markdown: String) -> [String] {
         markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")

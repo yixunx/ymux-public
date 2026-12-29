@@ -539,8 +539,10 @@ public struct HostCaller: Sendable, Equatable {
         // #396: the goal's agents, for its page; done goals have none at work.
         if goal.status != "done", !withheldFeatures.contains(HostAPI.Feature.sessionPrompt.rawValue) { summary.agents = agentStatuses(goal, agents ?? AgentContext(model)) }
         if goal.status != "done", !withheldFeatures.contains(HostAPI.Feature.nativeApprovals.rawValue) {
-            let approvals = wirePendingApprovals(goal)
+            let requests = wirePendingRequests(goal)
+            let approvals = requests.filter(\.isPlain), others = requests.filter { !$0.isPlain }
             if !approvals.isEmpty { summary.pendingApprovals = approvals }
+            if !others.isEmpty { summary.pendingRequests = others }
         }
         summary.busy = s.background ? s.busy : nil
         summary.backgroundProblem = s.backgroundProblem
@@ -1088,51 +1090,43 @@ public struct HostCaller: Sendable, Equatable {
         return HostAPI.CommandResult(outcome: "interrupted", duplicate: false)
     }
 
-    /// Builds provider-agnostic native approval items for any agent belonging to `goal` (v1 iPhone & v2).
-    private func wirePendingApprovals(_ goal: Goal) -> [HostAPI.PendingApproval] {
+    /// The goal's agents' open requests as cards, for the iPhone. One without a card stays a status only.
+    private func wirePendingRequests(_ goal: Goal) -> [HostAPI.PendingApproval] {
         let inputIDs = Set(model.view.goalInputSessions(goal).map(\.id))
         guard !inputIDs.isEmpty else { return [] }
-        return model.attention.compactMap { req in
-            guard inputIDs.contains(req.sessionID), req.method == "agy/requestPermission" else { return nil }
-            let agentName = model.view.session(req.sessionID).map { model.view.agentName($0) } ?? "Agent"
-            let rawOptions = (req.params["options"] as? [Object] ?? []).map { opt in
-                HostAPI.PendingApproval.Option(
-                    id: string(opt["id"]),
-                    label: string(opt["label"]),
-                    style: string(opt["style"]).isEmpty ? "secondary" : string(opt["style"])
-                )
-            }
-            let rawSuggestions = (req.params["suggestions"] as? [Object] ?? []).map { sug in
-                HostAPI.PendingApproval.RuleSuggestion(
-                    id: string(sug["id"]),
-                    label: string(sug["label"]),
-                    pattern: string(sug["pattern"])
-                )
-            }
-            let cmd = string(req.params["command"])
-            let path = string(req.params["path"])
-            let reason = string(req.params["reason"])
-            let warning = string(req.params["chainedWarning"])
-            return HostAPI.PendingApproval(
-                id: req.id,
-                sessionID: req.sessionID,
-                agentName: agentName,
-                method: req.method,
-                title: string(req.params["toolTitle"]).isEmpty ? req.title : string(req.params["toolTitle"]),
-                detail: string(req.params["tool"]),
-                command: cmd.isEmpty ? nil : cmd,
-                path: path.isEmpty ? nil : path,
-                bypassSandbox: req.params["bypassSandbox"] as? Bool,
-                reason: reason.isEmpty ? nil : reason,
-                supportsRuleBuilder: req.params["supportsRuleBuilder"] as? Bool,
-                suggestions: rawSuggestions.isEmpty ? nil : rawSuggestions,
-                chainedWarning: warning.isEmpty ? nil : warning,
-                options: rawOptions.isEmpty ? [
-                    .init(id: "allow_once", label: "Allow once", style: "primary"),
-                    .init(id: "deny", label: "Deny", style: "destructive")
-                ] : rawOptions
-            )
+        return model.attention.compactMap { request in
+            guard inputIDs.contains(request.sessionID), let card = request.card else { return nil }
+            let session = model.view.session(request.sessionID)
+            return Self.wire(card, request: request, agentName: session.map { model.view.agentName($0) } ?? "Agent", workspace: session?.workspace ?? "")
         }
+    }
+    static func wire(_ card: AgentRequestCard, request: Attention, agentName: String, workspace: String) -> HostAPI.PendingApproval {
+        func shortened(_ path: String) -> String { !workspace.isEmpty && path.hasPrefix(workspace + "/") ? String(path.dropFirst(workspace.count + 1)) : path }
+        // Goal summaries go to every client whole, so a phone gets enough of a diff to decide, not all of it.
+        var left = 6000
+        let listed = 100
+        var changes = card.changes.prefix(listed).map { change in
+            let diff = AgentRequestCard.clip(change.diff, max(left, 0))
+            left -= diff.count
+            return HostAPI.PendingApproval.Change(path: shortened(change.path) + (change.movedTo.map { " → " + shortened($0) } ?? ""), kind: change.kind, diff: diff)
+        }
+        if card.changes.count > listed { changes.append(.init(path: "and \(card.changes.count - listed) more files", kind: "update", diff: "")) }
+        let files = changes.map(\.path).joined(separator: "\n")
+        var wire = HostAPI.PendingApproval(
+            id: request.id, sessionID: request.sessionID, agentName: agentName, method: request.method, title: card.title,
+            detail: [card.target, card.detail ?? (files.isEmpty ? nil : files)].compactMap { $0 }.joined(separator: "\n"),
+            command: card.command.map { AgentRequestCard.clip($0, 4000) }, path: card.path.map(shortened), bypassSandbox: card.bypassSandbox, reason: card.reason,
+            supportsRuleBuilder: card.supportsRuleBuilder,
+            suggestions: card.suggestions.isEmpty ? nil : card.suggestions.map { .init(id: $0.id, label: $0.label, pattern: $0.pattern) },
+            chainedWarning: card.chainedWarning, options: card.options.map { .init(id: $0.id, label: $0.label, style: $0.style, note: $0.note) })
+        wire.kind = card.kind.isEmpty ? nil : card.kind
+        wire.folder = card.folder == workspace ? nil : card.folder
+        wire.changes = changes.isEmpty ? nil : changes
+        wire.questions = card.questions.isEmpty ? nil : card.questions.map { question in
+            .init(id: question.id, text: question.text, choices: question.choices.map { .init(label: $0.label, detail: $0.detail.isEmpty ? nil : $0.detail) }, multiple: question.multiple, secret: question.secret)
+        }
+        wire.inTerminal = card.inTerminal ? true : nil
+        return wire
     }
 
     func send<Message: Encodable & Sendable>(_ message: Message) {

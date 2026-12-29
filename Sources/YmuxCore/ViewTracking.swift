@@ -377,10 +377,12 @@ public final class ViewTracking {
 
 extension Attention {
     /// Whether two lists hold the same requests. A request's content doesn't change
-    /// once it arrives; a new one has a new ID or generation.
+    /// once it arrives; a new one has a new ID or generation. Only questions that Codex
+    /// doesn't wait for can be answered one by one.
     static func same(_ a: [Attention], _ b: [Attention]) -> Bool {
         a.count == b.count && zip(a, b).allSatisfy { x, y in
             x.id == y.id && x.generation == y.generation && x.sessionID == y.sessionID && x.method == y.method && x.receivedAt == y.receivedAt
+                && (x.method != codexAsked || jsonText(x.params) == jsonText(y.params))
         }
     }
 }

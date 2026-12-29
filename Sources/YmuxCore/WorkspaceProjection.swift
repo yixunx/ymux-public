@@ -490,7 +490,7 @@ public struct SidebarReview: Equatable, Identifiable, Sendable {
         let ordered = view.orderedGoals
         // This host's own groups hold its goals by ID (`SidebarOrder.key` with no host).
         let grouped = grouped ?? Set((view.state.goalGroups ?? []).flatMap(\.goals).filter { !SidebarOrder.isRemote($0) })
-        let attentionIDs = Set(view.attention.map(\.sessionID))
+        let attentionIDs = Set(view.attention.map(\.sessionID)), heldUpIDs = Set(view.attention.filter(\.holdsAgent).map(\.sessionID))
         let sessionIDs = Set(view.state.sessions.map(\.id))
         var goals: [String: GoalSummary] = [:]
         var children: [String: [String]] = [:]
@@ -516,7 +516,7 @@ public struct SidebarReview: Equatable, Identifiable, Sendable {
                 let open = family.filter { $0.status != "done" && $0.localTasks != nil }.flatMap { $0.localTasks! }
                 count = actions + seen.count + open.filter { $0.state == .pending }.count
                 running = goal.status != "done" && sessions.contains { !$0.archived && ($0.activeTurn != nil || view.waitingSessionIDs.contains($0.id) || view.hasBackgroundWork($0)) }
-                let working = sessions.contains { !$0.archived && $0.activity == "Running" && $0.activeTurn != nil && !attentionIDs.contains($0.id) }
+                let working = sessions.contains { !$0.archived && $0.activity == "Running" && $0.activeTurn != nil && !heldUpIDs.contains($0.id) }
                 busy = background && goal.status != "done" && (running || view.goalHasUndeliveredWork(family: family, sessions: sessions, recipients: recipients))
                 let state = view.goalWorkState(goal)
                 if goal.status == "done" { phase = .done }

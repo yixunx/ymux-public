@@ -135,10 +135,8 @@ actor ClaudeCompactionScanner {
     private func applyClaudeCompaction(_ index: Int, record: inout ClaudeCompactionState, milliseconds: Double) {
         guard milliseconds > (record.compactedAt ?? 0) else { return }
         record.compactedAt = milliseconds
-        if record.heldSince.map({ $0 < milliseconds }) ?? true {
-            invalidateApplicationContext(index, threadID: record.threadID, cause: .compacted)
-            if state.sessions[index].claudeHeldContext?.threadID == record.threadID { state.sessions[index].claudeHeldContext = nil }
-        }
+        // Stable application context lives in Claude's system prompt (`--append-system-prompt-file`)
+        // and survives compaction; only per-conversation delivered reads/seen markers reset (#522).
         forgetDeliveredContext(threadID: record.threadID)
         forgetContext(index)
     }

@@ -84,7 +84,7 @@ struct SentApplicationContext {
     /// Called after delivery confirmation. The provider's policy/held-context cache is independent
     /// of this history: observing, losing or restoring a receipt never tells a provider to send.
     func noteApplicationContext(_ index: Int, threadID: String, sent: SentApplicationContext, turnID: String?,
-                                receipt: String? = nil, viaTurn: Bool = true, didSend: Bool = true,
+                                receipt: String? = nil, viaTurn: Bool = false, didSend: Bool = true,
                                 lostOnRestart: Bool = false, now: Date = Date()) {
         let session = state.sessions[index]
         guard !threadID.isEmpty, session.threadID == threadID, observesApplicationContext(session) else { return }

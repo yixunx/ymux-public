@@ -824,6 +824,21 @@ import Combine
         try await host.answer(request, response: ["decision": "accept"])
         await eventually("answered") { host.queue.isEmpty }
         XCTAssertEqual(failures, [], "a request already answered elsewhere isn't an error")
+        // The card shows why the host refused an answer, so it isn't told a second time.
+        s.c.attention = [Attention(id: "pi", wireID: "pi", method: "pi/requestApproval", params: [:], sessionID: s.lead.id, generation: 0)]
+        do { try await host.answer(s.c.attention[0], response: ["decision": "accept"]); XCTFail("The host refused it") }
+        catch { XCTAssertTrue(error.localizedDescription.hasSuffix(": Answer in the agent's terminal"), error.localizedDescription) }
+        XCTAssertEqual(failures, [])
+    }
+    /// An answer waits for the connection; taken off the list, its card says so.
+    func testAnAnswerWaitsForTheConnection() async throws {
+        let s = try fixture(), host = remote(s, Link())
+        let request = Attention(id: "a", wireID: "a", method: "item/commandExecution/requestApproval", params: [:], sessionID: s.lead.id, generation: 0)
+        let answer = Task { try await host.answer(request, response: ["decision": "accept"]) }
+        await eventually("queued") { host.queue.count == 1 }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        host.removeQueued(try XCTUnwrap(host.queue.first).requestID)
+        do { try await answer.value; XCTFail("It wasn't sent") } catch { XCTAssertEqual(error.localizedDescription, "Your answer was removed from the waiting list") }
     }
 
     /// #277: as on this Mac (#158), a done remote goal's lead doesn't attach its terminal

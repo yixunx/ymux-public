@@ -34,7 +34,8 @@ public struct SessionPromptUnsupported: LocalizedError {
     /// being at work isn't a reason: its CLI deals with that, as with typed text.
     public func sessionPromptBlocker(_ s: Session) -> String? { sessionPromptBlocker(s, canStart: canStartWork(provider: s.provider)) }
     /// `canStart`: `canStartWork(provider:)`, which looks for the CLI on disk, so a list asks once per provider.
-    func sessionPromptBlocker(_ s: Session, canStart: Bool) -> String? {
+    /// `answering`: for the answer that itself counts as being handed over.
+    func sessionPromptBlocker(_ s: Session, canStart: Bool, answering: Bool = false) -> String? {
         if let failure = agyACPSessions[s.id]?.failure { return failure }
         if s.isHistoryOnly { return "It's a saved conversation, not a running agent." }
         if s.archived { return "It's archived." }
@@ -54,7 +55,7 @@ public struct SessionPromptUnsupported: LocalizedError {
         }
         if !client.connected { return "ymux on your Mac isn't connected to Codex." }
         if s.threadID.isEmpty { return "It hasn't started yet." }
-        if inFlight.contains(s.id) { return "ymux is handing it something right now; send it in a moment." }
+        if inFlight.contains(s.id), !answering { return "ymux is handing it something right now; send it in a moment." }
         return nil
     }
 
@@ -62,11 +63,15 @@ public struct SessionPromptUnsupported: LocalizedError {
     /// the reason (Claude Code's own words when it refused, for example a text that starts with `/`).
     /// `steers: false` throws `SessionTurnRunning` rather than add the text to a running Codex turn.
     public func promptSession(_ id: String, text: String, steers: Bool = true) async throws -> HostAPI.SessionPromptOutcome {
+        try await promptSession(id, text: text, steers: steers) {}
+    }
+    /// `answering`: the text answers a question of Codex's and `beforeCodex` throws when it's out of date by the time it would go to Codex.
+    func promptSession(_ id: String, text: String, steers: Bool = true, answering: Bool = false, beforeCodex: @MainActor () throws -> Void) async throws -> HostAPI.SessionPromptOutcome {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw YmuxError.message("Type something to send") }
         guard text.count <= 32000 else { throw YmuxError.message("A prompt can have at most 32000 characters") }
         try ensureSessionNotMoving(id)
         guard let s = state.sessions.first(where: { $0.id == id }) else { throw YmuxError.message("Unknown session") }
-        if let blocker = sessionPromptBlocker(s) { throw YmuxError.message(blocker) }
+        if let blocker = sessionPromptBlocker(s, canStart: canStartWork(provider: s.provider), answering: answering) { throw YmuxError.message(blocker) }
         // A key typed at a hibernated agent's terminal resumes it (#390); here the text then goes in.
         try await wake(id, for: .user)
         guard let current = state.sessions.first(where: { $0.id == id }), !current.archived else { throw YmuxError.message("Unknown session") }
@@ -84,11 +89,12 @@ public struct SessionPromptUnsupported: LocalizedError {
             }
             outcome = result["queued"] as? Bool == true ? .queued : result["steered"] as? Bool == true ? .steered : .started
         } else {
-            if let blocker = sessionPromptBlocker(current) { throw YmuxError.message(blocker) }
+            if let blocker = sessionPromptBlocker(current, canStart: canStartWork(provider: current.provider), answering: answering) { throw YmuxError.message(blocker) }
             // Launch didn't resume this finished goal's thread (#210).
             if deferredThreads.contains(id) { try await refresh(id) }
             guard let session = state.sessions.first(where: { $0.id == id }) else { throw YmuxError.message("Unknown session") }
             guard steers || session.activeTurn == nil else { throw SessionTurnRunning() }
+            try beforeCodex()
             let input: [Object] = [["type": "text", "text": text]]
             do {
                 if let turn = session.activeTurn {
@@ -105,7 +111,8 @@ public struct SessionPromptUnsupported: LocalizedError {
         }
         // As a prompt typed at its terminal: it's the agent's instruction now, and a wait for messages ends.
         if let i = state.sessions.firstIndex(where: { $0.id == id }) {
-            if state.sessions[i].intent != text { state.sessions[i].intent = text; state.sessions[i].revision += 1 }
+            let shown = CodexQuestionReply.shown(text)
+            if state.sessions[i].intent != shown { state.sessions[i].intent = shown; state.sessions[i].revision += 1 }
             try? persist("session.prompt")
         }
         finishInboxWait(id, reason: "New input received")

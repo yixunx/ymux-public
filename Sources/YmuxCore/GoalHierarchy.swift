@@ -178,6 +178,13 @@ extension WorkspaceView {
         let assigned = Set((state.goals ?? []).filter { $0.status != "done" }.flatMap { goalAssociatedSessions($0).map(\.id) })
         return state.sessions.filter { session in !session.archived && !assigned.contains(session.id) && attention.contains { $0.sessionID == session.id } }
     }
+    /// The part of the window that lists an agent's requests: its goal's Needs you, its own discussion (the goal
+    /// manager, quick chat), or only the agent panel (a side chat, an agent without an open goal).
+    public enum RequestPlace { case needsYou, discussion, panel }
+    public func requestPlace(_ session: Session) -> RequestPlace {
+        if session.isGoalManager || session.isQuickChat { return .discussion }
+        return (state.goals ?? []).contains { $0.status != "done" && goalAssociatedSessions($0).contains { $0.id == session.id } } ? .needsYou : .panel
+    }
     /// Whether the goal's family runs in the background (#279): its top-level goal has the flag.
     public func goalRunsInBackground(_ goal: Goal) -> Bool {
         let rootID = goalRootID(goal.id)

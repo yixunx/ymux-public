@@ -15,7 +15,7 @@ import YmuxProtocol
 
     static func thread(_ model: any WorkspaceHost, goal: Goal, entries: [GoalLedgerEntry], discussion: GoalDiscussion) -> Thread {
         let theme = model.view.state.settings.workspaceTheme
-        let context = Context(model: model, goal: goal, entries: entries)
+        let context = Context(model: model, goal: goal, entries: entries, visibleEntries: discussion.visibleEntries)
         let blocks = historyBlocks(discussion, threadID: goal.id) { block(context, $0) }
         return Thread(head: head(theme: theme, fontSize: model.view.state.settings.discussionTextSize, maxWidth: model.view.state.settings.discussionWidth), blocks: blocks)
     }
@@ -107,13 +107,20 @@ import YmuxProtocol
 
     /// Lookups shared by every entry of one render.
     @MainActor private final class Context {
-        let model: any WorkspaceHost, goal: Goal, entries: [GoalLedgerEntry]
-        init(model: any WorkspaceHost, goal: Goal, entries: [GoalLedgerEntry]) { self.model = model; self.goal = goal; self.entries = entries }
-        lazy var names = NextThreadHTML.authorNames(model.view, goal.id, entries)
-        lazy var actionHistory = entries.reduce(into: ActionChoiceHistory()) { history, entry in
-            let isReply = entry.authorID == "human" && entry.kind == "reply" && entry.deletedAt == nil
-            history.record(entryID: entry.id, actions: entry.actions, replyTo: isReply ? entry.quotedAction : nil, body: entry.body)
+        let model: any WorkspaceHost, goal: Goal, entries: [GoalLedgerEntry], visibleEntries: [GoalLedgerEntry]
+        init(model: any WorkspaceHost, goal: Goal, entries: [GoalLedgerEntry], visibleEntries: [GoalLedgerEntry]) {
+            self.model = model; self.goal = goal; self.entries = entries; self.visibleEntries = visibleEntries
         }
+        lazy var names = NextThreadHTML.authorNames(model.view, goal.id, visibleEntries)
+        lazy var actionHistory: ActionChoiceHistory = {
+            let goalID = goal.id
+            return model.view.derived("actionChoiceHistory", goalID) { view in
+                view.goalLedger(goalID).reduce(into: ActionChoiceHistory()) { history, entry in
+                    let isReply = entry.authorID == "human" && entry.kind == "reply" && entry.deletedAt == nil
+                    history.record(entryID: entry.id, actions: entry.actions, replyTo: isReply ? entry.quotedAction : nil, body: entry.body)
+                }
+            }
+        }()
     }
 
     private static func block(_ context: Context, _ entry: GoalLedgerEntry) -> DiscussionPatch.Block {
