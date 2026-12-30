@@ -310,4 +310,256 @@ final class AgentFeedScrollTests: XCTestCase {
         XCTAssertTrue(controller.isPinnedToBottom)
         XCTAssertEqual(scrollView.contentView.bounds.origin.y, 540, accuracy: 0.5)
     }
+
+    // MARK: - Tall Viewport Upward Scroll & Pinned/Unpinned Prepend
+
+    func testResolvePrependMathCoversPinnedShortViewportPinnedNearBottomAndUnpinned() {
+        // 1. Pinned short viewport (doc 600 < viewport 900) grows past viewport (doc 1600 -> bottomOriginY 700).
+        // Must unpin and step slightly above bottom so newly loaded earlier content is visible and streaming won't re-pin.
+        let shortBaseline = AgentFeedScrollState.PrependBaseline(
+            originY: 0,
+            docHeight: 600,
+            viewportHeight: 900,
+            scrollableHeight: 0,
+            isFlipped: true,
+            wasPinnedToBottom: true
+        )
+        let grownMetrics = FeedScrollMetrics(documentHeight: 1600, viewportHeight: 900, scrollOriginY: 0, isFlipped: true)
+        let resGrown = AgentFeedScrollState.resolvePrepend(baseline: shortBaseline, newMetrics: grownMetrics)
+        XCTAssertFalse(resGrown.isPinnedToBottom)
+        XCTAssertFalse(resGrown.stillFitsViewport)
+        XCTAssertEqual(resGrown.targetOriginY, 640, accuracy: 0.5)
+
+        // 2. Pinned short viewport grows (600 -> 800) but still fits inside viewport (900).
+        let stillShortMetrics = FeedScrollMetrics(documentHeight: 800, viewportHeight: 900, scrollOriginY: 0, isFlipped: true)
+        let resShort = AgentFeedScrollState.resolvePrepend(baseline: shortBaseline, newMetrics: stillShortMetrics)
+        XCTAssertTrue(resShort.isPinnedToBottom)
+        XCTAssertTrue(resShort.stillFitsViewport)
+        XCTAssertEqual(resShort.targetOriginY, 0, accuracy: 0.5)
+
+        // 3. Unpinned reader near top (originY 80, doc 1200 -> 1800) preserves exact anchor (680) without jumping.
+        let unpinnedBaseline = AgentFeedScrollState.PrependBaseline(
+            originY: 80,
+            docHeight: 1200,
+            viewportHeight: 900,
+            scrollableHeight: 300,
+            isFlipped: true,
+            wasPinnedToBottom: false
+        )
+        let unpinnedNew = FeedScrollMetrics(documentHeight: 1800, viewportHeight: 900, scrollOriginY: 80, isFlipped: true)
+        let resUnpinned = AgentFeedScrollState.resolvePrepend(baseline: unpinnedBaseline, newMetrics: unpinnedNew)
+        XCTAssertFalse(resUnpinned.isPinnedToBottom)
+        XCTAssertEqual(resUnpinned.targetOriginY, 680, accuracy: 0.5)
+
+        // 4. Unflipped coordinate system while pinned to bottom (bottomOriginY 0, topOriginY 700).
+        let unflippedBaseline = AgentFeedScrollState.PrependBaseline(
+            originY: 0,
+            docHeight: 600,
+            viewportHeight: 900,
+            scrollableHeight: 0,
+            isFlipped: false,
+            wasPinnedToBottom: true
+        )
+        let unflippedGrown = FeedScrollMetrics(documentHeight: 1600, viewportHeight: 900, scrollOriginY: 0, isFlipped: false)
+        let resUnflipped = AgentFeedScrollState.resolvePrepend(baseline: unflippedBaseline, newMetrics: unflippedGrown)
+        XCTAssertFalse(resUnflipped.isPinnedToBottom)
+        XCTAssertEqual(resUnflipped.targetOriginY, 60, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testUpwardScrollInTallViewportLoadsOlderUnpinsAndResistsStreamingUntilReattached() {
+        final class FlippedDocView: NSView {
+            override var isFlipped: Bool { true }
+        }
+
+        // Tall viewport (900pt) with short initial 9-block content (600pt -> scrollableHeight == 0).
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 460, height: 900))
+        scrollView.hasVerticalScroller = true
+        let docView = FlippedDocView(frame: NSRect(x: 0, y: 0, width: 460, height: 600))
+        scrollView.documentView = docView
+        scrollView.layoutSubtreeIfNeeded()
+
+        let controller = AgentFeedScrollController()
+        controller.attach(to: scrollView)
+        controller.hasMoreOlderContent = true
+
+        var loadCalls = 0
+        controller.onNearTop = {
+            loadCalls += 1
+        }
+
+        XCTAssertTrue(controller.isPinnedToBottom)
+
+        // Momentum, downward, horizontal, and tiny sub-threshold trackpad jitters must NOT trigger load.
+        controller.handleScrollWheelEvent(deltaY: 20, hasPreciseDeltas: true, momentumPhase: .changed)
+        controller.handleScrollWheelEvent(deltaY: -20, hasPreciseDeltas: true)
+        controller.handleScrollWheelEvent(deltaY: 4, deltaX: 12, hasPreciseDeltas: true)
+        controller.handleScrollWheelEvent(deltaY: 3, hasPreciseDeltas: true, phase: .began)
+        XCTAssertEqual(loadCalls, 0)
+
+        // Upward trackpad scroll crossing threshold triggers batch 1; content grows 600 -> 800 (still fits viewport).
+        controller.handleScrollWheelEvent(deltaY: 5, hasPreciseDeltas: true, phase: .changed)
+        XCTAssertEqual(loadCalls, 1)
+        docView.frame.size.height = 800
+        // Still fits viewport -> stays pinned (no spurious Latest pill) and origin remains 0.
+        XCTAssertTrue(controller.isPinnedToBottom)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 0, accuracy: 0.5)
+
+        // Second upward scroll (discrete mouse wheel) triggers batch 2; content grows 800 -> 1600 (> viewport 900).
+        controller.handleScrollWheelEvent(deltaY: 1, hasPreciseDeltas: false)
+        XCTAssertEqual(loadCalls, 2)
+        docView.frame.size.height = 1600
+
+        // Must unpin cleanly and reveal earlier content above original viewport without yanking to bottom (700).
+        XCTAssertFalse(controller.isPinnedToBottom)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 640, accuracy: 0.5)
+
+        // Drain main runloop to confirm any previously queued schedulePostLayoutPin does NOT yank back to bottom.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(controller.isPinnedToBottom)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 640, accuracy: 0.5)
+
+        // Incoming streaming text grows doc 1600 -> 1680 -> must remain unpinned at 640.
+        docView.frame.size.height = 1680
+        XCTAssertFalse(controller.isPinnedToBottom)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 640, accuracy: 0.5)
+
+        // Continuing to scroll near top (originY = 80) triggers batch 3 and preserves exact anchor (+500 -> 580).
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 80))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        XCTAssertEqual(loadCalls, 3)
+        docView.frame.size.height = 2180
+        XCTAssertFalse(controller.isPinnedToBottom)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 580, accuracy: 0.5)
+
+        // Clicking Latest re-pins to exact bottom (2180 - 900 = 1280) and resumes auto-follow.
+        controller.scrollToBottom(animated: false)
+        XCTAssertTrue(controller.isPinnedToBottom)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 1280, accuracy: 0.5)
+        docView.frame.size.height = 2240
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 1340, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testLoadEarlierButtonClickPreservesAnchorInBothPinnedAndUnpinnedStatesAndTwoPassLayout() {
+        final class FlippedDocView: NSView {
+            override var isFlipped: Bool { true }
+        }
+
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 460, height: 900))
+        scrollView.hasVerticalScroller = true
+        let docView = FlippedDocView(frame: NSRect(x: 0, y: 0, width: 460, height: 600))
+        scrollView.documentView = docView
+        scrollView.layoutSubtreeIfNeeded()
+
+        let controller = AgentFeedScrollController()
+        controller.attach(to: scrollView)
+        controller.hasMoreOlderContent = true
+
+        // 1. Click "Load earlier" while pinned with 2-pass layout: pass 1 (600 -> 880, <= 900), pass 2 (880 -> 1500, > 900).
+        controller.prepareForPrepend()
+        docView.frame.size.height = 880
+        XCTAssertTrue(controller.isPinnedToBottom)
+        docView.frame.size.height = 1500
+        XCTAssertFalse(controller.isPinnedToBottom)
+        // Bottom would be 600; stepped up by 60pt reveal to 540 so newly loaded messages show immediately.
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 540, accuracy: 0.5)
+
+        // 2. Scroll to originY = 150 (unpinned) and click "Load earlier" again -> exact anchor preserved (+400 -> 550).
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 150))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        XCTAssertFalse(controller.isPinnedToBottom)
+        controller.prepareForPrepend()
+        docView.frame.size.height = 1900
+        XCTAssertFalse(controller.isPinnedToBottom)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 550, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testScrollWheelHitTestingAndTinyScrollableRangeBelowDetachThreshold() throws {
+        final class FlippedDocView: NSView {
+            override var isFlipped: Bool { true }
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 900, height: 900),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 900))
+        window.contentView = container
+
+        // Right-pane feed scrollView sits at x: 450..900 with scrollableHeight == 8 (<= detachThreshold 14).
+        let scrollView = NSScrollView(frame: NSRect(x: 450, y: 0, width: 450, height: 900))
+        scrollView.hasVerticalScroller = true
+        let docView = FlippedDocView(frame: NSRect(x: 0, y: 0, width: 450, height: 908))
+        scrollView.documentView = docView
+        container.addSubview(scrollView)
+        scrollView.layoutSubtreeIfNeeded()
+
+        let controller = AgentFeedScrollController()
+        controller.attach(to: scrollView)
+        controller.hasMoreOlderContent = true
+
+        var loadCalls = 0
+        controller.onNearTop = { loadCalls += 1 }
+
+        // Scrollable range (8pt) cannot cross detachThreshold (14pt); upward scroll at top must still load older.
+        XCTAssertTrue(AgentFeedScrollState.shouldLoadOlderOnUpwardScroll(
+            metrics: FeedScrollMetrics(documentHeight: 908, viewportHeight: 900, scrollOriginY: 8)
+        ))
+        controller.handleScrollWheelEvent(deltaY: 16, hasPreciseDeltas: true)
+        XCTAssertEqual(loadCalls, 1)
+
+        // Verify real CGEvent -> NSEvent location check ignores events outside scrollView bounds.
+        docView.frame.size.height = 1700
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 0))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        let beforeOutside = loadCalls
+        if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 24, wheel2: 0, wheel3: 0) {
+            // Left half (x = 50) is outside right-pane scrollView (x = 450..900).
+            cg.location = CGPoint(x: window.frame.minX + 50, y: 200)
+            if let ev = NSEvent(cgEvent: cg) {
+                controller.handleScrollWheel(ev)
+            }
+        }
+        XCTAssertEqual(loadCalls, beforeOutside)
+    }
+
+    @MainActor
+    func testStalePrependTimeoutAndEndLiveScrollDuringPrependDoNotRepin() async {
+        final class FlippedDocView: NSView {
+            override var isFlipped: Bool { true }
+        }
+
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 460, height: 900))
+        scrollView.hasVerticalScroller = true
+        let docView = FlippedDocView(frame: NSRect(x: 0, y: 0, width: 460, height: 600))
+        scrollView.documentView = docView
+        scrollView.layoutSubtreeIfNeeded()
+
+        let controller = AgentFeedScrollController()
+        controller.attach(to: scrollView)
+        controller.hasMoreOlderContent = true
+
+        // First prepend completes quickly (600 -> 780, still short).
+        controller.prepareForPrepend()
+        docView.frame.size.height = 780
+        XCTAssertTrue(controller.isPinnedToBottom)
+
+        // Wait 180ms, then start a second prepend while live-scrolling ends before layout finishes.
+        try? await Task.sleep(for: .milliseconds(180))
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+        controller.prepareForPrepend()
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+
+        // Wait past the first prepend's 300ms timeout (180 + 160 = 340ms > 300ms, but < 300ms since second prepend).
+        try? await Task.sleep(for: .milliseconds(160))
+
+        // Second prepend's layout now lands (780 -> 1500): stale timeout must NOT have cleared prependBaseline!
+        docView.frame.size.height = 1500
+        XCTAssertFalse(controller.isPinnedToBottom)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 540, accuracy: 0.5)
+    }
 }

@@ -114,5 +114,16 @@ import YmuxProtocol
             remote.view.attention.isEmpty
                 && remote.liveOutput.feedState(for: id).items.contains(where: { $0.kind == .assistant && $0.text.contains("APPROVED_OK") })
         }
+
+        _ = try await remote.promptSession(id, text: "APPROVAL_CHAINED_CASCADE", steers: true)
+        try await wait { remote.view.attention.filter { $0.sessionID == id }.count == 2 }
+        let chain = try XCTUnwrap(remote.view.attention.first { $0.card?.command?.contains("&&") == true })
+        let patterns = try XCTUnwrap(chain.card?.suggestions.first?.patterns)
+        XCTAssertEqual(patterns, ["command(git status)", "command(swift test)", "command(tail)"])
+        let summary = try XCTUnwrap(service.goalsList().goals.first { $0.id == f.goal })
+        XCTAssertEqual(summary.pendingApprovals?.first { $0.id == chain.id }?.suggestions?.first?.patterns, patterns)
+        try await remote.answer(chain, response: ["decision": "allow_session", "rules": patterns])
+        XCTAssertEqual(c.agySessionRules[id]?.map(\.pattern), patterns)
+        try await wait { remote.view.attention.isEmpty && c.view.session(id)?.latestOutput.contains("CHAINED_CASCADE_BOTH_APPROVED") == true }
     }
 }

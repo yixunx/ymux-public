@@ -481,6 +481,116 @@ final class AgentFeedPresentationTests: XCTestCase {
         )
         XCTAssertEqual(filteredGiant.totalRawMatchCount, 1)
         XCTAssertEqual(filteredGiant.skippedEarlierItemCount, 0)
+        XCTAssertEqual(filteredGiant.skippedEarlierBlockCount, 0)
+        XCTAssertFalse(filteredGiant.hasSkippedEarlierContent)
+    }
+
+    func testThreeTurnsTruncatedByMaxTailBlocksReportsSkippedEarlierContentAndConverges() {
+        // Reproduces the 3-turn (> 9 blocks) regression: rawTurns.count == 3 <= defaultVisibleTurns,
+        // so Turn 0 is partially truncated by maxTailBlocks while skippedEarlierTurnCount remains 0.
+        var items: [AgentFeedItem] = []
+        // Turn 0: user + 2 grouped tools (1 block) + 6 assistant steps = 8 blocks (9 raw items)
+        items.append(AgentFeedItem(id: "t0-u", kind: .user, text: "Turn 0 question"))
+        items.append(AgentFeedItem(id: "t0-r1", kind: .tool, text: "read_file", title: "Read A.swift", toolStatus: .completed))
+        items.append(AgentFeedItem(id: "t0-r2", kind: .tool, text: "read_file", title: "Read B.swift", toolStatus: .completed))
+        for i in 0..<6 {
+            items.append(AgentFeedItem(id: "t0-a\(i)", kind: .assistant, text: "Turn 0 step \(i)"))
+        }
+        // Turn 1: user + 2 grouped tools = 2 blocks (3 raw items)
+        items.append(AgentFeedItem(id: "t1-u", kind: .user, text: "Turn 1 follow-up"))
+        items.append(AgentFeedItem(id: "t1-r1", kind: .tool, text: "search_web", title: "Search 1", toolStatus: .completed))
+        items.append(AgentFeedItem(id: "t1-r2", kind: .tool, text: "search_web", title: "Search 2", toolStatus: .completed))
+        // Turn 2: user + 1 tool = 2 blocks (2 raw items) -> 12 total blocks across 3 turns
+        items.append(AgentFeedItem(id: "t2-u", kind: .user, text: "Turn 2 follow-up"))
+        items.append(AgentFeedItem(id: "t2-r1", kind: .tool, text: "search_web", title: "Search 3", toolStatus: .completed))
+
+        let full = FeedPresentation.build(items: items)
+        XCTAssertEqual(full.turns.count, 3)
+        let fullTotalBlocks = full.turns.reduce(0) { $0 + $1.blocks.count }
+        XCTAssertEqual(fullTotalBlocks, 12)
+
+        var window = FeedWindowState()
+        let first = FeedPresentation.build(
+            items: items,
+            options: .init(maxTailTurns: window.visibleTurns, maxTailBlocks: window.maxBlocks)
+        )
+        let fullSlice = window.slice(full.turns, isFiltering: false)
+        XCTAssertEqual(first.turns.count, 3)
+        XCTAssertEqual(first.turns.reduce(0) { $0 + $1.blocks.count }, FeedWindowState.defaultMaxBlocks)
+        XCTAssertEqual(first.skippedEarlierTurnCount, 0)
+        // First 3 blocks of Turn 0 (t0-u, group[t0-r1,t0-r2], t0-a0) = 3 blocks, 4 raw items
+        XCTAssertEqual(first.skippedEarlierBlockCount, 3)
+        XCTAssertEqual(first.skippedEarlierItemCount, 4)
+        XCTAssertTrue(first.hasSkippedEarlierContent)
+        XCTAssertEqual(first.skippedEarlierBlockCount, fullSlice.hiddenBlockCount)
+
+        // One loadMoreOlder() loads all remaining blocks cleanly without off-by-one.
+        window.loadMoreOlder()
+        let second = FeedPresentation.build(
+            items: items,
+            options: .init(maxTailTurns: window.visibleTurns, maxTailBlocks: window.maxBlocks)
+        )
+        XCTAssertEqual(second.turns.reduce(0) { $0 + $1.blocks.count }, fullTotalBlocks)
+        XCTAssertEqual(second.skippedEarlierTurnCount, 0)
+        XCTAssertEqual(second.skippedEarlierBlockCount, 0)
+        XCTAssertEqual(second.skippedEarlierItemCount, 0)
+        XCTAssertFalse(second.hasSkippedEarlierContent)
+        XCTAssertEqual(second.turns.first?.blocks.first?.id, "t0-u")
+    }
+
+    func testEmptyLeadingTurnDoesNotReportPhantomEarlierContentAndLargeMultiTurnConverges() {
+        // Leading whitespace-only assistant chunk before 3 real turns must not create a phantom skipped turn.
+        var leadingBlankItems: [AgentFeedItem] = [
+            AgentFeedItem(id: "blank0", kind: .assistant, text: "   \n  ")
+        ]
+        for t in 0..<3 {
+            leadingBlankItems.append(AgentFeedItem(id: "u\(t)", kind: .user, text: "User \(t)"))
+            leadingBlankItems.append(AgentFeedItem(id: "a\(t)", kind: .assistant, text: "Reply \(t)"))
+        }
+        let builtBlank = FeedPresentation.build(
+            items: leadingBlankItems,
+            options: .init(maxTailTurns: FeedWindowState.defaultVisibleTurns, maxTailBlocks: FeedWindowState.defaultMaxBlocks)
+        )
+        XCTAssertEqual(builtBlank.turns.count, 3)
+        XCTAssertEqual(builtBlank.skippedEarlierTurnCount, 0)
+        XCTAssertEqual(builtBlank.skippedEarlierBlockCount, 0)
+        XCTAssertEqual(builtBlank.skippedEarlierItemCount, 0)
+        XCTAssertFalse(builtBlank.hasSkippedEarlierContent)
+
+        // Mixed multi-turn history: 8 turns where Turn 0 is huge (20 blocks) and Turns 1..7 have 2 blocks each (34 total).
+        var mixedItems: [AgentFeedItem] = [AgentFeedItem(id: "m0-u", kind: .user, text: "Big turn 0")]
+        for i in 0..<19 {
+            mixedItems.append(AgentFeedItem(id: "m0-a\(i)", kind: .assistant, text: "M0 step \(i)"))
+        }
+        for t in 1..<8 {
+            mixedItems.append(AgentFeedItem(id: "m\(t)-u", kind: .user, text: "Turn \(t)"))
+            mixedItems.append(AgentFeedItem(id: "m\(t)-a", kind: .assistant, text: "Reply \(t)"))
+        }
+        let fullMixed = FeedPresentation.build(items: mixedItems)
+        let totalBlocks = fullMixed.turns.reduce(0) { $0 + $1.blocks.count }
+        XCTAssertEqual(totalBlocks, 34)
+
+        var window = FeedWindowState()
+        var previousShown = 0
+        var steps = 0
+        while true {
+            steps += 1
+            XCTAssertLessThan(steps, 10, "loadMoreOlder must converge rapidly")
+            let res = FeedPresentation.build(
+                items: mixedItems,
+                options: .init(maxTailTurns: window.visibleTurns, maxTailBlocks: window.maxBlocks)
+            )
+            let shown = res.turns.reduce(0) { $0 + $1.blocks.count }
+            XCTAssertGreaterThan(shown, previousShown, "Each loadMoreOlder step must reveal at least one block")
+            XCTAssertEqual(shown + res.skippedEarlierBlockCount, totalBlocks)
+            previousShown = shown
+            if !res.hasSkippedEarlierContent {
+                XCTAssertEqual(shown, totalBlocks)
+                XCTAssertEqual(res.turns.first?.blocks.first?.id, "m0-u")
+                break
+            }
+            window.loadMoreOlder()
+        }
     }
 
     // MARK: - Per-Session Channel Isolation & Remote Monotonic Protection

@@ -81,7 +81,7 @@ final class ManagerMessageDeliveryTests: XCTestCase {
         for delivery in ["auto", "queue"] {
             let sent = try await c.deliverMessage(from: m.id, to: w.id, text: "Open it as a draft, " + delivery, delivery: delivery)
             XCTAssertEqual(sent["status"] as? String, "next_step")
-            XCTAssertFalse(string(sent["note"]).isEmpty, "The sender is told what will happen")
+            XCTAssertEqual(Set(sent.keys), ["message_id", "status"])
         }
         let sideways = try await c.deliverMessage(from: peer.id, to: w.id, text: "Peer note")
         XCTAssertEqual(sideways["status"] as? String, "next_step")

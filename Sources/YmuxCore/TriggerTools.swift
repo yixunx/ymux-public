@@ -46,12 +46,11 @@ import Foundation
         throw failure!
     }
 
-    /// How `ymux_read_goal` and `ymux_update_goal` show a check: a built-in trigger's wait
-    /// also as the `pr_watch` or `issue_watch` it is, so older instructions still read. A watch of
-    /// an active goal that hasn't polled for more than 3 × its interval gets `watch_stale` and
-    /// `watch_note` (#444).
+    /// Inputs accept three forms. Results share one trigger projection and
+    /// report delayed polling and delivery on the check itself (#444).
     func checkInfo(_ check: GoalCheck, goal: Goal? = nil, now: Date = Date()) -> Object {
-        var info = check.info
+        var info: Object = ["id": check.id, "condition": check.condition, "check_method": check.method,
+                            "next_check_at": ISO8601DateFormatter().string(from: check.nextCheck)]
         if let wait = check.trigger { info["trigger"] = triggerWaitInfo(wait) }
         if let goal, goal.status == "active", goalIsEffectivelyActive(goal) {
             if let since = check.watchStaleSince(now: now), watchRuns(check) {
@@ -82,6 +81,18 @@ import Foundation
         let resolution = resolve(wait)
         var info: Object = ["name": wait.name, "args": wait.args.mapValues(\.json), "every_seconds": wait.everySeconds,
                             "approval": wait.isBuiltin ? "builtin" : resolution.word]
+        // Keep args valid as input. The default GitHub login and pending CI
+        // are observations, not filters to copy into the next update.
+        if let issues = IssueWatch(wait), issues.authors.isEmpty { info["default_authors"] = "your gh login" }
+        if let pr = PullRequestWatch(wait) {
+            var args = object(info["args"])
+            args["ignore_checks"] = pr.ignoreChecks ?? []
+            info["args"] = args
+            if let pending = pr.pendingChecks {
+                info["pending_checks"] = pending
+                info["ci_note"] = "CI pending at the last successful poll. Set ignore_checks and rearm: true to exclude checks."
+            }
+        }
         if wait.isBuiltin { info["version"] = TriggerVersion.builtinVersion }
         else { info["version"] = (wait.version ?? resolution.version?.version).map { String($0.prefix(8)) } as Any? ?? NSNull() }
         if case .runs = resolution {
@@ -166,10 +177,9 @@ import Foundation
             tool("ymux_list_triggers", "List the triggers a check can wait on: built-in ones (github.pr, github.issues: the same as pr_watch and issue_watch) and script triggers agents proposed, each with its params, interval range, wake mode, the status of its versions (pending, approved, rejected, revoked, superseded) and how many checks wait on it. Before waiting on an outside event, look here for a trigger that fits; propose a new one only if none does. include_script returns approved and pending scripts, for proposing a change.",
                  ["query": ["type": "string", "description": "Text to look for in id, title or description"], "id": text, "include_script": boolean], []),
             tool("ymux_propose_trigger", """
-            Propose a script trigger only if none fits. Each version needs user approval. ymux links its card in a human action until decided (max 5 pending per goal). Reuse the id to edit. Checks run the approved version until the user approves the edit, then take a new baseline. external_checks can name a pending trigger now. They wait for approval and next_check_at still applies. Rejection or revocation sends you an event with the reason.
-            The script contract: a single file starting with an absolute shebang (#!/bin/zsh, #!/usr/bin/env python3), up to 64 KB, read-only in intent. It gets its args as a JSON object on stdin (also in YMUX_ARGS), never on its command line; by default it gets HOME, USER, LANG, PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin, YMUX_TRIGGER, YMUX_TRIGGER_VERSION, YMUX_ARGS and YMUX_STATE_DIR (also its working directory, kept between runs for caches or cursors). Runs as the user, so logged-in CLIs like gh work. Never print secrets to stdout or stderr. On success it exits 0 and prints the current facts, one per line in a stable order (sort by ID); empty lines and lines starting with # are ignored, each line is cut to 300 characters, at most 2000 lines or 256 KB. ymux compares the lines with the previous run's and wakes the lead with the changed lines. Exit non-zero to report a failure (the end of stderr is shown); the 3rd failure in a row wakes you once. timeout_seconds (default 60, at most 300) stops the whole process group.
-            Print only facts such as IDs, versions, states and URLs, never text other people wrote (titles, comment bodies): lines go into the lead's prompt as they are. For "a condition holds", print one line such as ready when it holds and nothing otherwise.
-            wake: immediate (default) wakes at the first run that sees a change; settled waits until lines stay the same for 3 minutes (or differed for 15), for sources that change in bursts. removals_wake false: lines that only disappear (an issue closed) don't wake. every_seconds is the default interval (default 300) and min_every_seconds the shortest a check may ask for (at least 60).
+            Propose only if no existing trigger fits. Reuse id to edit. Each version needs user approval (max 5 pending per goal). Checks may reference pending triggers. The prior approved version runs until replacement, then the baseline resets. next_check_at still applies.
+            One read-only script ≤64 KiB with absolute shebang. Runs as user in persistent YMUX_STATE_DIR with HOME, USER, LANG, PATH, YMUX_TRIGGER, YMUX_TRIGGER_VERSION and JSON args via stdin and YMUX_ARGS. Never print secrets or third-party text. Lines enter the lead prompt verbatim. Exit 0 and print stable sorted facts (IDs, states, URLs), one per line. Blank and # lines ignored. Max 300 characters per line, 2000 lines, 256 KiB. Nonzero reports stderr tail, third consecutive failure wakes once.
+            wake immediate (default) on change or settled after 3 stable minutes or 15 minutes of changes. removals_wake=false ignores pure removals. every_seconds defaults to 300, min_every_seconds ≥60, max interval 86400. timeout_seconds defaults to 60, max 300.
             """,
                  ["id": ["type": "string", "description": "Short slug such as npm.release; github., ymux. and builtin. are reserved"], "title": text, "description": ["type": "string", "description": "What it waits for, when it prints a line and when a line changes"],
                   "params": ["type": "array", "items": param, "description": "The args a check passes. Unknown args are refused."],

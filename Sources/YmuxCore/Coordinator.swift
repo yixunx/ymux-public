@@ -195,6 +195,8 @@ import Combine
     var agyACPSessions: [String: AgyACPSession] = [:]
     var agyConnecting: [String: Task<AgyACPSession, Error>] = [:]
     var agySessionRules: [String: [AgyApprovalRule]] = [:]
+    var agyAllowRulesCache = AgyAllowRulesCache()
+    var agyDenyRulesCache = AgyDenyRulesCache()
     // Shared terminal CLI state for Claude Code and Pi.
     var claudeTransport: ClaudeTransport?
     var claudePlugins: [String: URL] = [:]
@@ -458,6 +460,7 @@ import Combine
         recoverDeniedCallLinks()
         identifyLegacyCheckFailures()
         recoverResolvedTriggerActions()
+        migrateFallbackGoalLedgers()
         backgroundReconcileSubscription = objectWillChange.sink { [weak self] _ in self?.queueBackgroundReconcile() }
         queueBackgroundReconcile()
         showAskedQuestions()
@@ -840,8 +843,7 @@ import Combine
         let staging = root.appendingPathComponent(".ymux-create-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
         do {
-            try "# \(name)\n\n## Goal\n\n\(goal)\n\n## TODO\n\n## Deliverables\n\n## Notes\n".write(to: staging.appendingPathComponent("PROJECT.md"), atomically: true, encoding: .utf8)
-            try "# Logs\n".write(to: staging.appendingPathComponent("LOGS.md"), atomically: true, encoding: .utf8)
+            try "# \(name)\n\n## Goal\n\n\(goal)\n\n## Current State & Decisions\n\n## Backlog\n\n## Key Links\n".write(to: staging.appendingPathComponent("PROJECT.md"), atomically: true, encoding: .utf8)
             try ProjectInstructions.seed(in: staging, projectRoot: root)
             try FileManager.default.moveItem(at: staging, to: target)
         } catch { try? FileManager.default.removeItem(at: staging); throw error }
@@ -1557,6 +1559,19 @@ import Combine
         let denied = (s.deniedCalls ?? []).filter { $0.threadID == s.threadID }.map { Self.deniedCallInfo($0, session: s) }
         return sessionFields(s).merging(denied.isEmpty ? [:] : ["deniedCalls": denied]) { _, new in new }
     }
+    func reuseWorkerInfo(_ worker: Session) -> Object {
+        var result: Object = ["session_id": worker.id, "status": "reused", "activity": worker.activity, "intent_revision": worker.revision,
+                              "archived": worker.archived, "goal_id": worker.goalID as Any? ?? NSNull()]
+        let denied = (worker.deniedCalls ?? []).filter { $0.threadID == worker.threadID }
+        if !denied.isEmpty { result["deniedCalls"] = denied.map { Self.deniedCallInfo($0, session: worker) } }
+        let pending = pendingAttention(worker)
+        if !pending.isEmpty { result["pendingAttention"] = pending }
+        if let restore = restoreInfo(worker.id) as? Object { result["restore"] = restore }
+        if worker.isHibernated { result["hibernated"] = hibernationInfo(worker) }
+        if let skipped = claudeSkippedHooks[worker.id], !skipped.isEmpty { result["skippedClaudeHooks"] = skipped }
+        if !worker.lastOutcome.isEmpty && worker.lastOutcome != "completed" { result["lastOutcome"] = worker.lastOutcome }
+        return result
+    }
     private func pendingAttention(_ session: Session) -> [[String: String]] {
         attention.filter { $0.sessionID == session.id }.map { request in
             var details = ["type": request.title, "method": request.method]
@@ -1726,10 +1741,30 @@ import Combine
     public static var probeExtraTools: [Object] = []
     /// `localTasks`: the host offers local tasks (`offersLocalTasks`), so a goal's lead gets the request and cancel local task tools (#313, #333).
     static func dynamicTools(for session: Session, localTasks: Bool = false) -> [Object] {
-        probeExtraTools + (session.isQuickChat ? quickChatTools : session.isSideChat ? sideChatTools : session.isStandalone ? [] : session.manager ? (session.coordinatorGoalID == nil ? tools : leadTools + (localTasks ? localTaskTools : [])) : communicationTools) + ((session.conversationHistory ?? []).isEmpty ? [] : handoffTools)
+        let catalog: [Object]
+        if session.isQuickChat { catalog = quickChatTools }
+        else if session.isSideChat { catalog = sideChatTools }
+        else if session.isStandalone { catalog = [] }
+        else if !session.manager { catalog = communicationTools(worker: true) }
+        else if session.coordinatorGoalID != nil { catalog = leadTools + (localTasks ? localTaskTools : []) }
+        else if session.parentID != nil { catalog = tools.filter { string($0["name"]) != "ymux_reorder_goals" } }
+        else { catalog = tools }
+        return probeExtraTools + catalog + ((session.conversationHistory ?? []).isEmpty ? [] : handoffTools)
     }
-    /// A goal's lead can't use the goal manager's schedule or remote host tools, so they aren't listed for it.
-    static var leadTools: [Object] { tools.filter { !scheduledGoalToolNames.contains(string($0["name"])) && !remoteHostToolNames.contains(string($0["name"])) && string($0["name"]) != "ymux_set_project_archived" } + [reopenGoalTool] }
+    static var leadTools: [Object] {
+        tools.compactMap { tool -> Object? in
+            let name = string(tool["name"])
+            if managerOnlyTools.contains(name) || scheduledGoalToolNames.contains(name) || remoteHostToolNames.contains(name) { return nil }
+            guard name == "ymux_update_goal" else { return tool }
+            // Keep the manager schema intact for argument validation and older threads.
+            var update = tool, schema = object(tool["inputSchema"])
+            var fields = object(schema["properties"])
+            fields.removeValue(forKey: "parent_goal_id")
+            schema["properties"] = fields
+            update["inputSchema"] = schema
+            return update
+        } + [reopenGoalTool]
+    }
     static func hasInstructions(_ session: Session) -> Bool { !session.isStandalone || session.isQuickChat || session.isSideChat }
     /// The user's routing guidance (#157) as part of a session's instructions: only the top-level
     /// goal manager's. The lead of a goal with no project (#215) reads it in `ymux_guide`'s
@@ -1781,11 +1816,11 @@ import Combine
         let text: Object = ["type": "string"]
         let folders: Object = ["type": "array", "items": text]
         return [
-            tool("ymux_list_models", "List enabled provider/model/effort combinations; default: true marks the one used when you omit all three. Choose a suitable combination for each new worker or manager based on task difficulty.", [:], []),
+            tool("ymux_list_models", "Enabled models grouped by provider and model, each with ordered efforts (including empty string). default is the provider/model/effort used if all three are omitted, or null.", [:], []),
             tool("ymux_list_projects", "List the catalog's projects: id, name, notesPath, workspaces, icon, goal (PROJECT.md's goal line), last_activity (newest goal discussion entry or agent activity in it; last_activity_source folder means ymux has no record and it's the folder's date) and open_goals. Archived projects are left out unless include_archived is true; they then have archived: true.", ["include_archived": ["type": "boolean"]], []),
             tool("ymux_list_repository_folders", "Show this host's Repository folders, source, git_root and effective_agy_folders. Goal moves look here for Git clones. New and resumed Antigravity sessions add these folders to the workspace and shell sandbox (--add-dir and trustedWorkspaces), or just $GIT_ROOT if set when the list is empty. This expands access without restricting agents to these folders. Change them only when the user asks.", [:], []),
             tool("ymux_set_repository_folders", "Only when the user asks, update this host's Git clone search for goal moves and the extra workspace and sandbox folders for new or resumed Antigravity sessions (--add-dir and trustedWorkspaces). This adds access without restricting agents to these folders. Use add and/or remove for individual paths, or folders alone to replace the whole list. folders: [] restores defaults (Antigravity adds only $GIT_ROOT if set). Use absolute or ~/ paths to existing directories other than /. You can remove missing paths.", ["folders": folders, "add": folders, "remove": folders], []),
-            tool("ymux_create_project", "Create a project folder with PROJECT.md, LOGS.md and template-seeded AGENTS.md plus CLAUDE.md under the configured root. Pass icon: the ID from ymux_list_project_icons that best fits the project's subject, so the sidebar shows it instead of a keyword guess. An unknown icon creates nothing.", ["name": text, "goal": text, "icon": text], ["name", "goal"]),
+            tool("ymux_create_project", "Create a project folder with PROJECT.md and template-seeded AGENTS.md plus CLAUDE.md under the configured root. Pass icon: the ID from ymux_list_project_icons that best fits the project's subject, so the sidebar shows it instead of a keyword guess. An unknown icon creates nothing.", ["name": text, "goal": text, "icon": text], ["name", "goal"]),
             tool("ymux_set_project_archived", "Archive (archived: true) or unarchive (false) a catalog project, only when the user asks. Archiving hides it from New goal, quick chat and ymux_list_projects; its folder, notes and goals stay as they are, and its open goals keep working. A goal created in an archived project, or given it as a project, unarchives it.", ["project_id": text, "archived": ["type": "boolean"]], ["project_id", "archived"]),
             tool("ymux_list_project_icons", "List the project icons (id and title) to choose from for ymux_create_project or ymux_set_project_icon.", [:], []),
             tool("ymux_set_project_icon", "Set a catalog project's sidebar icon (goals show their primary project's icon) to an ID from ymux_list_project_icons. ymux_list_projects shows each project's icon and icon_chosen: false means it is only a keyword guess from the name and goal. Replace a chosen icon only when the user asks.", ["project_id": text, "icon": text], ["project_id", "icon"]),

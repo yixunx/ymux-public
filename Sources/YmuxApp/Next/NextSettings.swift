@@ -223,6 +223,8 @@ struct SettingsPage: Identifiable {
         .init("Codex client identity", "originator name", anchor: "codexIdentity"),
         .init("Restart Codex", "service app-server update version", anchor: "restartCodex"),
         .init("Hibernate idle agents", "memory sleep ram process hibernation", anchor: "memory"),
+        .init("Auto-approve Antigravity tool calls", "antigravity agy permission sandbox unsandboxed approval rules auto approve", anchor: "agyApprovalRules"),
+        .init("Antigravity approval rules", "antigravity agy permission sandbox unsandboxed approval rules auto approve", anchor: "agyApprovalRules"),
     ])
 }
 

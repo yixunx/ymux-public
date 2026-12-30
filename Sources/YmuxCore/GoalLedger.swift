@@ -240,14 +240,8 @@ extension Goal {
         var result: Object = ["goal_id": id, "entries": entries[range].map { Self.ledgerEntryInfo($0, attachments: assets) }, "total": entries.count,
                               "next_id": range.upperBound < entries.count && !range.isEmpty ? entries[range.upperBound - 1].id as Any : NSNull(),
                               "before_id": range.lowerBound > 0 && !range.isEmpty ? entries[range.lowerBound].id as Any : NSNull()]
-        // The whole discussion can't arrive through this tool a page at a time; say where it can.
-        var notes: [String] = []
-        if afterID.isEmpty, beforeID.isEmpty, range.lowerBound > 0 { notes.append("These are the newest \(range.count) of \(entries.count) entries, oldest first; pass before_id to page back.") }
-        if limit > Self.ledgerPageLimit { notes.append("A page holds at most \(Self.ledgerPageLimit) entries.") }
-        if !notes.isEmpty {
-            if let path = goalLedgerURL(id)?.path { notes.append("To search or read the whole discussion, use rg or tail on its Markdown archive: \(path)") }
-            result["note"] = notes.joined(separator: " ")
-        }
+        if range.lowerBound > 0, let path = goalLedgerURL(id)?.path { result["ledger_path"] = path }
+        if limit > Self.ledgerPageLimit { result["note"] = "A page holds at most \(Self.ledgerPageLimit) entries." }
         return result
     }
 
@@ -260,13 +254,18 @@ extension Goal {
         return info
     }
     private nonisolated static func ledgerEntryFields(_ entry: GoalLedgerEntry) -> Object {
-        var fields = baseLedgerEntryFields(entry)
+        let iso = ISO8601DateFormatter()
+        var fields: Object = ["id": entry.id, "author": entry.author, "author_id": entry.authorID,
+                              "kind": entry.kind, "markdown": entry.body, "created_at": iso.string(from: entry.createdAt)]
+        if !entry.actions.isEmpty { fields["actions"] = entry.actions }
+        if let quote = entry.quotedAction { fields["quoted_action"] = quote }
+        if let revision = entry.revision, revision != 0 { fields["revision"] = revision }
+        if entry.revision != nil && entry.kind != "description" { fields["modified_by"] = "human" }
+        if let date = entry.editedAt { fields["edited_at"] = iso.string(from: date) }
+        if let date = entry.deletedAt { fields["deleted_at"] = iso.string(from: date) }
         let choices = entry.actions.enumerated().compactMap { index, action in entry.actionChoices?[action].map { ["action": index, "options": $0.options] as Object } }
         if !choices.isEmpty { fields["action_choices"] = choices }
         return fields
-    }
-    private nonisolated static func baseLedgerEntryFields(_ entry: GoalLedgerEntry) -> Object {
-        ["id": entry.id, "author": entry.author, "author_id": entry.authorID, "kind": entry.kind, "markdown": entry.body, "actions": entry.actions, "quoted_action": entry.quotedAction as Any? ?? NSNull(), "created_at": ISO8601DateFormatter().string(from: entry.createdAt), "revision": entry.revision ?? 0, "edited_at": entry.editedAt.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull(), "deleted_at": entry.deletedAt.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull(), "modified_by": entry.revision == nil || entry.kind == "description" ? NSNull() : "human"]
     }
 
     public func goalLedgerURL(_ id: String) -> URL? {
@@ -318,7 +317,7 @@ extension Goal {
         }
         if errors != ledgerExportErrors { ledgerExportErrors = errors }
     }
-    nonisolated static func writeLedgerArchive(_ job: LedgerExporter.Job, markers: inout [String: (size: Int, modified: Date, markers: Set<String>)]) throws {
+    nonisolated static func writeLedgerArchive(_ job: LedgerExporter.Job, markers: inout [String: (path: String, size: Int, modified: Date, markers: Set<String>)]) throws {
         let base = job.url.deletingLastPathComponent()
         try createLedgerDirectory(base)
         guard !((try? job.url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? false) else { throw YmuxError.message("Ledger path is a symbolic link") }
@@ -332,7 +331,7 @@ extension Goal {
         // One pass collects the markers already written; searching the whole
         // document once per entry made large discussions quadratic (#121).
         var written: Set<String>
-        if let cached = markers[job.goalID], let attributes = try? FileManager.default.attributesOfItem(atPath: job.url.path),
+        if let cached = markers[job.goalID], cached.path == job.url.path, let attributes = try? FileManager.default.attributesOfItem(atPath: job.url.path),
            (attributes[.size] as? NSNumber)?.intValue == cached.size, attributes[.modificationDate] as? Date == cached.modified {
             written = cached.markers
         } else { written = Self.entryMarkers(in: document) }
@@ -367,7 +366,7 @@ extension Goal {
         }
         if added { try document.write(to: job.url, atomically: true, encoding: .utf8) }
         if let attributes = try? FileManager.default.attributesOfItem(atPath: job.url.path), let size = (attributes[.size] as? NSNumber)?.intValue, let modified = attributes[.modificationDate] as? Date {
-            markers[job.goalID] = (size, modified, written)
+            markers[job.goalID] = (job.url.path, size, modified, written)
         } else { markers[job.goalID] = nil }
     }
     nonisolated private static func createLedgerDirectory(_ directory: URL) throws {
@@ -406,7 +405,7 @@ public extension SnapshotFormat {
     static func initializeLedger(_ goal: inout Goal, snapshot: Snapshot, directory: URL, now: Date) {
         guard goal.ledgerEntries == nil else { return }
         let manager = snapshot.sessions.first { $0.id == (goal.originManagerID ?? goal.managerID) }
-        let projectID = goal.automaticOwner == true ? goal.projectIDs?.first : manager?.projectID
+        let projectID = goal.projectIDs?.first ?? (goal.automaticOwner == true ? nil : manager?.projectID)
         let project = projectID.map { URL(fileURLWithPath: $0) }
         var isDirectory: ObjCBool = false
         let base: URL
@@ -438,12 +437,13 @@ public final class LedgerExporter: @unchecked Sendable {
     private let lock = NSLock()
     private var results: [Result] = []
     /// Markers per exported file; used on `queue` only.
-    private var markers: [String: (size: Int, modified: Date, markers: Set<String>)] = [:]
+    private var markers: [String: (path: String, size: Int, modified: Date, markers: Set<String>)] = [:]
     func run(_ jobs: [Job], finished: @escaping @Sendable () -> Void) {
         queue.async { [self] in perform(jobs); finished() }
     }
     func runNow(_ jobs: [Job]) { queue.sync { perform(jobs) } }
     func flush() { queue.sync {} }
+    func invalidate(goalID: String) { queue.sync { markers[goalID] = nil } }
     func takeResults() -> [Result] {
         lock.lock(); defer { lock.unlock() }
         let taken = results; results = []

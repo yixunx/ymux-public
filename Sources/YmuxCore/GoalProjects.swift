@@ -15,10 +15,19 @@ import Foundation
         }
         let ids = try validatedGoalProjects(projectIDs), before = state
         guard state.goals?[i].projectIDs != ids else { return }
+        var updated = state.goals![i]
+        updated.projectIDs = ids; updated.revision += 1; updated.updatedAt = Date()
+        let stagedLedgerMove = try stageLedgerMove(for: &updated)
         unarchiveProjects(ids, keeping: state.goals?[i].projectIDs ?? [])
-        state.goals?[i].projectIDs = ids; state.goals?[i].revision += 1; state.goals?[i].updatedAt = Date()
+        state.goals?[i] = updated
         recordGoalProjectChange(id)
-        do { try persist("goal.projects_changed") } catch { state = before; throw error }
+        if stagedLedgerMove != nil { resetLedgerExportState(for: id) }
+        do { try persist("goal.projects_changed") } catch {
+            state = before
+            if let stagedLedgerMove { rollbackLedgerMove(stagedLedgerMove) }
+            throw error
+        }
+        if let stagedLedgerMove { commitLedgerMove(stagedLedgerMove) }
         goalProjectsDidChange(id)
     }
     func goalExecutionProjectID(_ goal: Goal) -> String? { view.goalExecutionProjectID(goal) }

@@ -43,8 +43,13 @@ final class WorkerReplyLengthTests: XCTestCase {
         let preview = try XCTUnwrap((evidence["entries"] as? [Object])?.first)
         XCTAssertEqual(preview["truncated"] as? Bool, true)
         XCTAssertTrue(string(preview["text"]).hasPrefix("IDEA 1:"), "The preview keeps the beginning")
-        XCTAssertTrue(string(preview["full_text"]).contains(string(preview["id"])), "The preview says how to read the rest")
-        let whole = object(try await call(c, lead, "ymux_read_goal", ["goal_id": goal.id, "evidence_id": string(preview["id"])])["worker_evidence"])
+        XCTAssertNil(preview["full_text"])
+        let args = ["goal_id": goal.id, "evidence_id": string(preview["id"])]
+        let single = try await call(c, lead, "ymux_read_goal", args)
+        XCTAssertEqual(Set(single.keys), ["id", "revision", "evidence_id", "worker_evidence"])
+        let again = try await call(c, lead, "ymux_read_goal", args)
+        XCTAssertEqual(jsonText(again), jsonText(single), "An explicit lookup always returns the whole result")
+        let whole = object(single["worker_evidence"])
         XCTAssertEqual((whole["entries"] as? [Object])?.first?["text"] as? String, text)
         XCTAssertNil((whole["entries"] as? [Object])?.first?["truncated"])
     }

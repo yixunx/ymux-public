@@ -5,11 +5,13 @@ import YmuxProtocol
 extension HostService {
     private func managerState(_ manager: Session) -> HostAPI.ManagerState {
         let phase = model.view.phase(of: manager)
+        let requests = withheldFeatures.contains(HostAPI.Feature.nativeApprovals.rawValue) ? [] : wirePendingRequests(sessionIDs: [manager.id])
         let discussion = model.view.discussionForManager(manager.id)
         return HostAPI.ManagerState(sessionID: manager.id, title: model.view.agentName(manager), provider: manager.provider.rawValue, model: manager.modelChoice?.model,
                                     phase: Self.name(phase), phaseTitle: manager.isNewManagerConversation ? "Not started" : phase.title, running: manager.activeTurn != nil,
                                     clearBlocker: model.goalManagerClearBlocker(conversationID: manager.id), clears: discussion?.clears ?? 0, total: discussion?.entries.count ?? 0,
-                                    inboxCount: model.view.managerInboxMessages(for: manager.id).count, description: model.view.managerDescription(manager.id))
+                                    inboxCount: model.view.managerInboxMessages(for: manager.id).count, description: model.view.managerDescription(manager.id),
+                                    pendingRequests: requests.isEmpty ? nil : requests)
     }
 
     func managerState() -> HostAPI.ManagerState? { model.topManager.map(managerState) }

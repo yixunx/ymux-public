@@ -29,6 +29,15 @@ final class GoalMentionTests: XCTestCase {
         XCTAssertEqual(shown("5EEDF00D", renamed).text, "● New name ·\u{00A0}needs\u{00A0}you")
     }
 
+    func testMessageLinkKeepsEntryThroughTitleChanges() {
+        let markdown = GoalReference.markdownLink(title: "Old [title]", id: sync, entryID: cache)
+        let result = shown(markdown)
+        XCTAssertEqual(result.text, "● Fix the *sync* · message ·\u{00A0}done")
+        XCTAssertEqual(result.links, [GoalReference.url(sync, entryID: cache)!])
+        let next = GoalReference.markdownLink(title: "Other", id: sync, entryID: sync)
+        XCTAssertEqual(shown(markdown + next).links, [GoalReference.url(sync, entryID: cache)!, GoalReference.url(sync, entryID: sync)!])
+    }
+
     func testTheRestStaysAsWritten() {
         let missing = "[Their goal](ymux://goal?id=DEADBEEF-1111-4222-8333-444455556666)"
         XCTAssertEqual(shown(missing).text, "Their goal")

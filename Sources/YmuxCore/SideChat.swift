@@ -76,7 +76,7 @@ import YmuxPrompts
         guard requested.isEmpty || requested == goalID else { throw YmuxError.message("A side chat can read only its own goal (\(goalID))") }
         switch name {
         case "ymux_read_goal":
-            return goalInfo(goal, details: true, afterWorkerID: string(args["after_worker_id"]), limit: args["limit"] as? Int ?? 20, afterChildID: string(args["after_child_id"]))
+            return readGoalInfo(goal, args: args)
         case "ymux_read_goal_ledger":
             return try goalLedgerPage(goalID, afterID: string(args["after_id"]), beforeID: string(args["before_id"]), limit: args["limit"] as? Int ?? 10)
         case Self.sideChatNoteTool:
@@ -107,7 +107,7 @@ import YmuxPrompts
             ["name": name, "description": description, "inputSchema": ["type": "object", "properties": props, "required": required, "additionalProperties": false]]
         }
         return [
-            tool("ymux_read_goal", "Read this side chat's goal: its state, next steps, saved artifacts, and compact summaries of the agents working on it. Read-only. goal_id may be omitted.", ["goal_id": text, "after_worker_id": text, "limit": integer, "after_child_id": text]),
+            tool("ymux_read_goal", "Read this goal only (goal_id optional). Set include_archived_workers for past workers. Pass evidence_id for one full result.", ["goal_id": text, "after_worker_id": text, "limit": integer, "after_child_id": text, "include_archived_workers": ["type": "boolean"], "evidence_id": text]),
             tool("ymux_read_goal_ledger", "Read this side chat's goal discussion: its description, the lead's posts and the user's replies. With no cursor it returns the newest entries; pass the result's before_id to page back, or next_id as after_id to page forward. Default 10, maximum 20 entries per page, oldest first within a page. Read-only. goal_id may be omitted.", ["goal_id": text, "after_id": text, "before_id": text, "limit": integer]),
             tool(sideChatNoteTool, "Draft a note for the goal discussion when the user asks you to post, record or note something there. ymux shows the draft to the user to edit and post or discard; nothing is posted until they do, and a posted note doesn't notify the lead. Write a short, self-contained note in Markdown: the question, the answer or finding, and any decision.", ["note": text], ["note"]),
             tool(sideChatLeadTool, "Hand a message to the goal's lead agent when the user asks you to pass something on or wants the goal's agents to act on it. It's posted to the goal discussion as the user's message and delivered to the lead right away. The lead can't read this chat, so the message must stand alone.", ["message": text], ["message"]),

@@ -12,6 +12,8 @@ struct PhoneApprovalCard: View {
     @State private var error: String?
     @State private var showSimilar = false
     @State private var selectedPattern = ""
+    @State private var patterns: [String]?
+    @State private var forever = false
     @State private var picked: [String: Set<Int>] = [:]
     @State private var typed: [String: String] = [:]
 
@@ -20,23 +22,24 @@ struct PhoneApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: questions.isEmpty ? "checkmark.shield.fill" : "questionmark.bubble.fill").foregroundStyle(.orange)
-                Text(approval.agentName).font(.subheadline.weight(.semibold))
-                Text("·").foregroundStyle(.secondary)
-                Text(approval.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: icon).foregroundStyle(.orange)
+                (Text(approval.agentName).fontWeight(.semibold) + Text(" · " + approval.title).foregroundColor(.secondary))
+                    .font(.subheadline).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
+                if approval.bypassSandbox == true {
+                    Text("Unsandboxed").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                        .padding(.horizontal, 6).padding(.vertical, 3).background(.orange.opacity(0.14), in: Capsule())
+                        .fixedSize()
+                }
             }
             subject
-            if approval.bypassSandbox == true {
-                Label("Runs outside sandbox", systemImage: "exclamationmark.triangle").font(.caption2).foregroundStyle(.orange)
-            }
             if let reason = approval.reason, !reason.isEmpty { Text(reason).font(.caption).foregroundStyle(.secondary) }
             ForEach(questions) { question in questionView(question) }
             if approval.inTerminal == true {
                 Text("Answer this one in the agent's terminal on your Mac.").font(.caption).foregroundStyle(.secondary)
             } else if questions.isEmpty { options } else {
-                HStack(spacing: 8) {
+                ChoiceFlow(spacing: 8) {
                     Button(questions.count > 1 ? "Send answers" : "Send answer") { if let answers { respond { await model.answerRequest(attentionID: approval.id, answers: answers) } } }
                         .buttonStyle(.borderedProminent).disabled(busy || answers == nil).accessibilityIdentifier("phone-approval-send")
                     ForEach(approval.options) { option in
@@ -54,15 +57,39 @@ struct PhoneApprovalCard: View {
         .accessibilityIdentifier("phone-approval-" + approval.id)
     }
 
+    private var icon: String {
+        switch approval.kind {
+        case "execute": return "terminal"
+        case "edit": return "square.and.pencil"
+        case "read": return "doc.text"
+        case "network": return "network"
+        case "mcp": return "puzzlepiece.extension"
+        case "plan": return "list.bullet.clipboard"
+        case "question": return "questionmark.bubble"
+        default: return questions.isEmpty ? "checkmark.shield" : "questionmark.bubble"
+        }
+    }
+
+    // The host also sends the target and (without a detail) file names as text for old clients.
+    private var detail: String {
+        var text = approval.detail
+        if let target = approval.target {
+            if text == target { return "" }
+            if text.hasPrefix(target + "\n") { text.removeFirst(target.count + 1) }
+        }
+        if text == approval.changes?.map(\.path).joined(separator: "\n") { return "" }
+        return text
+    }
+
     @ViewBuilder private var subject: some View {
         if let command = approval.command, !command.isEmpty { RequestText(command) }
         if let folder = approval.folder { Label(folder, systemImage: "folder").font(.caption.monospaced()).foregroundStyle(.secondary) }
-        if approval.command == nil, let path = approval.path, !path.isEmpty { RequestText(path) }
-        if let changes = approval.changes {
-            ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
-                RequestText(change.diff, title: change.path + (["add": " (new)", "delete": " (deleted)", "replace": " (replaces the whole file)"][change.kind] ?? ""), diff: true)
-            }
-        } else if !approval.detail.isEmpty { RequestText(approval.detail, mono: approval.kind != "plan") }
+        if let path = approval.path, !path.isEmpty { Label(path, systemImage: "doc.text").font(.caption.monospaced()) }
+        if let target = approval.target {
+            Label(target, systemImage: approval.kind == "network" ? "network" : "puzzlepiece.extension").font(.caption.monospaced())
+        }
+        if let changes = approval.changes, !changes.isEmpty { RequestText("", changes: changes) }
+        if !detail.isEmpty { RequestText(detail, mono: approval.kind != "plan") }
     }
 
     private var options: some View {
@@ -75,7 +102,7 @@ struct PhoneApprovalCard: View {
                 if approval.supportsRuleBuilder == true, let first = approval.suggestions?.first {
                     Button(showSimilar ? "Hide rules" : "Allow similar") {
                         showSimilar.toggle()
-                        if selectedPattern.isEmpty { selectedPattern = first.pattern }
+                        if selectedPattern.isEmpty { select(first) }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -88,20 +115,65 @@ struct PhoneApprovalCard: View {
             if showSimilar, let suggestions = approval.suggestions, !suggestions.isEmpty { rules(suggestions) }
         }
     }
+    private func select(_ suggestion: HostAPI.PendingApproval.RuleSuggestion) {
+        selectedPattern = suggestion.pattern
+        patterns = suggestion.patterns?.isEmpty == false ? suggestion.patterns : nil
+    }
+
     private func rules(_ suggestions: [HostAPI.PendingApproval.RuleSuggestion]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Picker("Rule", selection: $selectedPattern) {
-                ForEach(suggestions) { Text("\($0.label): \($0.pattern)").tag($0.pattern) }
+        let valid = patterns?.allSatisfy(AgyRuleSyntax.isValid) ?? AgyRuleSyntax.isValid(selectedPattern)
+        return VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            Picker("Scope", selection: $forever) {
+                Text("This session").tag(false)
+                Text("Forever").tag(true)
             }
-            .pickerStyle(.menu)
-            if let warning = approval.chainedWarning { Text(warning).font(.caption2).foregroundStyle(.orange) }
-            HStack(spacing: 8) {
-                Button("This session") { decide("allow_session", rule: selectedPattern) }.buttonStyle(.bordered)
-                Button("Forever") { decide("allow_forever", rule: selectedPattern) }.buttonStyle(.borderedProminent)
+            .pickerStyle(.segmented)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(suggestions) { suggestion in
+                        let selected = suggestion.pattern == selectedPattern && suggestion.patterns == patterns
+                        Button(suggestion.label) { select(suggestion) }
+                            .font(.caption.weight(.medium)).buttonStyle(.borderless)
+                            .padding(.horizontal, 9).padding(.vertical, 7)
+                            .background(Color.accentColor.opacity(selected ? 0.14 : 0), in: Capsule())
+                            .overlay(Capsule().strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.4)))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
             }
-            .disabled(busy || selectedPattern.isEmpty)
-        }
-        .padding(.top, 4)
+            if let patterns {
+                ForEach(patterns, id: \.self) { pattern in
+                    Text(pattern).font(.caption.monospaced()).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(7).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
+                }
+            } else {
+                HStack {
+                    TextField("command(git status)", text: $selectedPattern, axis: .vertical)
+                        .textFieldStyle(.roundedBorder).font(.callout.monospaced())
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("phone-approval-rule-field")
+                    Image(systemName: valid ? "checkmark.circle.fill" : "exclamationmark.circle")
+                        .foregroundStyle(valid ? Color.green : .secondary)
+                }
+            }
+            if let warning = approval.chainedWarning {
+                Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+            }
+            if forever {
+                Text("Applies immediately to running Antigravity sessions and mirrors to ~/.gemini/antigravity-cli/settings.json.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ChoiceFlow(spacing: 8) {
+                Button(forever ? "Approve & Save Forever" : "Approve for Session") {
+                    decide(forever ? "allow_forever" : "allow_session", rule: patterns == nil ? selectedPattern : nil, rules: patterns)
+                }
+                .buttonStyle(.borderedProminent).disabled(!valid)
+                Button("Cancel") { showSimilar = false }.buttonStyle(.bordered)
+            }
+        }.disabled(busy)
     }
 
     private func questionView(_ question: HostAPI.PendingApproval.Question) -> some View {
@@ -129,6 +201,10 @@ struct PhoneApprovalCard: View {
                 .buttonStyle(.borderless).disabled(busy || approval.inTerminal == true)
                 .accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("phone-approval-choice")
             }
+            if let index = picked[question.id]?.max(), question.choices.indices.contains(index),
+               let preview = question.choices[index].preview {
+                RequestText(preview, mono: true)
+            }
             if approval.inTerminal != true {
                 let text = Binding(get: { typed[question.id] ?? "" }, set: { typed[question.id] = $0 })
                 let prompt = question.choices.isEmpty ? "Your answer" : "Another answer"
@@ -152,8 +228,8 @@ struct PhoneApprovalCard: View {
         return result
     }
 
-    private func decide(_ decision: String, rule: String? = nil) {
-        respond { await model.answerApproval(attentionID: approval.id, decision: decision, rule: rule) }
+    private func decide(_ decision: String, rule: String? = nil, rules: [String]? = nil) {
+        respond { await model.answerApproval(attentionID: approval.id, decision: decision, rule: rule, rules: rules) }
     }
     private func respond(_ send: @escaping () async -> String?) {
         guard !busy else { return }
@@ -168,27 +244,51 @@ struct PhoneApprovalCard: View {
 /// A command, a diff or other text of a request: its first lines, and the rest on a tap.
 private struct RequestText: View {
     let text: String
-    var title: String?
-    var diff = false
-    var mono = true
+    let changes: [HostAPI.PendingApproval.Change]
+    let mono: Bool
     @State private var expanded = false
-    init(_ text: String, title: String? = nil, diff: Bool = false, mono: Bool = true) { self.text = text; self.title = title; self.diff = diff; self.mono = mono }
+    init(_ text: String, changes: [HostAPI.PendingApproval.Change] = [], mono: Bool = true) {
+        self.text = text; self.changes = changes; self.mono = mono
+    }
+    private static let limit = 12
 
-    var body: some View {
-        let lines = text.components(separatedBy: "\n"), hidden = lines.count - 12
-        VStack(alignment: .leading, spacing: 4) {
-            if let title { Text(title).font(.caption.monospaced().weight(.semibold)) }
-            Text(styled(expanded || hidden <= 2 ? lines : Array(lines.prefix(12)))).font(mono ? .system(.caption, design: .monospaced) : .callout).textSelection(.enabled)
-            if hidden > 2 { Button(expanded ? "Show less" : "Show all \(lines.count) lines") { expanded.toggle() }.font(.caption).buttonStyle(.borderless) }
+    private struct Row { var text: String; var role: Role; enum Role { case plain, file, added, removed, note } }
+    private var rows: [Row] {
+        guard !changes.isEmpty else { return text.components(separatedBy: "\n").map { Row(text: $0, role: .plain) } }
+        return changes.flatMap { change -> [Row] in
+            let lines = change.diff.components(separatedBy: "\n").filter { !$0.isEmpty }
+            let mark = ["add": " (new)", "delete": " (deleted)", "replace": " (replaces the whole file)"][change.kind] ?? ""
+            return [Row(text: change.path + mark, role: .file)] + lines.map { line in
+                Row(text: line, role: line.hasPrefix("+") ? .added : line.hasPrefix("-") ? .removed : line.hasPrefix("@@") ? .note : .plain)
+            }
         }
-        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+    }
+    var body: some View {
+        let rows = rows, hidden = rows.count - Self.limit
+        VStack(alignment: .leading, spacing: 4) {
+            Text(styled(expanded || hidden <= 2 ? rows : Array(rows.prefix(Self.limit))))
+                .font(mono ? .system(.caption, design: .monospaced) : .callout)
+                .foregroundStyle(.primary).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            if hidden > 2 {
+                Button(expanded ? "Show less" : "Show all \(rows.count) lines" + (changes.count > 1 ? " in \(changes.count) files" : "")) { expanded.toggle() }.buttonStyle(.borderless).font(.caption)
+                    .accessibilityIdentifier("approval-show-all")
+            }
+        }
+        .padding(.horizontal, 9).padding(.vertical, 6)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
     }
-    private func styled(_ lines: [String]) -> AttributedString {
+    private func styled(_ rows: [Row]) -> AttributedString {
         var result = AttributedString()
-        for (index, text) in lines.enumerated() {
-            var line = AttributedString((index > 0 ? "\n" : "") + text)
-            if diff, text.hasPrefix("+") { line.foregroundColor = .green } else if diff, text.hasPrefix("-") { line.foregroundColor = .red }
+        for (index, row) in rows.enumerated() {
+            var line = AttributedString((index > 0 ? "\n" : "") + row.text)
+            switch row.role {
+            case .plain: break
+            case .file: line.font = .system(.caption, design: .monospaced).weight(.semibold)
+            case .added: line.foregroundColor = .green
+            case .removed: line.foregroundColor = .red
+            case .note: line.foregroundColor = .secondary
+            }
             result += line
         }
         return result

@@ -18,7 +18,7 @@ struct NextArtifactsPage: View {
     @FocusState private var findFocused: Bool
     /// Worktree path → URLs of the pull requests made from it (#171), found off the main thread.
     @State private var pullRequests: [String: [String]] = [:]
-    /// Obsidian note link → its file, for Copy Path (#183), found off the main thread.
+    /// Obsidian note link → its file, for Copy Path and Reveal in Finder, found off the main thread.
     @State private var notePaths: [String: String] = [:]
     /// The Finished section (#316) starts collapsed; a ⌘F search shows its matches anyway.
     @State private var showsFinished = false
@@ -104,9 +104,12 @@ struct NextArtifactsPage: View {
         .task(id: all.filter { $0.kind == .note }.map(\.id)) {
             let notes = all.filter { $0.kind == .note }
             guard !notes.isEmpty else { notePaths = [:]; return }
+            let projectRoot = RemoteHosts.shared.localModel?.state.settings.projectRoot ?? ""
             let found = await Task.detached {
-                let vaults = GoalArtifact.obsidianVaults()
-                return Dictionary(notes.compactMap { note in note.filePath(vaults: vaults).map { (note.id, $0) } }, uniquingKeysWith: { first, _ in first })
+                let vaults = LocalObsidianVaults(projectRoot: projectRoot, registered: GoalArtifact.obsidianVaults())
+                return Dictionary(notes.compactMap { note in
+                    note.destination.flatMap { FinderReveal.note($0, vaults: vaults) }.map { (note.id, $0.path) }
+                }, uniquingKeysWith: { first, _ in first })
             }.value
             if !Task.isCancelled { notePaths = found }
         }
@@ -355,6 +358,7 @@ private struct ArtifactRow: View {
         .contextMenu { actions }
     }
     @ViewBuilder private var actions: some View {
+        FinderReveal.button(FinderReveal.artifact(artifact, remote: remote, notePath: path))
         if let link = artifact.copyableLink { Button("Copy Link") { copy(link) } }
         if let path { Button("Copy Path") { copy(path) } }
         Divider()

@@ -55,6 +55,9 @@ struct ManagerView: View {
                             QueuedView(command: command, sending: model.inFlight == command.requestID,
                                        edit: { editing = command }, delete: { Task { await model.remove(command.requestID) } })
                         }
+                        ForEach(manager?.pendingRequests ?? []) { request in
+                            PhoneApprovalCard(model: model, approval: request)
+                        }
                         if manager?.running == true {
                             WorkingLine(text: "Working…").accessibilityIdentifier("managerWorking")
                         }
@@ -69,6 +72,12 @@ struct ManagerView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .modifier(DiscussionScrolling(proxy: proxy, hasOlder: (thread?.entries.count ?? 0) > shown || thread?.before != nil,
                                               key: [shown, thread?.entries.count ?? 0]) { await showOlder() })
+                .onChange(of: manager?.pendingRequests?.map(\.id)) { proxy.scrollTo("bottom") }
+                .onChange(of: model.managerRequest) {
+                    path = []
+                    composing = false
+                    proxy.scrollTo("bottom")
+                }
                 .onChange(of: queued.count) { proxy.scrollTo("bottom") }
                 .onChange(of: thread?.entries.first?.id) { proxy.scrollTo("bottom") }
                 .onChange(of: manager?.running) { proxy.scrollTo("bottom") }

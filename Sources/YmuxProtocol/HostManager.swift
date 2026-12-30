@@ -26,9 +26,11 @@ extension HostAPI {
         public var total: Int
         /// Actionable inbox messages (#349); absent on older hosts. No automatic manager turn.
         public var inboxCount: Int?
-        public init(sessionID: String, title: String, provider: String, model: String? = nil, phase: String, phaseTitle: String, running: Bool, clearBlocker: String? = nil, clears: Int, total: Int, inboxCount: Int? = nil, description: String? = nil) {
+        public var pendingRequests: [PendingApproval]?
+        public init(sessionID: String, title: String, provider: String, model: String? = nil, phase: String, phaseTitle: String, running: Bool, clearBlocker: String? = nil, clears: Int, total: Int, inboxCount: Int? = nil, description: String? = nil, pendingRequests: [PendingApproval]? = nil) {
             self.sessionID = sessionID; self.title = title; self.provider = provider; self.model = model; self.phase = phase; self.phaseTitle = phaseTitle
             self.running = running; self.clearBlocker = clearBlocker; self.clears = clears; self.total = total; self.inboxCount = inboxCount; self.description = description
+            self.pendingRequests = pendingRequests
         }
     }
     /// Omitted conversationID always addresses the oldest open conversation.

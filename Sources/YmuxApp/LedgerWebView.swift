@@ -91,6 +91,11 @@ final class ReadOnlyWebView: WKWebView {
         if event?.type == .leftMouseDown, window?.firstResponder is AttachmentTextView { return true }
         return super.acceptsFirstMouse(for: event)
     }
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        guard !isSpare, let bridge = navigationDelegate as? LedgerWebView.Bridge else { return }
+        bridge.fileMenu.update(menu, remote: bridge.mentionHost?.view.isRemote == true, assets: bridge.assets)
+    }
     override func mouseUp(with event: NSEvent) {
         clearHighlight()
         super.mouseUp(with: event)
@@ -254,6 +259,7 @@ struct LedgerWebView: NSViewRepresentable {
                 #if DEBUG
                 NSLog("ymux discussion patch \(generation) did not apply; reloading")
                 #endif
+                if let target, bridge.target == target { bridge.anchor = target.entryID }
                 bridge.blocks = nil; bridge.scroll = -1; bridge.incomingStart = incoming; bridge.loading = true
                 bridge.load(view)
             }
@@ -283,7 +289,9 @@ struct LedgerWebView: NSViewRepresentable {
         bridge.identity = identity; bridge.entryCount = entryCount; bridge.html = html
         bridge.head = patchable?.head; bridge.blocks = patchable?.blocks; bridge.loading = true
         let next = html
-        if same {
+        // With an explicit anchor the old offset is irrelevant. Start this load immediately:
+        // otherwise the shorter remote snapshot can finish and consume the new anchor first.
+        if same, bridge.anchor == nil {
             view.evaluateJavaScript("({y:window.scrollY,near:window.innerHeight+window.scrollY>=document.body.scrollHeight-100})") { value, _ in
                 guard bridge.html == next, bridge.identity == identity else { return }
                 let position = value as? [String: Any]
@@ -305,6 +313,7 @@ struct LedgerWebView: NSViewRepresentable {
         var head: NextThreadHTML.Head?, blocks: [DiscussionPatch.Block]?
         var loading = false, patches = 0, patchFailures = 0
         /// The page's goal links and bare goal IDs (#478). `html` and `blocks` keep their placeholders.
+        let fileMenu = WebFileMenu()
         let mentions = GoalMentionPage()
         var mentionHost: (any WorkspaceHost)?
         override init() {
@@ -320,11 +329,12 @@ struct LedgerWebView: NSViewRepresentable {
             view.callAsyncJavaScript("document.getElementById('thread-colors').textContent = colors",
                                      arguments: ["colors": next.colors], in: nil, in: .defaultClient, completionHandler: nil)
         }
+        private var navigation: WKNavigation?
         /// Loads `html`, with what its goal mentions are now.
         func load(_ view: WKWebView) {
             replyViewport = nil
             mentions.show(html, on: mentionHost, in: view)
-            view.loadHTMLString(mentions.fill(html), baseURL: nil)
+            navigation = view.loadHTMLString(mentions.fill(html), baseURL: nil)
         }
         /// For a spare view (#270): it holds a prepared page that WebKit has put on screen.
         var ready = false
@@ -470,6 +480,7 @@ struct LedgerWebView: NSViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { reveal() }
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard navigation === self.navigation else { return }
             PerfMarks.mark("web.finish")
             defer { show(webView); if !webView.isLoading { onLoaded?() } }
             loading = webView.isLoading
@@ -495,16 +506,30 @@ struct LedgerWebView: NSViewRepresentable {
             guard navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url else { decisionHandler(navigationAction.request.url?.scheme == "about" ? .allow : .cancel); return }
             decisionHandler(.cancel)
             if url.scheme == "ymux-ledger", url.host == "expand" { expand(webView, keyboard: false) }
-            else { open(url) }
+            else { open(url, in: webView) }
         }
         /// A link in the page: an app action, an attachment or an outside URL.
-        func open(_ url: URL) {
-            if url.scheme == "ymux-ledger", let operation = url.host, ["reply", "complete", "edit", "delete", "expand"].contains(operation),
+        func open(_ url: URL, in webView: WKWebView? = nil, copyBoard: NSPasteboard = .general) {
+            if url.scheme == "ymux-ledger", let operation = url.host, ["reply", "complete", "edit", "delete", "expand", "copy"].contains(operation),
                let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
                let id = parts.queryItems?.first(where: { $0.name == "goal" })?.value,
-               let action = parts.queryItems?.first(where: { $0.name == "action" })?.value { onAction?(operation, id, action) }
+               let action = parts.queryItems?.first(where: { $0.name == "action" })?.value {
+                guard operation == "copy" else { onAction?(operation, id, action); return }
+                guard identity == id, let mentionHost, GoalActions.copyLink(mentionHost, id, entryID: action, to: copyBoard) else { return }
+                webView?.callAsyncJavaScript("""
+                    const link = document.getElementById('entry-' + entry)?.querySelector('.copy-link');
+                    if (!link) return;
+                    clearTimeout(link.reset);
+                    link.classList.add('copied');
+                    link.textContent = 'Copied';
+                    link.reset = setTimeout(() => {
+                        link.classList.remove('copied');
+                        link.textContent = 'Copy link';
+                    }, 1400);
+                    """, arguments: ["entry": action], in: nil, in: .page, completionHandler: nil)
+            }
             else if let guide = LedgerMarkdown.reviewGuideID(url) { NotificationCenter.default.post(name: .openReviewGuide, object: guide) }
-            else if let goal = LedgerMarkdown.goalID(url) { GoalMentionHosts.shared.open(goal) }
+            else if let goal = GoalReference.target(url) { GoalMentionHosts.shared.open(goal) }
             else if TriggerLinks.open(url) {}
             else if let assets, let file = LedgerMarkdown.attachmentFile(url, directory: assets) { NSWorkspace.shared.open(file) }
             else if let assets, url.scheme == "ymux-asset", url.host == "file", let fetchAsset {
@@ -715,6 +740,7 @@ final class LedgerStack: NSView {
     override func accessibilityChildren() -> [Any]? { [current] }
     private static func configuration(_ bridge: LedgerWebView.Bridge, store: WKWebsiteDataStore, listener: PageListener) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
+        bridge.fileMenu.install(in: configuration.userContentController)
         configuration.websiteDataStore = store
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.setURLSchemeHandler(bridge, forURLScheme: "ymux-asset")

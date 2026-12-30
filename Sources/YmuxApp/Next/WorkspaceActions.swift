@@ -20,12 +20,13 @@ import YmuxCanvas
     }
     static func requestUpdate(_ model: any WorkspaceHost, _ id: String) { run(model) { try model.requestGoalReview(id) } }
     static func newGoal(_ model: any WorkspaceHost, inProject project: String) { run(model) { try model.ui.openNewGoal(project: project) } }
-    static func copyLink(_ model: any WorkspaceHost, _ id: String, to board: NSPasteboard = .general) {
-        with(model, id) { goal in
-            board.clearContents()
-            board.setString(GoalReference.markdownLink(title: goal.title, id: goal.id), forType: .string)
-            if let url = GoalReference.url(goal.id) { board.setString(url.absoluteString, forType: .URL) }
-        }
+    @discardableResult static func copyLink(_ model: any WorkspaceHost, _ id: String, entryID: String? = nil, to board: NSPasteboard = .general) -> Bool {
+        guard let goal = goal(model, id), let url = GoalReference.url(id, entryID: entryID) else { return false }
+        if let entryID, !model.view.goalLedger(id).contains(where: { $0.id == entryID && $0.deletedAt == nil }) { return false }
+        board.clearContents()
+        guard board.setString(GoalReference.markdownLink(title: goal.title, id: id, entryID: entryID), forType: .string) else { return false }
+        board.setString(url.absoluteString, forType: .URL)
+        return true
     }
     static func newSideGoal(_ model: any WorkspaceHost, _ id: String) {
         with(model, id) { goal in

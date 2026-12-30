@@ -22,6 +22,7 @@ struct ApprovalCardView: View {
     @State private var showRuleBuilder = false
     @State private var scope: RuleScope = .session
     @State private var rulePattern = ""
+    @State private var rulePatterns: [String]?
     @State private var picked: [String: Set<Int>] = [:]
     @State private var typed: [String: String] = [:]
     @State private var stop = 0
@@ -35,7 +36,11 @@ struct ApprovalCardView: View {
     private enum Stop: Equatable { case terminal, option(Int), choice(question: Int, Int), submit }
 
     private var busy: Bool { sending || sent }
-    private var validRule: Bool { AgyApprovalRule.isValid(rulePattern) }
+    private var validRule: Bool { rulePatterns?.allSatisfy(AgyApprovalRule.isValid) ?? AgyApprovalRule.isValid(rulePattern) }
+    private func select(_ suggestion: AgentRequestCard.RuleSuggestion) {
+        rulePattern = suggestion.pattern
+        rulePatterns = suggestion.patterns?.isEmpty == false ? suggestion.patterns : nil
+    }
     private var session: Session? { model.view.session(request.sessionID) }
     /// One question with one answer is answered by the click on it.
     private var answersAtOnce: Bool { card.questions.count == 1 && !card.questions[0].multiple && !card.questions[0].choices.contains { $0.preview != nil } }
@@ -170,7 +175,7 @@ struct ApprovalCardView: View {
                     Button {
                         withAnimation(.easeInOut(duration: 0.15)) {
                             showRuleBuilder.toggle()
-                            if showRuleBuilder && rulePattern.isEmpty { rulePattern = card.suggestions.first?.pattern ?? "" }
+                            if showRuleBuilder, rulePattern.isEmpty, let first = card.suggestions.first { select(first) }
                         }
                     } label: {
                         HStack(spacing: 4) {
@@ -344,9 +349,9 @@ struct ApprovalCardView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(info.suggestions, id: \.id) { suggestion in
-                            let selected = rulePattern == suggestion.pattern
+                            let selected = rulePattern == suggestion.pattern && rulePatterns == suggestion.patterns
                             Button {
-                                rulePattern = suggestion.pattern
+                                select(suggestion)
                             } label: {
                                 Text(suggestion.label)
                                     .font(.caption)
@@ -362,14 +367,23 @@ struct ApprovalCardView: View {
                 }
             }
 
-            HStack(spacing: 6) {
-                TextField("command(git status)", text: $rulePattern)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.caption, design: .monospaced))
-                    .accessibilityIdentifier("approval-rule-field")
-                Image(systemName: validRule ? "checkmark.circle.fill" : "exclamationmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(validRule ? theme.successColor : theme.secondaryTextColor)
+            if let rulePatterns {
+                ForEach(rulePatterns, id: \.self) { pattern in
+                    Text(pattern).font(.caption.monospaced()).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 5))
+                }
+            } else {
+                HStack(spacing: 6) {
+                    TextField("command(git status)", text: $rulePattern)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.caption, design: .monospaced))
+                        .accessibilityIdentifier("approval-rule-field")
+                    Image(systemName: validRule ? "checkmark.circle.fill" : "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(validRule ? theme.successColor : theme.secondaryTextColor)
+                }
             }
 
             if let warning = info.chainedWarning {
@@ -386,7 +400,9 @@ struct ApprovalCardView: View {
 
             HStack(spacing: 8) {
                 Button(scope == .forever ? "Approve & Save Forever" : "Approve for Session") {
-                    submit(["decision": scope == .forever ? "allow_forever" : "allow_session", "rule": rulePattern])
+                    let decision = scope == .forever ? "allow_forever" : "allow_session"
+                    if let rulePatterns { submit(["decision": decision, "rules": rulePatterns]) }
+                    else { submit(["decision": decision, "rule": rulePattern]) }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)

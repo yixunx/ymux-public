@@ -12,6 +12,25 @@ import YmuxCore
         ("Gate fitter", true, .terminal), ("Bookkeeper", false, .codexEdit), ("Permit clerk", false, .codexAsked)]
     static var answers: [String: String] = [:]
 
+    static func addInbox(_ c: Coordinator, project: URL) throws {
+        guard let manager = c.view.goalManagers.last else { throw YmuxError.message("Missing manager") }
+        let goal = try c.updateGoal(managerID: manager.id, args: ["title": "Check the build", "project_ids": [project.path],
+            "ledger_message": "Review the working tree and run tests."])
+        var lead = Session(projectID: project.path, title: "Build lead", workspace: project.path, manager: true)
+        lead.parentID = manager.id; lead.coordinatorGoalID = goal.id
+        c.state.sessions.append(lead)
+        if let i = c.state.goals?.firstIndex(where: { $0.id == goal.id }) { c.state.goals?[i].managerID = lead.id }
+        for (name, title, command) in [("chain", "Test runner", "git status && swift test 2>&1 | tail -20"),
+                                        ("worker", "Reviewer", "git diff --stat")] {
+            var worker = Session(projectID: project.path, title: title, workspace: project.path)
+            worker.parentID = lead.id; worker.goalID = goal.id
+            c.state.sessions.append(worker)
+            try c.askFixtureCommand(worker.id, name: name, command: command, unsandboxed: name == "chain")
+        }
+        try c.askFixtureCommand(manager.id, name: "manager", command: "git log -5 --oneline")
+        try c.persist()
+    }
+
     static func remove(_ c: Coordinator) {
         let ids = Set((c.state.goals ?? []).filter { $0.title == goalTitle }.map(\.id)), titles = Set(asks.map(\.title))
         let agents = Set(c.state.sessions.filter { titles.contains($0.title) }.map(\.id))

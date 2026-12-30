@@ -22,6 +22,25 @@ final class GoalMentionTests: XCTestCase {
         XCTAssertEqual(GoalReference.plainLinks(link), #"修复 [beta] *a_b* (x) \ & $5"#)
     }
 
+    func testMessageTargetAndMarkdown() throws {
+        let entry = UUID().uuidString
+        let url = try XCTUnwrap(GoalReference.url(id, entryID: entry))
+        XCTAssertEqual(url.absoluteString, "ymux://goal?id=\(id)&entry=\(entry)")
+        XCTAssertEqual(GoalReference.goalID(url), id)
+        XCTAssertEqual(GoalReference.target(url)?.entryID, entry)
+        XCTAssertEqual(GoalReference.target(URL(string: "YMUX://Goal/?entry=\(entry)&id=\(id)")!), GoalReference.target(url))
+        XCTAssertNil(GoalReference.target(GoalReference.url(id)!)?.entryID)
+        for query in ["entry=a", "id=a&entry", "id=a&entry=", "id=a&entry=b&entry=c", "id=a&entry=b&host=h",
+                      "id=a&entry=%26id%3Db", "id=a&entry=%3Cscript%3E", "id=a&entry=" + String(repeating: "a", count: 65)] {
+            XCTAssertNil(GoalReference.target(URL(string: "ymux://goal?" + query)!), query)
+        }
+        let title = "A [beta] *x* \\ $5"
+        let link = GoalReference.markdownLink(title: title, id: id, entryID: entry)
+        XCTAssertEqual(link, #"[A &#91;beta&#93; \*x\* \\ \$5 · message](\#(url))"#)
+        XCTAssertEqual(GoalReference.plainLinks(link), title + " · message")
+        XCTAssertEqual(GoalReference.plainLinks(link) { _ in "Current" }, "Current · message")
+    }
+
     func testBareIDsStandAlone() {
         func found(_ text: String) -> [String] { GoalReference.bareIDs(in: text).map { String(text[$0]) } }
         XCTAssertEqual(found("goal manager 在 devbox 上建好了 goal 5EEDF00D"), ["5EEDF00D"])

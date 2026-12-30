@@ -377,7 +377,7 @@ import XCTest
         let check = try XCTUnwrap(saved.checks.first)
         XCTAssertEqual(check.prWatch?.url, "https://github.com/o/r/pull/7"); XCTAssertEqual(check.prWatch?.wakeOn, ["review"]); XCTAssertEqual(check.prWatch?.everySeconds, 300)
         XCTAssertEqual(check.polledWatch?.key, "github.com/o/r#7")
-        XCTAssertNotNil(check.info["pr_watch"], "the legacy field is still shown")
+        XCTAssertNil(c.checkInfo(check)["pr_watch"])
         XCTAssertEqual((c.checkInfo(check)["trigger"] as? Object)?["name"] as? String, "github.pr")
         // Updating it as a pr_watch keeps the same check and baseline.
         let again = try update(c, id, lead, [["condition": "Review", "check_method": "-", "next_check_at": later(), "pr_watch": ["url": "https://github.com/o/r/pull/7", "wake_on": ["review"], "every_seconds": 300]]])

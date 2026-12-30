@@ -97,6 +97,39 @@ final class AgentFeedUpgradeTests: XCTestCase {
         XCTAssertNotEqual(store.state(for: "host:A").windowState, FeedWindowState())
     }
 
+    @MainActor
+    func testDelayedTimelineMountPreservesAnchorAcrossInterruptedSwitch() async throws {
+        final class Flipped: NSView { override var isFlipped: Bool { true } }
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 900))
+        scroll.documentView = Flipped(frame: NSRect(x: 0, y: 0, width: 420, height: 2400))
+        scroll.layoutSubtreeIfNeeded()
+        let controller = AgentFeedScrollController()
+        controller.attach(to: scroll)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 385))
+        let anchor = controller.captureAnchor()
+        XCTAssertFalse(anchor.isPinnedToBottom)
+        let outgoing = AgentFeedScrollAttachView.ScrollAttachNSView()
+        outgoing.controller = controller
+        outgoing.generation = controller.timelineGeneration
+        scroll.documentView?.addSubview(outgoing)
+        controller.detachTimeline()
+        XCTAssertEqual(controller.captureAnchor(), anchor)
+        controller.restoreAnchor(nil)
+        controller.restoreAnchor(anchor)
+        outgoing.attachIfPossible()
+        scroll.contentView.scroll(to: .zero)
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(scroll.contentView.bounds.origin.y, 0, accuracy: 0.5)
+        XCTAssertEqual(controller.captureAnchor(), anchor)
+        controller.restoreAnchor(nil)
+        scroll.contentView.scroll(to: .zero)
+        controller.restoreAnchor(anchor)
+        controller.attach(to: scroll)
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(scroll.contentView.bounds.origin.y, 385, accuracy: 0.5)
+        XCTAssertFalse(controller.isPinnedToBottom)
+    }
+
     // MARK: - Per-Session Store Isolation & New Reply Indicator
 
     @MainActor
@@ -195,7 +228,7 @@ final class AgentFeedUpgradeTests: XCTestCase {
         router.configure(model: coordinator, session: session)
 
         // No full output cached -> must report incomplete and return nil (never preview!).
-        XCTAssertFalse(router.hasCompleteFullOutput(for: item))
+        XCTAssertTrue(router.fullOutputCandidates(for: [item]).isEmpty)
         XCTAssertNil(router.verifiedCompleteFullOutput(for: item))
     }
 
@@ -340,49 +373,100 @@ final class AgentFeedUpgradeTests: XCTestCase {
         XCTAssertLessThan(h720.height, h420.height)
     }
 
+    private func key(_ revision: Int, maxBlocks: Int = 9, query: String = "") -> AgentFeedBuilder.Key {
+        .init(revision: revision, itemCount: 1, isActiveTurn: true, isRemote: false,
+              canOpenRemoteInVSCode: false, filterQuery: query, visibleTurns: 3, maxBlocks: maxBlocks)
+    }
+
     @MainActor
-    func testSessionStoreCachesBuildByMaxBlocksAndEvictsOldestSessions() {
+    func testSessionStoreCachesBuildByMaxBlocksAndEvictsOldestSessions() async throws {
         let store = AgentFeedSessionStore()
-        var computeCount = 0
-        func key(maxBlocks: Int) -> AgentFeedSessionStore.BuildCacheKey {
-            AgentFeedSessionStore.BuildCacheKey(
-                revision: 1,
-                itemCount: 10,
-                isActiveTurn: false,
-                isRemote: false,
-                canOpenRemoteInVSCode: false,
-                filterQuery: "",
-                visibleTurns: 3,
-                maxBlocks: maxBlocks
-            )
+        let items = [AgentFeedItem(kind: .assistant, text: "**hello**")]
+        func build(_ max: Int) async throws -> AgentFeedBuilder.Snapshot {
+            try await store.builder(for: "s0").build(key: key(1, maxBlocks: max), items: items,
+                                                     directories: [], fullOutputs: [:])
         }
-        _ = store.cachedBuild(for: "s0", cacheKey: key(maxBlocks: 9)) { cache in
-            computeCount += 1
-            return FeedPresentation.build(items: [], cache: cache)
-        }
-        _ = store.cachedBuild(for: "s0", cacheKey: key(maxBlocks: 9)) { cache in
-            computeCount += 1
-            return FeedPresentation.build(items: [], cache: cache)
-        }
-        XCTAssertEqual(computeCount, 1)
+        let first = try await build(9)
+        let second = try await build(9)
+        XCTAssertTrue(first === second)
+        XCTAssertEqual(first.markdown["**hello**"], FeedMarkdown.parse("**hello**"))
+        let expanded = try await build(25)
+        XCTAssertFalse(first === expanded)
+        for i in 1...33 { _ = store.builder(for: "s\(i)") }
+        let evicted = try await build(25)
+        XCTAssertFalse(expanded === evicted)
+        let filtered = try await store.builder(for: "s0").build(
+            key: key(1, maxBlocks: 25, query: "absent"), items: items, directories: [], fullOutputs: [:])
+        XCTAssertTrue(filtered.result.turns.isEmpty)
+    }
 
-        // Changing maxBlocks misses cache and recomputes.
-        _ = store.cachedBuild(for: "s0", cacheKey: key(maxBlocks: 25)) { cache in
-            computeCount += 1
-            return FeedPresentation.build(items: [], cache: cache)
+    @MainActor
+    func testCancelledBuildCannotPublishAfterReturningToSameSession() async throws {
+        let renderer = AgentFeedRenderer()
+        let old = try await AgentFeedBuilder().build(key: key(1), items: [.init(kind: .assistant, text: "old")],
+                                                      directories: [], fullOutputs: [:])
+        let newest = try await AgentFeedBuilder().build(key: key(2), items: [.init(kind: .assistant, text: "new")],
+                                                         directories: [], fullOutputs: [:])
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        renderer.request(for: "A") {
+            start.finish()
+            for await _ in gate {}
+            return old
         }
-        XCTAssertEqual(computeCount, 2)
+        for await _ in started {}
+        renderer.request(for: "B") { old }
+        renderer.request(for: "A") { newest }
+        XCTAssertNil(renderer.snapshot(for: "A"))
+        XCTAssertNil(renderer.snapshot(for: "B"))
+        release.finish()
+        try await awaitSnapshot(newest, in: renderer, for: "A")
+        XCTAssertNil(renderer.snapshot(for: "B"))
+        renderer.cancel()
+        XCTAssertNil(renderer.snapshot(for: "A"))
+    }
 
-        // Filling beyond LRU capacity (32) evicts the oldest session key ("s0").
-        for i in 1...33 {
-            _ = store.cachedBuild(for: "s\(i)", cacheKey: key(maxBlocks: 9)) { cache in
-                FeedPresentation.build(items: [], cache: cache)
-            }
+    @MainActor
+    func testStreamingCoalescesToNewestSnapshotWithoutClearingRenderedRows() async throws {
+        let renderer = AgentFeedRenderer()
+        let builder = AgentFeedBuilder()
+        func build(_ n: Int) async throws -> AgentFeedBuilder.Snapshot {
+            let item = AgentFeedItem(id: "reply", kind: .assistant, text: String(repeating: "x", count: n))
+            return try await builder.build(key: key(n), items: [item], directories: [], fullOutputs: [:])
         }
-        _ = store.cachedBuild(for: "s0", cacheKey: key(maxBlocks: 25)) { cache in
-            computeCount += 1
-            return FeedPresentation.build(items: [], cache: cache)
+        let first = try await build(1)
+        let second = try await build(2)
+        let latest = try await build(4)
+        renderer.request(for: "A") { first }
+        try await awaitSnapshot(first, in: renderer, for: "A")
+
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        renderer.request(for: "A") {
+            start.finish()
+            for await _ in gate {}
+            return second
         }
-        XCTAssertEqual(computeCount, 3)
+        for await _ in started {}
+        renderer.request(for: "A") { XCTFail("Superseded pending build ran"); return second }
+        renderer.request(for: "A") { latest }
+        XCTAssertTrue(renderer.snapshot(for: "A") === first)
+        release.finish()
+        try await awaitSnapshot(latest, in: renderer, for: "A")
+        XCTAssertNotNil(renderer.snapshot(for: "A")?.markdown["xxxx"])
+        renderer.request(for: "B") { first }
+        XCTAssertNil(renderer.snapshot(for: "A"))
+        XCTAssertNil(renderer.snapshot(for: "B"))
+        renderer.cancel()
+    }
+
+    @MainActor
+    private func awaitSnapshot(_ expected: AgentFeedBuilder.Snapshot, in renderer: AgentFeedRenderer,
+                               for key: String) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while renderer.snapshot(for: key) !== expected, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertTrue(renderer.snapshot(for: key) === expected)
     }
 }

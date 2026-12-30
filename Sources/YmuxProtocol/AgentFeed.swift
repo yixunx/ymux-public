@@ -160,7 +160,10 @@ public extension HostAPI {
             public struct Choice: Codable, Equatable, Sendable {
                 public var label: String
                 public var detail: String?
-                public init(label: String, detail: String? = nil) { self.label = label; self.detail = detail }
+                public var preview: String?
+                public init(label: String, detail: String? = nil, preview: String? = nil) {
+                    self.label = label; self.detail = detail; self.preview = preview
+                }
             }
             public var id: String
             public var text: String
@@ -176,10 +179,12 @@ public extension HostAPI {
             public var id: String
             public var label: String
             public var pattern: String
-            public init(id: String, label: String, pattern: String) {
+            public var patterns: [String]?
+            public init(id: String, label: String, pattern: String, patterns: [String]? = nil) {
                 self.id = id
                 self.label = label
                 self.pattern = pattern
+                self.patterns = patterns
             }
         }
 
@@ -201,6 +206,7 @@ public extension HostAPI {
         public var kind: String? = nil
         /// Where the command runs, when that isn't the agent's own folder.
         public var folder: String? = nil
+        public var target: String? = nil
         public var changes: [Change]? = nil
         /// Answered with `{"answers": {<question ID>: {"answers": [...]}}}` instead of an option.
         public var questions: [Question]? = nil
@@ -244,5 +250,19 @@ public extension HostAPI {
             self.chainedWarning = chainedWarning
             self.options = options
         }
+    }
+}
+
+/// Shared syntax for Antigravity rule editors and the host's matcher.
+public enum AgyRuleSyntax {
+    public static func isValid(_ pattern: String) -> Bool { parse(pattern) != nil }
+
+    public static func parse(_ raw: String) -> (action: String, target: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let open = trimmed.firstIndex(of: "("), trimmed.hasSuffix(")") else { return nil }
+        let action = String(trimmed[..<open]).trimmingCharacters(in: .whitespaces)
+        let target = String(trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)])
+        guard !action.isEmpty, !target.isEmpty else { return nil }
+        return (action, target)
     }
 }

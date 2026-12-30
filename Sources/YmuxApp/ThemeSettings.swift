@@ -354,7 +354,7 @@ private struct ThemeFilesInfo: View {
                     Button("Copy README Path") {
                         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(files.readme.path, forType: .string)
                     }
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([files.readme]) }
+                    FinderReveal.button(FinderReveal.path(files.readme.path, remote: false))
                 }
             }
             ForEach(files.errors.keys.sorted(), id: \.self) { name in

@@ -172,6 +172,7 @@ public struct RemoteLink: Sendable {
     /// The last discussion entry seen for each goal. The first view establishes the baseline.
     private var seenEntries: [String: (id: String, createdAt: Date)]?
     private var watched: Set<String> = []
+    private var loadingDiscussions: [String: Task<Void, Never>] = [:]
     /// The cache the current view was built from.
     private var lastSnapshot: HostClient.Snapshot?
     private var viewing: [String: Set<String>] = [:]
@@ -775,7 +776,22 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         guard !watched.contains(goalID) else { return }
         watched.insert(goalID)
         let client = self.client
-        Task { try? await client.watch(goalID) }
+        loadingDiscussions[goalID] = Task { [weak self] in
+            try? await client.watch(goalID)
+            self?.loadingDiscussions[goalID] = nil
+        }
+    }
+
+    /// A link can arrive before the watched discussion, or reach past its usual cache limit.
+    public func loadEntry(_ entryID: String, in goalID: String) async {
+        watch(goalID)
+        await loadingDiscussions[goalID]?.value
+        // HostClient evicts older watches after 50 goals, even if we've shown the goal before.
+        if !Task.isCancelled, link == .connected, await client.discussions[goalID] == nil {
+            try? await client.watch(goalID)
+        }
+        guard await client.loadThrough(entryID, in: goalID), !Task.isCancelled else { return }
+        await awaitWorkspaceEcho { Task.isCancelled || $0.goalLedger(goalID).contains { $0.id == entryID } }
     }
     public var prioritizedSessionIDs: [String] { get { [] } set {} }
     public func addAgentPostListener(_ listener: @escaping (Goal, GoalLedgerEntry) -> Void) -> UUID { let token = UUID(); agentPostListeners.append((token, listener)); return token }

@@ -101,24 +101,6 @@ public struct PullRequestWatch: Codable, Equatable, Sendable {
     static func canonicalURL(_ pr: PullRequest) -> String {
         "https://\(pr.repository.host)/\(pr.repository.owner)/\(pr.repository.name)/pull/\(pr.number)"
     }
-
-    var info: Object {
-        var info: Object = ["url": url, "wake_on": wakeOn, "ignore_authors": ignoreAuthors, "ignore_bots": ignoreBots, "every_seconds": everySeconds]
-        info["ignore_checks"] = ignoreChecks ?? []
-        if let pendingChecks {
-            info["pending_checks"] = pendingChecks
-            info["ci_note"] = "CI is pending as of the last successful poll. Use ignore_checks to exclude any names or patterns that should not count toward CI, and rearm: true to apply the filter."
-        }
-        switch watch.status {
-        case .waitingForFirstPoll: info["status"] = "waiting_for_first_poll"
-        case .unchanged: info["status"] = "unchanged"
-        case .changed: info["status"] = watch.wake != nil ? "changed_update_queued" : "changed_settling"
-        case .error(let error): info["status"] = "error"; info["last_error"] = error
-        }
-        info["last_poll_at"] = watch.lastPollAt.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull()
-        info["baseline_at"] = watch.baselineAt.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull()
-        return info
-    }
 }
 
 /// The pull request as the query returns it, before filters.

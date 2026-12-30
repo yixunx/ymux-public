@@ -10,6 +10,11 @@ struct GoalView: View {
     /// The newest posts laid out (DiscussionWindow).
     @State private var shown = DiscussionWindow.page
     @State private var loadingOlder = false
+    @State private var highlighted: AppModel.MessageRequest?
+    private var requested: AppModel.MessageRequest? {
+        guard discussion != nil, let request = model.messageRequest, request.goalID == goalID else { return nil }
+        return request
+    }
     @State private var completing: String?
     @State private var editing: HostClient.Command?
     @State private var images: [PendingImage] = []
@@ -67,7 +72,25 @@ struct GoalView: View {
             // A swipe down puts the keyboard away, as in Messages (#283); a plain ScrollView never does.
             .scrollDismissesKeyboard(.interactively)
             .modifier(DiscussionScrolling(proxy: proxy, hasOlder: (discussion?.entries.count ?? 0) > shown || discussion?.before != nil,
-                                          key: [shown, discussion?.entries.count ?? 0]) { await showOlder() })
+                                          key: [shown, discussion?.entries.count ?? 0], keepPlace: highlighted != nil) { await showOlder() })
+            .task(id: requested) {
+                guard let request = requested else { return }
+                await model.loadMessage(request)
+                guard !Task.isCancelled, model.messageRequest == request else { return }
+                model.messageRequest = nil
+                guard let index = discussion?.entries.firstIndex(where: { $0.id == request.entryID && $0.deletedAt == nil }) else { return }
+                shown = max(shown, index + 1)
+                highlighted = request
+            }
+            // Scroll after the rows have been inserted and the usual bottom anchoring has settled.
+            .task(id: highlighted) {
+                guard let highlighted else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(highlighted.entryID, anchor: .top)
+                try? await Task.sleep(for: .seconds(3))
+                if !Task.isCancelled { self.highlighted = nil }
+            }
             .onChange(of: queued.count) { proxy.scrollTo("bottom") }
             .onChange(of: discussion?.entries.first?.id) { _, id in
                 if let id, let asked = discussionChoiceReplies.removeValue(forKey: id),
@@ -112,6 +135,20 @@ struct GoalView: View {
             EntryView(entry: entry, model: model, goalID: goalID, leadID: goal?.lead?.sessionID,
                       openChoices: openChoices(for: entry, history: history), actionReplies: history.replies[entry.id] ?? [:],
                       onChoiceSend: { discussionChoiceReplies[$0] = entry.id })
+                .id(entry.id)
+                .overlay {
+                    if highlighted?.entryID == entry.id {
+                        RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
+                            .padding(.horizontal, -8).allowsHitTesting(false)
+                    }
+                }
+                .contextMenu {
+                    if entry.deletedAt == nil, let goal {
+                        Button("Copy Link", systemImage: "link") {
+                            UIPasteboard.general.string = GoalReference.markdownLink(title: goal.title, id: goalID, entryID: entry.id)
+                        }.accessibilityIdentifier("copyMessageLink")
+                    }
+                }
         }
     }
 
@@ -143,7 +180,7 @@ struct GoalView: View {
                         .font(.callout).foregroundStyle(.orange).accessibilityIdentifier("backgroundProblem")
                 }
             }
-            let approvals = (goal.pendingApprovals ?? []) + (goal.pendingRequests ?? [])
+            let approvals = goal.cards
             if !goal.humanActions.isEmpty || !approvals.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Needs you").font(.headline)
@@ -314,8 +351,14 @@ struct DiscussionScrolling: ViewModifier {
                 }
                 .task(id: key + [scrolled && nearTop && hasOlder ? 1 : 0]) { if scrolled, nearTop, hasOlder { await reachedTop() } }
         } else {
-            content.task {
-                for _ in 0..<3 { try? await Task.sleep(nanoseconds: 200_000_000); proxy.scrollTo("bottom", anchor: .bottom) }
+            content.task(id: keepPlace) {
+                guard !keepPlace, !scrolled else { return }
+                scrolled = true
+                for _ in 0..<3 {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
             }
         }
     }

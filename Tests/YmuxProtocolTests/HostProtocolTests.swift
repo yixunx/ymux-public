@@ -3,6 +3,25 @@ import YmuxProtocol
 
 /// The wire format and the faulty test pipe, without a host.
 final class HostProtocolTests: XCTestCase {
+    func testApprovalFieldsRoundTripAndDecodeOlderHosts() throws {
+        let decode = HostJSON.decoder(), encode = HostJSON.encoder()
+        let old = Data(#"{"sessionID":"s","title":"Manager","provider":"codex","phase":"idle","phaseTitle":"Idle","running":false,"clears":0,"total":0}"#.utf8)
+        var manager = try decode.decode(HostAPI.ManagerState.self, from: old)
+        XCTAssertNil(manager.pendingRequests)
+        let legacy = Data(#"{"id":"a","sessionID":"s","agentName":"Agent","method":"agy/requestPermission","title":"Run","detail":"","suggestions":[{"id":"tool","label":"Tool","pattern":"command(ls)"}],"options":[],"questions":[{"id":"q","text":"Name","choices":[{"label":"x"}],"multiple":false,"secret":false}]}"#.utf8)
+        var card = try decode.decode(HostAPI.PendingApproval.self, from: legacy)
+        XCTAssertNil(card.target)
+        XCTAssertNil(card.suggestions?.first?.patterns)
+        XCTAssertNil(card.questions?.first?.choices.first?.preview)
+        card.suggestions?[0].patterns = ["command(ls)", "command(tail)"]
+        card.questions?[0].choices[0].preview = "example"
+        card.target = "docs / read"
+        manager.pendingRequests = [card]
+        XCTAssertEqual(try decode.decode(HostAPI.ManagerState.self, from: encode.encode(manager)), manager)
+        XCTAssertTrue(AgyRuleSyntax.isValid(" command(=git log | tail) "))
+        XCTAssertFalse(AgyRuleSyntax.isValid("command()"))
+    }
+
     func testPiAndUnknownProviderStringsDoNotBreakGoalManagerOrModelDecoding() throws {
         for provider in ["pi", "future-harness"] {
             let session = HostAPI.SessionSummary(id: "s", title: "Lead", isLead: true, provider: provider, model: "vendor/model", phase: "idle", phaseTitle: "Idle")

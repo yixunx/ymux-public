@@ -1092,9 +1092,21 @@ public struct HostCaller: Sendable, Equatable {
 
     /// The goal's agents' open requests as cards, for the iPhone. One without a card stays a status only.
     private func wirePendingRequests(_ goal: Goal) -> [HostAPI.PendingApproval] {
-        let inputIDs = Set(model.view.goalInputSessions(goal).map(\.id))
-        guard !inputIDs.isEmpty else { return [] }
-        return model.attention.compactMap { request in
+        // The phone lists subgoals separately. Include only this goal's own agents and
+        // side chats so one request never appears on both a parent and a child.
+        guard !model.attention.isEmpty else { return [] }
+        var ids = Set(model.view.goalAssociatedSessions(goal).filter { !$0.archived }.map(\.id))
+        for request in model.attention {
+            if let chat = model.view.session(request.sessionID), chat.isSideChat, !chat.archived, chat.sideChatGoalID == goal.id {
+                ids.insert(chat.id)
+            }
+        }
+        guard !ids.isEmpty else { return [] }
+        return wirePendingRequests(sessionIDs: ids)
+    }
+
+    func wirePendingRequests(sessionIDs inputIDs: Set<String>) -> [HostAPI.PendingApproval] {
+        model.attention.compactMap { request in
             guard inputIDs.contains(request.sessionID), let card = request.card else { return nil }
             let session = model.view.session(request.sessionID)
             return Self.wire(card, request: request, agentName: session.map { model.view.agentName($0) } ?? "Agent", workspace: session?.workspace ?? "")
@@ -1117,13 +1129,14 @@ public struct HostCaller: Sendable, Equatable {
             detail: [card.target, card.detail ?? (files.isEmpty ? nil : files)].compactMap { $0 }.joined(separator: "\n"),
             command: card.command.map { AgentRequestCard.clip($0, 4000) }, path: card.path.map(shortened), bypassSandbox: card.bypassSandbox, reason: card.reason,
             supportsRuleBuilder: card.supportsRuleBuilder,
-            suggestions: card.suggestions.isEmpty ? nil : card.suggestions.map { .init(id: $0.id, label: $0.label, pattern: $0.pattern) },
+            suggestions: card.suggestions.isEmpty ? nil : card.suggestions.map { .init(id: $0.id, label: $0.label, pattern: $0.pattern, patterns: $0.patterns) },
             chainedWarning: card.chainedWarning, options: card.options.map { .init(id: $0.id, label: $0.label, style: $0.style, note: $0.note) })
+        wire.target = card.target
         wire.kind = card.kind.isEmpty ? nil : card.kind
         wire.folder = card.folder == workspace ? nil : card.folder
         wire.changes = changes.isEmpty ? nil : changes
         wire.questions = card.questions.isEmpty ? nil : card.questions.map { question in
-            .init(id: question.id, text: question.text, choices: question.choices.map { .init(label: $0.label, detail: $0.detail.isEmpty ? nil : $0.detail) }, multiple: question.multiple, secret: question.secret)
+            .init(id: question.id, text: question.text, choices: question.choices.map { .init(label: $0.label, detail: $0.detail.isEmpty ? nil : $0.detail, preview: $0.preview) }, multiple: question.multiple, secret: question.secret)
         }
         wire.inTerminal = card.inTerminal ? true : nil
         return wire

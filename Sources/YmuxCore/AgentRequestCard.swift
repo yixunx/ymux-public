@@ -62,7 +62,8 @@ public struct AgentRequestCard {
     public var inTerminal = false
     /// Antigravity's "Allow similar" rules.
     public var supportsRuleBuilder = false
-    public var suggestions: [AgyApprovalRule.Suggestion] = []
+    public typealias RuleSuggestion = AgyApprovalRule.Suggestion
+    public var suggestions: [RuleSuggestion] = []
     public var chainedWarning: String?
 
     init(title: String, kind: String = "") { self.title = title; self.kind = kind }
@@ -130,7 +131,7 @@ extension AgentRequestCard {
         supportsRuleBuilder = p["supportsRuleBuilder"] as? Bool ?? false
         suggestions = (p["suggestions"] as? [Object] ?? []).compactMap { row in
             let pattern = string(row["pattern"]), id = string(row["id"]), label = string(row["label"])
-            return pattern.isEmpty ? nil : AgyApprovalRule.Suggestion(id: id.isEmpty ? pattern : id, label: label.isEmpty ? pattern : label, pattern: pattern)
+            return pattern.isEmpty ? nil : AgyApprovalRule.Suggestion(id: id.isEmpty ? pattern : id, label: label.isEmpty ? pattern : label, pattern: pattern, patterns: row["patterns"] as? [String])
         }
         changes = (p["changes"] as? [Object] ?? []).map { Change(path: string($0["path"]), kind: string($0["kind"]), movedTo: $0["movedTo"] as? String, diff: string($0["diff"])) }
         questions = (p["questions"] as? [Object] ?? []).map { row in

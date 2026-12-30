@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import WebKit
 import YmuxCore
+import YmuxProtocol
 import YmuxMac
 import YmuxCanvas
 
@@ -19,7 +20,7 @@ extension Notification.Name {
     static func open(_ url: URL) -> Bool {
         // A proposed trigger's approval card, in the Triggers tab.
         if TriggerLinks.open(url) { return true }
-        if let goal = LedgerMarkdown.goalID(url) { GoalMentionHosts.shared.open(goal); return true }
+        if let goal = GoalReference.target(url) { GoalMentionHosts.shared.open(goal); return true }
         guard let id = LedgerMarkdown.reviewGuideID(url) else { return false }
         NotificationCenter.default.post(name: .openReviewGuide, object: id)
         return true
@@ -243,7 +244,7 @@ struct NextReviewPage: View {
             }
         }
         .sheet(item: $fileEdit) { opened in
-            ReviewFileEditor(edit: opened.edit, save: { try await opened.owner.saveReviewFile($0, text: $1) },
+            ReviewFileEditor(edit: opened.edit, worktree: opened.owner.view.isRemote ? nil : guide?.worktree, save: { try await opened.owner.saveReviewFile($0, text: $1) },
                              reload: { try await opened.owner.openReviewFile(guideID: guideID, path: $0.path, line: $0.line) },
                              finish: { error in
                                  fileEdit = nil
@@ -367,7 +368,7 @@ struct NextReviewPage: View {
                     VStack(spacing: 0) {
                         if find != nil { findBar }
                         ReviewWebView(html: html(presentation), identity: identity, initialScroll: memory.scrolls[identity] ?? 0, focus: focusRequest, reveal: revealRequest, find: find,
-                                      mentionHost: model, media: model.reviewMediaFolder(goal.id), fetchMedia: fetchMedia, assets: attachmentFolder, insert: insertRequest, onAttachmentPaste: pasteAttachments,
+                                      mentionHost: model, worktree: guide.worktree, media: model.reviewMediaFolder(goal.id), fetchMedia: fetchMedia, assets: attachmentFolder, insert: insertRequest, onAttachmentPaste: pasteAttachments,
                                       onFind: { findResult = ($0, $1) },
                                       onReveal: { found, reveal in revealed(found, reveal) },
                                       inlineDraft: inlineEdit?.markup.id,
@@ -546,6 +547,7 @@ struct NextReviewPage: View {
                 Text(ReviewGuide.checkout(worktree: guide.worktree, branch: p.version.branch) + " · base \(p.version.base.prefix(7)) … head \(p.source.head.prefix(7))" + (p.hasDiff ? " · " + p.lineSplit.text : ""))
                     .font(.callout.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     .help("The guide's diff runs from \(p.version.base) to \(p.source.head), in \(guide.worktree)" + (p.hasDiff ? ".\n" + p.lineSplit.detail + "\n" + ReviewLineSplit.method : ""))
+                    .contextMenu { FinderReveal.button(FinderReveal.path(guide.worktree, remote: model.view.isRemote)) }
             }
             if let pr = guide.pullRequest, let url = LedgerMarkdown.linkURL(pr.url) {
                 // Someone else's PR (#195): the lead reviews it and doesn't change its code.
@@ -1670,6 +1672,9 @@ final class ReviewWKWebView: WKWebView {
     }
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
+        if let bridge = navigationDelegate as? ReviewWebView.Bridge {
+            bridge.fileMenu.update(menu, remote: bridge.mentionHost?.view.isRemote == true, assets: bridge.assets, worktree: bridge.worktree, media: bridge.media)
+        }
         // WebKit otherwise sends the context menu's Paste straight to the web process.
         guard editingText, let item = menu.item(withTag: WebMenuItemTagPaste) else { return }
         item.target = self
@@ -1744,6 +1749,7 @@ struct ReviewWebView: NSViewRepresentable {
     var find: LedgerFind?
     /// The host whose review this is, to say where another host's goal is (#478).
     var mentionHost: (any WorkspaceHost)?
+    var worktree: String?
     /// The goal's stored review pictures, served to the page as `ymux-media:`.
     var media: URL?
     /// For a remote host: fetches a picture that isn't in `media` yet into it.
@@ -1771,6 +1777,7 @@ struct ReviewWebView: NSViewRepresentable {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.setURLSchemeHandler(context.coordinator, forURLScheme: ReviewMedia.scheme)
         configuration.setURLSchemeHandler(context.coordinator, forURLScheme: "ymux-asset")
+        context.coordinator.fileMenu.install(in: configuration.userContentController)
         ReviewPagePatch.install(in: configuration.userContentController)
         let view = ReviewWKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
@@ -1780,6 +1787,7 @@ struct ReviewWebView: NSViewRepresentable {
     }
     func updateNSView(_ view: WKWebView, context: Context) {
         let bridge = context.coordinator
+        bridge.worktree = worktree
         bridge.mentionHost = mentionHost; bridge.onLink = onLink; bridge.onComposer = onComposer; bridge.onFind = onFind; bridge.media = media; bridge.fetchMedia = fetchMedia; bridge.assets = assets; bridge.onReveal = onReveal
         bridge.setFind(find)
         if let view = view as? ReviewWKWebView {
@@ -1796,6 +1804,8 @@ struct ReviewWebView: NSViewRepresentable {
         (view as? ReviewWKWebView)?.snapshot(nil)
     }
     final class Bridge: NSObject, WKNavigationDelegate, WKURLSchemeHandler {
+        let fileMenu = WebFileMenu()
+        var worktree: String?
         private var html = "", identity = ""
         private var initialScroll: Double = 0
         private var shownHTML: String?, shownIdentity: String?

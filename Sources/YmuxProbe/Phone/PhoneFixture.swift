@@ -78,6 +78,8 @@ extension Probe {
                     _ = try? c.updateGoal(managerID: goal.managerID, args: ["goal_id": goal.id, "expected_revision": goal.revision, "human_actions": goal.humanActions + [text]])
                     return c.state.goals?.first { $0.id == goal.id }?.humanActions.contains(text) == true ? "added" : "failed"
                 // #478: the ID of the goal titled `title`, for links to it, and its renaming on the "Mac".
+                case "/entry-id":
+                    return c.state.goals?.first { $0.title == query["title"] }?.ledgerEntries?.last { $0.body == query["text"] }?.id ?? "no entry"
                 case "/goal-id": return c.state.goals?.first { $0.title == query["title"] }?.id ?? "no goal"
                 // A goal finished too long ago for `goals.list`, with that title; its ID.
                 case "/old-goal":
@@ -153,6 +155,10 @@ extension Probe {
                     if query["on"] == "1" { return (try? PhoneFixtureAgents.add(c, frontID: first.managerID, project: project)) != nil ? "added" : "failed" }
                     PhoneFixtureAgents.remove(c); try? c.persist(); return "removed"
                 case "/prompts": return PhoneFixtureAgents.prompts(query["session"] ?? "")
+                case "/approval-inbox":
+                    return (try? PhoneFixtureRequests.addInbox(c, project: project)) != nil ? "added" : "failed"
+                case "/approval-rules":
+                    return (c.state.settings.agyApprovalRules ?? []).map(\.pattern).joined(separator: ",")
                 case "/agent-requests":
                     if query["on"] == "1" { return (try? PhoneFixtureRequests.add(c, frontID: first.managerID, project: project)) != nil ? "added" : "failed" }
                     PhoneFixtureRequests.remove(c); try? c.persist(); return "removed"

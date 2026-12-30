@@ -29,7 +29,13 @@ struct GoalGroups {
         var id: String { groupID.map { "group:" + $0 } ?? title }
     }
     /// One thing waiting on the user: an open action, or an agent asking for input.
-    struct Request: Identifiable, Equatable { let goal: HostAPI.GoalSummary; let text: String; let isAction: Bool; var id: String { goal.id + "\u{1F}" + text } }
+    struct Request: Identifiable, Equatable {
+        let goal: HostAPI.GoalSummary
+        let text: String
+        let isAction: Bool
+        var approval: HostAPI.PendingApproval?
+        var id: String { approval.map { "card:" + $0.id } ?? (goal.id + "\u{1F}" + text) }
+    }
 
     /// The sections that stay closed until the user opens them, as on the Mac.
     static let collapsedByDefault: Set<String> = ["Background", "Closed runs", "Snoozed", "Done"]
@@ -77,11 +83,22 @@ struct GoalGroups {
     }
 
     static func requests(_ goals: [HostAPI.GoalSummary]) -> [Request] {
-        goals.filter { $0.status != "done" && $0.viewStatus != "snoozed" }.sorted(by: newerFirst).flatMap { goal in
-            goal.humanActions.map { Request(goal: goal, text: $0, isAction: true) }
-                + (goal.lead?.phase == "needsYou" ? [Request(goal: goal, text: "\(goal.lead!.title) is waiting for your input", isAction: false)] : [])
-        }
+        goals.sorted(by: newerFirst).flatMap { requests(for: $0) }
     }
+
+    static func requests(for goal: HostAPI.GoalSummary) -> [Request] {
+        guard goal.status != "done", goal.viewStatus != "snoozed" else { return [] }
+        var items = goal.humanActions.map { Request(goal: goal, text: $0, isAction: true) }
+        if goal.cards.isEmpty, let lead = goal.lead, lead.phase == "needsYou" {
+            items.append(Request(goal: goal, text: "\(lead.title) is waiting for your input", isAction: false))
+        }
+        items += goal.cards.map { Request(goal: goal, text: $0.title, isAction: false, approval: $0) }
+        return items
+    }
+}
+
+extension HostAPI.GoalSummary {
+    var cards: [HostAPI.PendingApproval] { (pendingApprovals ?? []) + (pendingRequests ?? []) }
 }
 
 /// The home screen's tabs (#266): the goal manager (#280, first, when the Mac has it), what
@@ -104,15 +121,16 @@ struct HomeView: View {
         let requests = GoalGroups.requests(model.goals)
         // An older Mac (or one not reached yet) has no goal manager tab.
         let managerAvailable = model.supports(.managerDiscussion)
+        let managers = managerAvailable ? model.managers.filter { $0.pendingRequests?.isEmpty == false } : []
         TabView(selection: Binding(get: { HomeTab.shown(tab, managerAvailable: managerAvailable) }, set: { tab = $0 })) {
             if managerAvailable {
                 ManagerView(model: model)
                     .tabItem { Label("Manager", systemImage: "sparkles") }
                     .tag(HomeTab.manager.rawValue)
             }
-            NeedsYouView(model: model, requests: requests)
+            NeedsYouView(model: model, requests: requests, managers: managers)
                 .tabItem { Label("Needs you", systemImage: "hand.raised") }
-                .badge(requests.count)
+                .badge(requests.count + managers.reduce(0) { $0 + ($1.pendingRequests?.count ?? 0) })
                 .tag(HomeTab.needsYou.rawValue)
             GoalsView(model: model)
                 .tabItem { Label("Goals", systemImage: "list.bullet") }
@@ -123,6 +141,7 @@ struct HomeView: View {
                 .tag(HomeTab.scheduled.rawValue)
         }
         .onChange(of: model.goalRequest, initial: true) { _, goal in if goal != nil { tab = HomeTab.goals.rawValue } }
+        .onChange(of: model.managerRequest) { tab = HomeTab.manager.rawValue }
         .onChange(of: model.triggerRequest) { _, request in if request != nil { tab = HomeTab.scheduled.rawValue } }
         .task(id: model.connection == .connected) { await model.loadTriggers() }
     }
@@ -144,6 +163,8 @@ private struct HomeToolbar: ToolbarContent {
 struct NeedsYouView: View {
     let model: AppModel
     let requests: [GoalGroups.Request]
+    let managers: [HostAPI.ManagerState]
+    @State private var navigationError: String?
     @State private var newGoal = false
     @State private var path: [String] = []
 
@@ -151,25 +172,39 @@ struct NeedsYouView: View {
         NavigationStack(path: $path) {
             List {
                 if model.showsDiagnostics { Text(model.diagnostics).font(.caption2).accessibilityIdentifier("diagnostics") }
-                ForEach(requests) { request in
-                    NavigationLink(value: request.goal.id) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            MentionText(request.text).font(.body)
-                            // Some requests can't be answered yet; this says whether the goal is still being worked on (#293).
-                            (Text(request.goal.title) + (GoalStatus.agentWorking(request.goal) ? Text(" · ") + GoalStatus.workingText : Text("")))
-                                .font(.caption).foregroundStyle(.secondary)
+                ForEach(managers, id: \.sessionID) { manager in
+                    ForEach(manager.pendingRequests ?? []) { card in
+                        inboxCard(card, title: "Goal manager" + (manager.description.map { " · " + $0 } ?? ""), icon: "sparkles") {
+                            Task {
+                                do { try await model.openManager(manager.sessionID) }
+                                catch { navigationError = error.localizedDescription }
+                            }
                         }
                     }
-                    // Its fixed answers (#400), right under it: a tap answers without opening the goal.
-                    if request.isAction, let choices = model.choices(request.goal, request.text) {
-                        ChoiceButtons(model: model, goalID: request.goal.id, action: request.text, choices: choices, compact: true)
-                            .listRowSeparator(.hidden, edges: .top)
-                            .accessibilityIdentifier("choices-" + request.text)
+                }
+                ForEach(requests) { request in
+                    if let card = request.approval {
+                        inboxCard(card, title: request.goal.title, icon: "target") { path.append(request.goal.id) }
+                    } else {
+                        NavigationLink(value: request.goal.id) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                MentionText(request.text).font(.body)
+                                // Some requests can't be answered yet; this says whether the goal is still being worked on (#293).
+                                (Text(request.goal.title) + (GoalStatus.agentWorking(request.goal) ? Text(" · ") + GoalStatus.workingText : Text("")))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        // Its fixed answers (#400), right under it: a tap answers without opening the goal.
+                        if request.isAction, let choices = model.choices(request.goal, request.text) {
+                            ChoiceButtons(model: model, goalID: request.goal.id, action: request.text, choices: choices, compact: true)
+                                .listRowSeparator(.hidden, edges: .top)
+                                .accessibilityIdentifier("choices-" + request.text)
+                        }
                     }
                 }
             }
             .overlay {
-                if requests.isEmpty {
+                if requests.isEmpty && managers.isEmpty {
                     if model.goals.isEmpty, model.connection != .connected {
                         ContentUnavailableView("Not reachable yet", systemImage: "desktopcomputer", description: Text("Goals appear here once ymux on your Mac is reachable."))
                     } else {
@@ -177,6 +212,9 @@ struct NeedsYouView: View {
                     }
                 }
             }
+            .alert("Couldn’t open conversation", isPresented: Binding(get: { navigationError != nil }, set: { if !$0 { navigationError = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(navigationError ?? "") }
             .navigationTitle("Needs you")
             .navigationDestination(for: String.self) { GoalView(model: model, goalID: $0).toolbar(.hidden, for: .tabBar) }
             .refreshable { await model.refresh() }
@@ -184,6 +222,21 @@ struct NeedsYouView: View {
             .sheet(isPresented: $newGoal) { NewGoalView(model: model) }
         }
         .opensGoals(model) { if path.last != $0 { path.append($0) } }
+    }
+
+    private func inboxCard(_ card: HostAPI.PendingApproval, title: String, icon: String, open: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(action: open) {
+                HStack {
+                    Label(title, systemImage: icon).multilineTextAlignment(.leading)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                }.font(.subheadline.weight(.medium)).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless).accessibilityIdentifier("open-" + card.id)
+            PhoneApprovalCard(model: model, approval: card)
+        }
+        .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
     }
 }
 
@@ -375,7 +428,7 @@ struct GoalRow: View {
     let goal: HostAPI.GoalSummary
     var parentTitle: String? = nil
     /// The goal's own requests: in a flat list, a parent doesn't repeat its subgoals' count.
-    private var needsYou: Int { goal.humanActions.count + (goal.lead?.phase == "needsYou" ? 1 : 0) }
+    private var needsYou: Int { GoalGroups.requests(for: goal).count }
     var body: some View {
         HStack(spacing: 10) {
             PhaseDot(phase: goal.phase, running: GoalStatus.agentWorking(goal))

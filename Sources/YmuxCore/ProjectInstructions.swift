@@ -17,13 +17,9 @@ enum ProjectInstructions {
         try "@AGENTS.md\n".write(to: directory.appendingPathComponent("CLAUDE.md"), atomically: true, encoding: .utf8)
     }
     private static let fallback = """
-    You are responsible for this project. Read PROJECT.md to understand its goal, context and current work.
+    You are responsible for this project. Read PROJECT.md to understand its goal, current state, and open backlog.
 
-    Before starting a task, add a TODO in PROJECT.md if needed. Complete the TODO after verification and update the project notes with relevant decisions.
-
-    Keep PROJECT.md's Deliverables section current: record each shipped artifact with its link, a short description and the date.
-
-    Update LOGS.md whenever work is finished, with the newest entries first. Preserve existing project files and user edits.
+    Keep PROJECT.md concise and current: update Current State & Decisions in place when decisions change, track only open cross-goal items in Backlog (remove completed items), and keep Key Links current. Do not maintain a separate LOGS.md file; goal discussions preserve history.
 
     Read applicable AGENTS.md instructions before changing code in a repository. Follow the user's authorized scope and record actual verification and remaining limitations.
 

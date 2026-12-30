@@ -260,7 +260,11 @@ import XCTest
         func info(after seconds: Double) -> Object {
             c.checkInfo(check, goal: c.state.goals![0], now: queuedAt.addingTimeInterval(seconds))
         }
-        XCTAssertNil(info(after: 179)["watch_wake_stale"])
+        let queued = info(after: 179)
+        XCTAssertNil(queued["pr_watch"])
+        XCTAssertNotNil(queued["watch_wake_queued_at"])
+        XCTAssertEqual(object(queued["trigger"])["status"] as? String, "changed_update_queued")
+        XCTAssertNil(queued["watch_wake_stale"])
         XCTAssertEqual(info(after: 181)["watch_wake_stale"] as? Bool, true)
         XCTAssertTrue((info(after: 181)["watch_wake_note"] as? String)?.contains("not delivered") == true)
         c.state.goals?[0].reviewEvents?[0].delivery = "sending"

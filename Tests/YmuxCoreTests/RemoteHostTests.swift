@@ -327,6 +327,19 @@ import Combine
 
     // MARK: RemoteHost
 
+    func testMessageLinkWaitsForRemoteHistory() async throws {
+        let s = try fixture(), link = Link()
+        let first = try XCTUnwrap(s.c.goalLedger(s.goal.id).first)
+        for n in 0..<35 { try post(s, "Check \(n)") }
+        let host = remote(s, link)
+        host.start(); defer { host.stop() }
+        await eventually("snapshot") { host.link == .connected && host.view.goal(s.goal.id) != nil }
+        XCTAssertFalse(host.view.goalLedger(s.goal.id).contains { $0.id == first.id })
+        host.watch(s.goal.id)
+        await host.loadEntry(first.id, in: s.goal.id)
+        XCTAssertEqual(host.view.goalLedger(s.goal.id).first?.id, first.id)
+    }
+
     func testARemoteHostShowsTheHostsGoalsAndSendsAReply() async throws {
         let s = try fixture(), link = Link()
         let host = remote(s, link)

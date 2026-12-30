@@ -14,6 +14,38 @@ final class ManagerTabUITests: FixtureUITestCase {
         app.buttons["managerSend"].tap()
     }
 
+    func testInboxOpensRequestedConversationAndManagerApproves() throws {
+        XCTAssertNotNil(status("Connected"))
+        let new = app.buttons["managerNew"]
+        XCTAssertTrue(new.waitForExistence(timeout: 10))
+        new.tap()
+        XCTAssertTrue(element("managerEmpty").waitForExistence(timeout: 12))
+        send("Check recent changes")
+        XCTAssertTrue(text(containing: "Got it: “Check recent changes").waitForExistence(timeout: 20))
+        app.buttons["managerSwitch"].tap()
+        let original = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Plan a weekend trip to Kyoto'")).firstMatch
+        XCTAssertTrue(original.waitForExistence(timeout: 5))
+        original.tap()
+        XCTAssertTrue(text(containing: "Plan a weekend trip to Kyoto").waitForExistence(timeout: 10))
+        app.tabBars.buttons["Needs you"].tap()
+        XCTAssertEqual(call("/approval-inbox"), "added")
+        let open = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'open-' AND identifier ENDSWITH ':fixture-manager'")).firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        XCTAssertTrue(app.textFields["managerComposer"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["managerCloseToolbar"].waitForExistence(timeout: 5))
+        let command = app.staticTexts["git log -5 --oneline"]
+        XCTAssertTrue(command.waitForExistence(timeout: 5))
+        let allow = app.buttons["Allow once"]
+        XCTAssertTrue(allow.isHittable)
+        XCTAssertLessThan(allow.frame.maxY, app.textFields["managerComposer"].frame.minY)
+        shot("manager_" + (Self.shotSuffix ?? "light"))
+        allow.tap()
+        until { !command.exists }
+        app.tabBars.buttons["Needs you"].tap()
+        XCTAssertFalse(open.exists)
+    }
+
     func testNewSwitchAndCloseConversation() throws {
         let first = "Plan a weekend trip to Kyoto"
         XCTAssertTrue(text(containing: first).waitForExistence(timeout: 20))

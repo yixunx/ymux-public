@@ -86,23 +86,45 @@ public struct GoalMention: Equatable, Sendable {
 /// a bare ID, a goal's whole UUID or its first 8 characters.
 public enum GoalReference {
     /// The goal a `ymux://goal?id=<id>` link opens (#373).
-    public static func goalID(_ url: URL) -> String? {
+    public static func goalID(_ url: URL) -> String? { target(url)?.id }
+
+    public struct Target: Hashable, Sendable {
+        public let id: String
+        public let entryID: String?
+    }
+
+    /// The host is resolved by goal ID, even after a move. An entry always belongs to that goal.
+    public static func target(_ url: URL) -> Target? {
         guard url.scheme?.lowercased() == "ymux", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host?.lowercased() == "goal",
               parts.path.isEmpty || parts.path == "/", parts.user == nil, parts.password == nil, parts.port == nil,
-              let items = parts.queryItems, items.count == 1, items[0].name == "id", let id = items[0].value,
-              (1...64).contains(id.count), id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return nil }
-        return id
+              let items = parts.queryItems, (1...2).contains(items.count),
+              let id = items.first(where: { $0.name == "id" })?.value, valid(id) else { return nil }
+        let entry = items.first { $0.name == "entry" }?.value
+        guard items.count == 1 || entry.map(valid) == true else { return nil }
+        return Target(id: id, entryID: entry)
     }
-    public static func url(_ id: String) -> URL? { URL(string: "ymux://goal?id=" + id) }
+    private static func valid(_ id: String) -> Bool {
+        (1...64).contains(id.count) && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+    }
+    package static func address(_ id: String, entryID: String?) -> String {
+        "ymux://goal?id=" + id + (entryID.map { "&entry=" + $0 } ?? "")
+    }
+    public static func url(_ id: String, entryID: String? = nil) -> URL? {
+        URL(string: address(id, entryID: entryID))
+    }
+
+    public static func label(_ title: String, entryID: String?) -> String {
+        entryID == nil ? title : title + " · message"
+    }
 
     /// A markdown link that opens a goal's discussion on whichever host has it.
     /// Keep the label readable when pasted as plain text. Brackets are
     /// entities: `\[…\]`, like `\(…\)`, is math in a discussion (#317).
-    public static func markdownLink(title: String, id: String) -> String {
+    public static func markdownLink(title: String, id: String, entryID: String? = nil) -> String {
         let label = title.split(whereSeparator: \.isNewline).joined(separator: " ")
             .replacingOccurrences(of: #"([\\`*_<>~&$|])"#, with: #"\\$1"#, options: .regularExpression)
             .replacingOccurrences(of: "[", with: "&#91;").replacingOccurrences(of: "]", with: "&#93;")
-        return "[\(label)](ymux://goal?id=\(id))"
+        return "[\(Self.label(label, entryID: entryID))](\(address(id, entryID: entryID)))"
     }
 
     /// An ID as the app writes it in a sentence: a UUID's first 8 characters.
@@ -141,7 +163,9 @@ public enum GoalReference {
         }.map { text.utf8.index(text.startIndex, offsetBy: $0.lowerBound)..<text.utf8.index(text.startIndex, offsetBy: $0.upperBound) }
     }
 
-    private static let link = try! NSRegularExpression(pattern: #"\[((?:\\.|[^\[\]\\\n])*)\]\(<?(ymux://goal/?\?id=[A-Za-z0-9-]{1,64})>?\)"#, options: .caseInsensitive)
+    /// Candidate Markdown and bare URLs. The URL parser above validates each match.
+    package static let pattern = #"ymux://goal/?\?[a-z0-9=&-]+"#
+    private static let link = try! NSRegularExpression(pattern: #"\[((?:\\.|[^\[\]\\\n])*)\]\(<?(\#(pattern))>?\)"#, options: .caseInsensitive)
     /// Markdown with each goal link replaced by plain words: `title` of its ID, or its label
     /// when that's nil. For text that doesn't render Markdown, such as a notification.
     public static func plainLinks(_ markdown: String, title: (String) -> String? = { _ in nil }) -> String {
@@ -150,8 +174,8 @@ public enum GoalReference {
         for match in link.matches(in: markdown, range: NSRange(location: 0, length: ns.length)).reversed() {
             let label = ns.substring(with: match.range(at: 1)).replacingOccurrences(of: #"\\([!-/:-@\[-`{-~])"#, with: "$1", options: .regularExpression)
                 .replacingOccurrences(of: "&#91;", with: "[").replacingOccurrences(of: "&#93;", with: "]")
-            let id = URL(string: ns.substring(with: match.range(at: 2))).flatMap(goalID)
-            output.replaceCharacters(in: match.range, with: id.flatMap(title) ?? label)
+            guard let target = URL(string: ns.substring(with: match.range(at: 2))).flatMap(target) else { continue }
+            output.replaceCharacters(in: match.range, with: title(target.id).map { Self.label($0, entryID: target.entryID) } ?? label)
         }
         return output as String
     }
@@ -163,7 +187,9 @@ extension AttributedString {
     /// code span that is only an ID (agents write `5EEDF00D`). Existing links stay as they are.
     public struct GoalMentionSpan {
         public let range: Range<AttributedString.Index>
-        public let id: String
+        public let target: GoalReference.Target
+        public var id: String { target.id }
+        public var entryID: String? { target.entryID }
         /// A link's label; nil for a bare ID, which stays as written unless a goal has it.
         public let label: String?
         public let isCode: Bool
@@ -172,8 +198,8 @@ extension AttributedString {
         var spans: [GoalMentionSpan] = []
         // One link can have several runs (part of its label is bold or code).
         for (link, range) in runs[\.link] {
-            guard let link, let id = GoalReference.goalID(link) else { continue }
-            spans.append(GoalMentionSpan(range: range, id: id, label: String(characters[range]), isCode: false))
+            guard let link, let target = GoalReference.target(link) else { continue }
+            spans.append(GoalMentionSpan(range: range, target: target, label: String(characters[range]), isCode: false))
         }
         let text = String(characters)
         guard text.utf8.count >= 8 else { return spans }
@@ -182,12 +208,12 @@ extension AttributedString {
             let range = index(found.lowerBound)..<index(found.upperBound)
             let codes = self[range].runs.map { ($0.inlinePresentationIntent?.contains(.code) ?? false, $0.link == nil) }
             guard codes.allSatisfy({ $0.1 && !$0.0 }) else { continue }
-            spans.append(GoalMentionSpan(range: range, id: String(text[found]), label: nil, isCode: false))
+            spans.append(GoalMentionSpan(range: range, target: .init(id: String(text[found]), entryID: nil), label: nil, isCode: false))
         }
         for (intent, range) in runs[\.inlinePresentationIntent] where intent?.contains(.code) == true {
             let code = String(characters[range])
             guard GoalReference.isBareID(code), self[range].runs.allSatisfy({ $0.link == nil }) else { continue }
-            spans.append(GoalMentionSpan(range: range, id: code, label: nil, isCode: true))
+            spans.append(GoalMentionSpan(range: range, target: .init(id: code, entryID: nil), label: nil, isCode: true))
         }
         return spans.sorted { $0.range.lowerBound < $1.range.lowerBound }
     }

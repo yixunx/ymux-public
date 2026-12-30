@@ -102,10 +102,12 @@ public enum GoalMentionHTML {
 
     /// The placeholder of a goal link (with `label`, what the agent called it) or of a bare ID.
     /// Unfilled, a link is an ordinary link and an ID plain text.
-    static func anchor(_ id: String, label: (text: String, html: String)?, code: Bool) -> String {
+    static func anchor(_ id: String, entryID: String?, label: (text: String, html: String)?, code: Bool) -> String {
         let id = LedgerMarkdown.escape(id)
         guard let label else { return opening + "data-g=\"\(id)\"" + (code ? " data-c><code>\(id)</code></a>" : ">\(id)</a>") }
-        return opening + "data-g=\"\(id)\" data-l=\"\(LedgerMarkdown.escape(label.text))\" href=\"ymux://goal?id=\(id)\">\(label.html)</a>"
+        let entry = entryID.map { " data-entry=\"\($0)\"" } ?? ""
+        let href = LedgerMarkdown.escape(GoalReference.address(id, entryID: entryID))
+        return opening + "data-g=\"\(id)\"\(entry) data-l=\"\(LedgerMarkdown.escape(label.text))\" href=\"\(href)\">\(label.html)</a>"
     }
 
     /// The IDs `html`'s placeholders have, in order and once each.
@@ -121,7 +123,7 @@ public enum GoalMentionHTML {
         var result = "", end = html.startIndex
         scan(html) { range, id, label, attributes in
             guard let mention = mentions[id] ?? (label == nil ? nil : .notFound(id, note: missing)) else { return }
-            let parts = Parts(id, mention, label: label)
+            let parts = Parts(id, mention, label: label, entryID: value("data-entry", in: attributes))
             result += html[end..<range.lowerBound]
             result += "<a class=\"\(parts.cls)\" \(attributes)" + (label == nil ? " href=\"\(parts.href)\"" : "").appending(" title=\"\(LedgerMarkdown.escape(parts.help))\">")
             result += "<span class=\"gm\">\(parts.mark)</span><span class=\"gt\">\(LedgerMarkdown.escape(parts.title))</span><span class=\"gs\">\(LedgerMarkdown.escape(parts.suffix))</span></a>"
@@ -132,11 +134,11 @@ public enum GoalMentionHTML {
 
     private struct Parts {
         let cls: String, href: String, help: String, mark: String, title: String, suffix: String
-        init(_ id: String, _ mention: GoalMention, label: String?) {
+        init(_ id: String, _ mention: GoalMention, label: String?, entryID: String? = nil) {
             cls = "goal-ref goal-chip g-\(mention.status.rawValue)" + (mention.offline ? " g-offline" : "")
             href = "ymux://goal?id=" + (mention.goalID ?? id)
             help = mention.help(label: label); mark = GoalMentionHTML.mark(mention.status)
-            title = mention.shownTitle; suffix = mention.suffix
+            title = GoalReference.label(mention.shownTitle, entryID: entryID); suffix = mention.suffix
         }
     }
 
@@ -215,10 +217,11 @@ public enum GoalMentionHTML {
         if(a.dataset.c!==undefined){const k=document.createElement('code');k.append(t);a.replaceChildren(k)}else a.replaceChildren(t);continue}
         if(!a.querySelector(':scope>.gt'))a.innerHTML='<span class="gm"></span><span class="gt"></span><span class="gs"></span>';
         if(a.className!==s.c)a.className=s.c;
-        a.setAttribute('href',s.h);
+        const entry=a.dataset.entry;
+        a.setAttribute('href',s.h+(entry?'&entry='+entry:''));
         a.title=link?s.p.split('\n').filter(l=>!(a.dataset.l===c.title&&l.includes('\uE002'))).join('\n').replace('\uE002',()=>a.dataset.l):s.p;
         const m=a.querySelector(':scope>.gm');if(m.innerHTML!==s.m&&m.dataset.m!==s.m){m.innerHTML=s.m;m.dataset.m=s.m}
-        put(a.querySelector(':scope>.gt'),s.t);put(a.querySelector(':scope>.gs'),s.s)}
+        put(a.querySelector(':scope>.gt'),s.t+(entry?' · message':''));put(a.querySelector(':scope>.gs'),s.s)}
         if(end&&document.getElementById('thread'))window.scrollTo(0,document.documentElement.scrollHeight);
         else if(from){const d=from.getBoundingClientRect().top-before;if(d)window.scrollBy(0,d)}
         return n})()

@@ -74,7 +74,7 @@ What this shows:
 Three changes followed from these results; see [architecture](architecture.md) for the mechanisms.
 
 1. **Durable worker evidence.** Each goal keeps its workers' reported results, and `ymux_read_goal` indexes them (`worker_evidence`).
-2. **Repeated reads omit what the thread already holds.** Goal, discussion and inbox reads, and the reply to `ymux_update_goal`, drop content the same thread received since its last compaction. (Since #180 the reply to `ymux_update_goal` is a short summary for every provider; this memory covers Codex threads only, because only Codex reports compaction to ymux.)
+2. **Repeated reads omit what the thread already holds.** Codex goal, discussion and inbox reads use per-thread fingerprints until compaction or rollback. ymux remembers a read only if the returned JSON fits 24,000 characters. It abbreviates a repeat only when the result including the explanation is smaller in UTF-8. Write receipts and explicit evidence lookups bypass this memory (#526).
 3. **One policy copy.** The per-turn `ymux.session-policy` context is skipped when the thread already holds the current policy.
 
 Results with the same fixture, model and options (2026-10-22):
@@ -90,7 +90,7 @@ Context size, churn 15, lead input tokens: 44.3k → 33.9k after the first round
 Two intermediate builds failed, and how they failed shaped the final design:
 
 - **An opt-out was always used.** Reads first offered `full=true` to return everything. The lead passed it on every read, and growth per round rose to 5.9k. There is no opt-out now. Compaction and rollback, the only ways a thread loses earlier output, already reset the memory.
-- **Evidence was not visible enough.** The first evidence view showed the newest five results. After 30 routine status reports the findings sat on page seven, and the lead never paged back to them (0/3). The default view now indexes every retained result: the newest three in full, older ones as previews.
+- **Evidence was not visible enough.** The first evidence view showed the newest five results. After 30 routine status reports the findings sat on page seven, and the lead never paged back to them (0/3). The default view indexes all 40 retained results. Since #526 the newest three show up to 400 characters at each end and older results show up to 100 characters, split across both ends for abnormal outcomes. Pass an entry's ID as `evidence_id` for the complete retained text and timestamp. Archived workers remain discoverable through this index and `include_archived_workers`.
 
 The replacement lead in a handoff still cannot know notes typed directly into the previous lead's terminal (0/2). Those notes are not goal state, so recovering them would need a different change.
 

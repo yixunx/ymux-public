@@ -19,7 +19,7 @@ final class ProjectInstructionsTests: XCTestCase {
             XCTAssertEqual(try String(contentsOfFile: project.path + "/AGENTS.md"), template)
             XCTAssertEqual(try String(contentsOfFile: project.path + "/CLAUDE.md"), "@AGENTS.md\n")
             XCTAssertTrue(try String(contentsOfFile: project.path + "/PROJECT.md").contains("A new project"))
-            XCTAssertTrue(FileManager.default.fileExists(atPath: project.path + "/LOGS.md"))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: project.path + "/LOGS.md"))
             XCTAssertEqual(try String(contentsOf: parent.appendingPathComponent("PROJECT_AGENTS_MD_TEMPLATE.md")), template)
             XCTAssertEqual(c.projects.map(\.name), ["Alpha"])
         }
@@ -42,7 +42,7 @@ final class ProjectInstructionsTests: XCTestCase {
         try fixture { c, _, _ in
             let project = try c.createProject(name: "Alpha", goal: "No local template")
             let instructions = try String(contentsOfFile: project.path + "/AGENTS.md")
-            for name in ["PROJECT.md", "TODO", "Deliverables", "LOGS.md"] { XCTAssertTrue(instructions.contains(name)) }
+            for name in ["PROJECT.md", "Current State & Decisions", "Backlog", "Key Links"] { XCTAssertTrue(instructions.contains(name)) }
             XCTAssertFalse(instructions.contains("/Users/"))
             XCTAssertEqual(try String(contentsOfFile: project.path + "/CLAUDE.md"), "@AGENTS.md\n")
         }

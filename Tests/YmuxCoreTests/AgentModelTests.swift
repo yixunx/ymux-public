@@ -97,18 +97,20 @@ final class AgentModelTests: XCTestCase {
         XCTAssertFalse(claude.contains("c1"))
         // A worker has no ymux_list_models and starts no sessions.
         XCTAssertFalse(c.claudeContext(worker).contains("ymux_list_models"))
-        // The tool returns every enabled choice and marks the default.
-        func marked() async throws -> (count: Int, models: [String]) {
+        func options() async throws -> Object {
             let response = await c.executeTool(id: 1, params: ["threadId": "lead", "callId": UUID().uuidString, "tool": "ymux_list_models", "arguments": [:] as Object])
             let text = string((response["contentItems"] as? [Object])?.first?["text"])
-            let list = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Object], text)
-            return (list.count, list.filter { $0["default"] as? Bool == true }.map { string($0["model"]) + " " + string($0["effort"]) })
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? Object, text)
         }
-        var list = try await marked()
-        XCTAssertEqual(list.count, 4); XCTAssertEqual(list.models, ["a1 max"])
+        let list = try await options()
+        XCTAssertEqual(jsonText(try XCTUnwrap(list["models"] as? [Object])), jsonText([
+            ["provider": "codex", "model": "c1", "efforts": ["low", "high"]],
+            ["provider": "claude", "model": "a1", "efforts": ["low", "max"]]
+        ] as [Object]))
+        XCTAssertEqual(list["default"] as? [String: String], ["provider": "claude", "model": "a1", "effort": "max"])
         c.state.settings.defaultModel = ModelChoice(provider: .codex, model: "c1", effort: "high")
-        list = try await marked()
-        XCTAssertEqual(list.models, ["c1 high"])
+        let changed = try await options()
+        XCTAssertEqual(changed["default"] as? [String: String], ["provider": "codex", "model": "c1", "effort": "high"])
         XCTAssertEqual(c.claudeContext(lead), claude)
     }
     @MainActor func testPinnedModelAndHandoffReachStandaloneAndManagedTurns() {
@@ -202,5 +204,15 @@ final class AgentModelTests: XCTestCase {
         s.conversationHistory = [ConversationBinding(provider: .codex, threadID: "old", transcriptPath: "/checkpoint", time: Date())]
         let new = try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(s))
         XCTAssertEqual(new.modelChoice, s.modelChoice); XCTAssertEqual(new.conversationHistory?.first?.threadID, "old")
+    }
+
+    @MainActor func testGroupingPreservesProviderOrderInterleavedEffortsAndEmptyEffort() {
+        let rows = Coordinator.groupedModels([
+            ModelChoice(provider: .pi, model: "shared", effort: ""),
+            ModelChoice(provider: .claude, model: "shared", effort: "low"),
+            ModelChoice(provider: .pi, model: "shared", effort: "high")
+        ])
+        XCTAssertEqual(rows.map { string($0["provider"]) }, ["pi", "claude"])
+        XCTAssertEqual(rows.map { $0["efforts"] as? [String] }, [["", "high"], ["low"]])
     }
 }

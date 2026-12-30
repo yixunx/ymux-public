@@ -17,7 +17,7 @@ public enum FixtureAgentRequest: String, CaseIterable, Sendable {
                 ["label": "Larch", "description": "Lasts longest without paint."], ["label": "Spruce", "description": "Cheapest, needs paint every few years."]]]] as [Object]] as Object]
         case .questions: return ["tool": "AskUserQuestion", "answerable": true, "input": ["questions": [
             ["question": "How high should the fence be?", "header": "Height", "multiSelect": false, "options": [
-                ["label": "1.2 m", "description": "You can look over it."], ["label": "1.8 m", "description": "Needs a permit next to the road."]]],
+                ["label": "1.2 m", "description": "You can look over it.", "preview": "Height: 1.2 m\nPosts: 1.8 m"], ["label": "1.8 m", "description": "Needs a permit next to the road."]]],
             ["question": "Which sides should I start with?", "header": "Sides", "multiSelect": true, "options": [
                 ["label": "Road", "description": ""], ["label": "Neighbour", "description": ""], ["label": "Orchard", "description": ""]]]] as [Object]] as Object]
         case .terminal: return ["tool": "Bash", "answerable": false, "reason": "Your organization asks before commands that delete files.",
@@ -66,6 +66,19 @@ public enum FixtureAgentRequest: String, CaseIterable, Sendable {
             } while holds
         }
     }
+    /// Run the real permission gate and answer path without starting a process. Keep every
+    /// fixture rule (including a phone's Forever response) inside this disposable host.
+    public func askFixtureCommand(_ id: String, name: String, command: String, unsandboxed: Bool = false) throws {
+        agySettingsURL = directory.appendingPathComponent("fixture-agy.json")
+        let client = try AgyACPClient(executable: "/usr/bin/false", cwd: directory.path, addDirs: [], environment: [:])
+        let acp = AgyACPSession(sessionID: id, client: client)
+        agyACPSessions[id] = acp
+        agySessionRules[id] = [AgyApprovalRule(pattern: "command(git status)")]
+        let args: Object = ["CommandLine": command, "BypassSandbox": unsandboxed]
+        let tool: Object = ["name": "run_command", "toolCallId": "fixture-" + name, "kind": "execute", "args": args]
+        handleAgyPermissionRequest(id, acp: acp, wireID: name, params: ["toolCall": tool])
+    }
+
     /// Withdraws every request, unanswered.
     public func clearFixtureRequests() {
         claudeDialogs = [:]; attention = []

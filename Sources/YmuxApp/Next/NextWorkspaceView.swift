@@ -426,6 +426,9 @@ struct NextWorkspaceView: View {
                 let host: any WorkspaceHost = Self.host(of: .goal(id), local: localView) ?? model
                 guard GoalActions.goal(host, id) != nil else { model.ui.errorMessage = "That goal is no longer available."; return }
                 showGoalDiscussion(id)
+                discussionReveal = (note.userInfo?["entry"] as? String).map {
+                    GoalDiscussionReveal(goalID: id, target: .init(entryID: $0), fromLink: true)
+                }
             }
         }
         // A trigger link opens the Triggers tab of Scheduled goals at its card.

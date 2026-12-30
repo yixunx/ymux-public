@@ -56,6 +56,7 @@ struct GoalTabPicker: View {
 struct GoalDiscussionReveal: Equatable {
     let goalID: String
     let target: LedgerScrollTarget
+    var fromLink = false
 }
 
 struct NextGoalPage: View {
@@ -106,11 +107,13 @@ struct NextGoalPage: View {
         let _ = PerfMarks.mark("page.body")
         if let goal {
             let entries = workspaceView.goalLedger(goalID)
+            // Use the same bounded window as Find for links deep in a long discussion (#527).
+            let request = discussionReveal.flatMap { $0.goalID == goalID ? $0 : nil }
+            let requested = request?.target
+            let focus = request?.fromLink == true && entries.contains(where: { $0.id == requested?.entryID && $0.deletedAt == nil })
+                ? requested?.entryID : discussionFocus
             let baseDiscussion = GoalDiscussion(entries: entries, openActions: goal.humanActions, expandedCount: expandedCount,
-                                                focus: discussionFocus, retainingHistoryForReplies: page.discussionChoiceReplies)
-            // Inbox and notification navigation can choose an entry before the page opens.
-            // Use it in the first render, including any history needed to reach it.
-            let requested = discussionReveal.flatMap { $0.goalID == goalID ? $0.target : nil }
+                                                focus: focus, retainingHistoryForReplies: page.discussionChoiceReplies)
             let expansion = requested.flatMap { baseDiscussion.expandedCount(revealing: $0.entryID, current: expandedCount) }
             let target = expansion != nil ? requested : scrollTarget
             let highlight = target?.action.map {
@@ -181,9 +184,19 @@ struct NextGoalPage: View {
                 guard note.object as? String == goalID, workspace.receivesRequests else { return }
                 tab = .discussion; replyRequest += 1
             }
-            .onChange(of: discussionReveal, initial: true) { _, request in
-                guard let request, request.goalID == goalID else { return }
-                reveal(request.target, in: baseDiscussion)
+            .task(id: request) {
+                guard let request else { return }
+                let id = request.target.entryID
+                if expansion == nil, let remote = model as? RemoteHost {
+                    await remote.loadEntry(id, in: goalID)
+                }
+                guard !Task.isCancelled, discussionReveal == request else { return }
+                if request.fromLink {
+                    if workspaceView.goalLedger(goalID).contains(where: { $0.id == id && $0.deletedAt == nil }) {
+                        discussionFocus = id
+                        scrollTarget = request.target
+                    }
+                } else { reveal(request.target, in: baseDiscussion) }
                 discussionReveal = nil
             }
             // On showing a goal, and on switching to another (the page stays, #268).

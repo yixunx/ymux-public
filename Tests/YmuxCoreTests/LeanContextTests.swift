@@ -215,4 +215,29 @@ import YmuxProtocol
         let cancel = Coordinator.localTaskTools.first { string($0["name"]) == "ymux_cancel_local_task" }!
         XCTAssertTrue(string(cancel["description"]).contains("ymux_read_goal.local_tasks"))
     }
+
+    func testCatalogTracksPermanentRoleRestrictionsWithoutBreakingOlderCalls() throws {
+        let front = session(manager: true, model: claude)
+        let sub = session(manager: true, model: claude) { $0.parentID = front.id }
+        let lead = session(manager: true, goal: "g", model: claude)
+        let worker = session(model: codex) { $0.parentID = lead.id }
+        let restricted: Set<String> = ["ymux_start_manager", "ymux_assign_manager", "ymux_delegate_goal",
+                                       "ymux_replace_goal_owner", "ymux_set_goal_parent", "ymux_reorder_goals"]
+        XCTAssertTrue(Set(names(front)).isSuperset(of: restricted))
+        XCTAssertEqual(Set(names(front)).subtracting(names(sub)), ["ymux_reorder_goals"])
+        XCTAssertTrue(restricted.isDisjoint(with: names(lead)))
+        XCTAssertTrue(restricted.isDisjoint(with: names(lead, localTasks: true)))
+        func fields(_ role: Session, _ name: String) throws -> Object {
+            let tool = try XCTUnwrap(Coordinator.dynamicTools(for: role).first { string($0["name"]) == name })
+            return object(object(tool["inputSchema"])["properties"])
+        }
+        XCTAssertNotNil(try fields(front, "ymux_update_goal")["parent_goal_id"])
+        XCTAssertNil(try fields(lead, "ymux_update_goal")["parent_goal_id"])
+        XCTAssertNil(try fields(worker, "ymux_send_message")["delivery"])
+        XCTAssertNotNil(try fields(lead, "ymux_send_message")["delivery"])
+        XCTAssertNil(Coordinator.unknownArgumentsError(tool: "ymux_update_goal", args: ["parent_goal_id": "g"]))
+        XCTAssertNil(Coordinator.unknownArgumentsError(tool: "ymux_send_message", args: ["delivery": "auto"]))
+        let catalog = jsonText(Coordinator.dynamicTools(for: worker))
+        for key in ["delivery=now", "ymux_update_goal", "human_actions"] { XCTAssertFalse(catalog.contains(key)) }
+    }
 }

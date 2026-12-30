@@ -25,7 +25,7 @@ struct GoalMentionIndex: Equatable {
 
 /// Marks the goals a text mentions, so the marks outlive the block structure `MarkdownText` removes.
 enum GoalMentionAttribute: AttributedStringKey {
-    typealias Value = String
+    typealias Value = GoalReference.Target
     static let name = "ymux.goalMention"
 }
 
@@ -42,7 +42,7 @@ enum GoalMentionMarks {
                 let start = block.characters.distance(from: block.startIndex, to: span.range.lowerBound)
                 let length = block.characters.distance(from: span.range.lowerBound, to: span.range.upperBound)
                 let from = marked.characters.index(range.lowerBound, offsetBy: start)
-                marked[from..<marked.characters.index(from, offsetBy: length)][GoalMentionAttribute.self] = span.id
+                marked[from..<marked.characters.index(from, offsetBy: length)][GoalMentionAttribute.self] = span.target
             }
         }
         return marked
@@ -70,13 +70,14 @@ struct MentionText: View {
     /// The text in order, each goal's mention with its title in the style of what it replaces.
     static func parts(_ text: AttributedString, goals: GoalMentionIndex) -> [Part] {
         var parts: [Part] = [], end = text.startIndex
-        for (id, range) in text.runs[GoalMentionAttribute.self] {
-            guard let id, let goal = goals[id], let goalID = goal.goalID else { continue }
+        for (target, range) in text.runs[GoalMentionAttribute.self] {
+            guard let target, let goal = goals[target.id], let goalID = goal.goalID else { continue }
             if end < range.lowerBound { parts.append(.text(AttributedString(text[end..<range.lowerBound]))) }
             var style = text[range].runs.first?.attributes ?? AttributeContainer()
             style.inlinePresentationIntent?.remove(.code)
-            style.link = GoalReference.url(goalID)
-            parts.append(.goal(goal, title: AttributedString(goal.shownTitle, attributes: style)))
+            let entryID = target.entryID
+            style.link = GoalReference.url(goalID, entryID: entryID)
+            parts.append(.goal(goal, title: AttributedString(GoalReference.label(goal.shownTitle, entryID: entryID), attributes: style)))
             end = range.upperBound
         }
         if end < text.endIndex { parts.append(.text(AttributedString(text[end...]))) }
@@ -125,8 +126,8 @@ private struct OpensGoals: ViewModifier {
     @Environment(\.openURL) private var openURL
     func body(content: Content) -> some View {
         content.environment(\.openURL, OpenURLAction { url in
-            guard let id = GoalReference.goalID(url) else { openURL(url); return .handled }
-            model.openGoal(linked: id, open)
+            guard let target = GoalReference.target(url) else { openURL(url); return .handled }
+            model.openGoal(linked: target, open)
             return .handled
         })
     }

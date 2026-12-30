@@ -208,6 +208,10 @@ public struct Settings: Codable, Equatable {
     public var claudeExecutable: String?
     /// Persistent Antigravity ACP auto-approval rules (instant hot-apply + optional settings.json sync).
     public var agyApprovalRules: [AgyApprovalRule]?
+    /// Automatically approve Antigravity ACP tool calls in non-read-only sessions
+    /// (still enforces read-only sessions and explicit `permissions.deny` rules in settings.json).
+    public var agyAutoApprove: Bool?
+    public var autoApprovesAgy: Bool { agyAutoApprove ?? false }
     /// Remote hosts this Mac shows beside its own goals (`RemoteHost`). Host-local: they're
     /// this Mac's connections, not workspace data.
     public var remoteHosts: [RemoteHostConfig]?

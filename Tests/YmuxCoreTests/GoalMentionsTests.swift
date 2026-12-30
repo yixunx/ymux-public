@@ -150,6 +150,20 @@ import WebKit
         XCTAssertEqual(GoalMentionHTML.references(in: LedgerMarkdown.render("<a class=\"goal-ref\" data-g=\"X\">y</a>")), [])
         XCTAssertEqual(LedgerMarkdown.render("**5EEDF00D**"), "<p><strong><a class=\"goal-ref\" data-g=\"5EEDF00D\">5EEDF00D</a></strong></p>")
     }
+    func testMessageLinksKeepTheirEntryInRawAndFilledMarkdown() throws {
+        let url = try XCTUnwrap(GoalReference.url(sync, entryID: tls))
+        let link = GoalReference.markdownLink(title: "[Beta] $x$ *a* \\(y\\)", id: sync, entryID: tls)
+        let tex = MathRenderer(id: "message-link", stylesheet: "", fontSource: "") { tex, _ in "<math>" + tex + "</math>" }
+        for source in [link, url.absoluteString, "<\(url)>"] {
+            let raw = LedgerMath.$override.withValue(tex) { LedgerMarkdown.render("See " + source + "。") }
+            XCTAssertFalse(raw.contains("<math>"), raw)
+            XCTAssertEqual(GoalMentionHTML.references(in: raw), [sync])
+            let html = GoalMentionHTML.fill(raw, [sync: .init(goalID: sync, title: "New", status: .idle, host: "devbox")])
+            XCTAssertTrue(html.contains("href=\"ymux://goal?id=\(sync)&amp;entry=\(tls)\""), html)
+            XCTAssertTrue(html.contains(">New · message</span>"), html)
+            XCTAssertTrue(html.contains("devbox"), html)
+        }
+    }
     func testAReviewsCodeLinkComesFirst() {
         let links = LedgerMarkdown.CodeLinks(link: { _ in nil }, code: { $0 == "5EEDF00D" ? "ymux-review://goto?x=1" : nil })
         let html = LedgerMarkdown.$codeLinks.withValue(links) { LedgerMarkdown.render("`5EEDF00D` and 739BEF11") }
@@ -171,7 +185,7 @@ import WebKit
         let window = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 400, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = web; window.orderBack(nil)
         defer { window.close() }
-        let body = LedgerMarkdown.render("Goal [sync](ymux://goal?id=\(sync)) and 739BEF11\n" + (0..<30).map { "Line \($0)" }.joined(separator: "\n"))
+        let body = LedgerMarkdown.render("Goal [sync](ymux://goal?id=\(sync)&entry=\(missing)) and 739BEF11\n" + (0..<30).map { "Line \($0)" }.joined(separator: "\n"))
         var shown = [sync: GoalMention(goalID: sync, title: "Short", status: .idle)]
         let page = LedgerMarkdown.document("<main id=\"thread\">" + GoalMentionHTML.fill(body, shown) + "</main>")
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in loaded.done = { c.resume() }; web.loadHTMLString(page, baseURL: nil) }
@@ -193,10 +207,13 @@ import WebKit
         let fresh = try await text("(()=>{const t=document.createElement('template');t.innerHTML=\(String(data: JSONEncoder().encode(GoalMentionHTML.fill(body, [sync: shown[sync]!, "739BEF11": GoalMention(goalID: tls, title: "<b>TLS</b>", status: .done)])), encoding: .utf8)!);return t.content.querySelector('p').textContent})()")
         XCTAssertEqual(live, fresh); XCTAssertTrue(live.contains("<b>TLS</b>"), live)
         let tip = try await text("\(chip).title"); XCTAssertTrue(tip.contains("Written as “sync”"), tip)
+        let updatedLink = try await text("\(chip).href")
+        XCTAssertEqual(updatedLink, "ymux://goal?id=\(sync)&entry=\(missing)")
+        XCTAssertTrue(live.contains(" · message"))
         // Goals that go: an ID is text again, a link says so.
         _ = try await web.evaluateJavaScript(GoalMentionHTML.updateScript([sync: nil, "739BEF11": nil]))
         let gone = try await text("document.querySelector('p').textContent")
-        XCTAssertEqual(gone.replacingOccurrences(of: "\u{00A0}", with: " "), "Goal 5EEDF00D · not found and 739BEF11")
+        XCTAssertEqual(gone.replacingOccurrences(of: "\u{00A0}", with: " "), "Goal 5EEDF00D · message · not found and 739BEF11")
         let href = try await text("document.querySelector('a[data-g=\"739BEF11\"]').getAttribute('href')||'none'"); XCTAssertEqual(href, "none")
     }
     #endif

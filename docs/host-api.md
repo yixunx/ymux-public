@@ -123,7 +123,7 @@ A discussion entry has these fields:
 
 A `description` entry keeps its ID and creation time when the goal description changes. Its Markdown, `editedAt` and `revision` update together. The `goal.get` result includes optional `editedDescription` (a whole entry) when a goal has an edited description. Version 1 clients can use it to refresh the cached card even when it lies outside the newest discussion page. Older clients ignore this field, and older hosts omit it.
 
-**Goal links (#478).** Posts, requests and other Markdown may contain `ymux://goal?id=<goal ID>`. The text arrives as the agent wrote it, with no title or status: a client looks the ID up in its `goals.list` (`GoalReference`, `GoalMention` in YmuxProtocol) and can ask `goal.get` for one that finished too long ago to be listed. A goal of another host is in neither. There is no new method, field or feature.
+**Goal links (#478).** Posts, requests and other Markdown may contain `ymux://goal?id=<goal ID>` or `ymux://goal?id=<goal ID>&entry=<entry ID>` (#527). The optional `entry` names a post in that goal's discussion. Clients follow the discussion's `before` cursor to find older posts and fall back to the goal for deleted or missing entries. The text arrives as the agent wrote it, with no title or status: a client looks the ID up in its `goals.list` (`GoalReference`, `GoalMention` in YmuxProtocol) and can ask `goal.get` for one that finished too long ago to be listed. A goal of another host is in neither. There is no new method, field or feature.
 
 ## Commands (v1)
 
@@ -502,9 +502,17 @@ What a goal's check can wait on (docs/architecture.md, Triggers): the built-in `
 
 ## Limits of v1
 
-- Only the user's own commands exist: there are no approvals, agent actions, terminal or review data (version 2 has review).
+- Only the user's own commands exist. Version 1 supports native approvals through `attention.answer`. Terminal and review data require version 2.
 - `goal.attachment` returns only authorized attachments, file links or artifacts for the requested goal. Web images load from their own URLs.
 - Reads return summaries and pages, not the whole host state, so a client that wants every discussion has to page through each one.
+
+### Approval cards and questions
+
+A goal summary carries its own lead, worker and side chat requests. Subgoals have their own summaries. Each open conversation's `ManagerState.pendingRequests?` contains all of that manager's cards, including plain approvals. Read them from `manager.list` or `manager.get`. Changes arrive through the existing `manager.changed` and `manager.list.changed` events, even if the phase stays the same.
+
+A `PendingApproval` can include `target` for a separate network or MCP line. The target remains in `detail` for older clients. A question choice can include a text `preview` to show when selected. These fields and the manager's list are optional.
+
+For Antigravity, each rule suggestion has `id`, `label` and `pattern`. A `missing_segments` suggestion also has `patterns`, the ordered, distinct rules for uncovered segments. Show **all** of them before submitting. Its legacy `pattern` is the exact full line. In `attention.answer.response`, send `{"decision":"allow_session","rules":["command(swift test)","command(tail)"]}` for a batch or `{"decision":"allow_session","rule":"command(=git status)"}` for one edited rule. Both forms also accept `allow_forever`. The host validates the entire list before saving or consuming the request. An empty or malformed list leaves the request open.
 
 ### Antigravity sessions (features `harness.agy`, `agy.acp`, `approvals.native`)
 

@@ -12,6 +12,19 @@ final class GoalHierarchyTests: XCTestCase {
         try c.assignGoal(sub.id, goalID: parent.id, managerID: front.id, expectedRevision: 0)
         return (c, root, front.id, sub.id, parent.id)
     }
+    @MainActor func testCreateReceiptsIdentifyAutoParentAndUnassignedProject() throws {
+        let (c, root, _, sub, parent) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        for value: Any? in [nil, NSNull(), "", " "] {
+            var args: Object = ["title": "Child", "description": "Request"]
+            args["goal_id"] = value
+            let receipt = try XCTUnwrap(c.goalTool("ymux_update_goal", managerID: sub, args: args) as? Object)
+            let child = try XCTUnwrap(c.state.goals?.first { $0.id == string(receipt["id"]) })
+            XCTAssertEqual(receipt["goal_link"] as? String, child.discussionLink)
+            XCTAssertEqual(receipt["parent_goal_id"] as? String, parent)
+            XCTAssertEqual(receipt["project_assignment_needed"] as? Bool, true)
+            XCTAssertNil(receipt["link_posted"]); XCTAssertNil(receipt["note"])
+        }
+    }
     @MainActor func testExplicitAssignmentCreatesReliableSubgoalWithoutInferringFromReportingTree() throws {
         let (c, root, front, sub, parent) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
         let child = try c.updateGoal(managerID: sub, args: ["title": "Child"])

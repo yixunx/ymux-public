@@ -23,6 +23,7 @@ import Foundation
             throw YmuxError.message("This coordinator assignment is stale or its goal is snoozed/done; reconcile before dispatch")
         }
     }
+    static let managerOnlyTools: Set<String> = ["ymux_start_manager", "ymux_assign_manager", "ymux_delegate_goal", "ymux_replace_goal_owner", "ymux_set_goal_parent", "ymux_reorder_goals", "ymux_set_project_archived"]
     func validateCoordinatorTool(_ manager: Session, name: String, args: Object) throws {
         // A forward is checked as the tool that would send its text (#442).
         if name == Self.forwardToolName {
@@ -46,7 +47,7 @@ import Foundation
         if name == "ymux_create_project", !goalProjectIDs(goal).isEmpty {
             throw YmuxError.message("A goal's lead can't create projects. If the user asked to hand work to a new project, open a side goal: ymux_update_goal without goal_id, with title, detail and new_project: true; its own lead creates the project.")
         }
-        guard !["ymux_start_manager", "ymux_assign_manager", "ymux_delegate_goal", "ymux_replace_goal_owner", "ymux_set_goal_parent", "ymux_reorder_goals", "ymux_set_project_archived"].contains(name), !Self.scheduledGoalToolNames.contains(name) else { throw YmuxError.message("A goal coordinator cannot change projects, delegate goals, schedule goals or reorganize managers") }
+        guard !Self.managerOnlyTools.contains(name), !Self.scheduledGoalToolNames.contains(name) else { throw YmuxError.message("A goal coordinator cannot change projects, delegate goals, schedule goals or reorganize managers") }
         // Reading another goal changes nothing (#440), and a message to another goal goes to its
         // lead as evidence (#441); reopening a side goal checks its origin separately (#480).
         if ["ymux_update_goal", "ymux_assign_goal", "ymux_reuse_worker", "ymux_start_worker", "ymux_review_diff", "ymux_save_review_guide", "ymux_reorder_reviews", "ymux_delete_reviews", "ymux_review_comments_to_post"].contains(name) {

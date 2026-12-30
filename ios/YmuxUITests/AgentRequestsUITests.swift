@@ -37,6 +37,39 @@ final class AgentRequestsUITests: FixtureUITestCase {
     }
     private func answer(_ session: String) -> String { call("/agent-answer", ["session": session]) }
 
+    func testInboxApprovesWorkerAndSavesOnlyMissingSegments() throws {
+        XCTAssertNotNil(status("Connected"))
+        XCTAssertEqual(call("/approval-inbox"), "added")
+        app.tabBars.buttons["Needs you"].tap()
+        let chain = card("chain"), worker = card("worker")
+        XCTAssertTrue(chain.buttons["Allow similar"].waitForExistence(timeout: 10))
+        XCTAssertTrue(card("manager").exists)
+        XCTAssertTrue(worker.waitForExistence(timeout: 5))
+        shot("inbox_" + look)
+        card("manager").buttons["Deny"].tap()
+        until { !self.card("manager").exists }
+        worker.buttons["Allow once"].tap()
+        until { !worker.exists }
+        chain.buttons["Allow similar"].tap()
+        let missing = chain.buttons["Allow 2 missing segments"]
+        XCTAssertTrue(missing.waitForExistence(timeout: 5))
+        XCTAssertTrue(chain.staticTexts["command(swift test)"].exists)
+        XCTAssertTrue(chain.staticTexts["command(tail)"].exists)
+        XCTAssertFalse(chain.staticTexts["command(git status)"].exists)
+        XCTAssertTrue(chain.buttons["Approve for Session"].isEnabled)
+        chain.buttons["Exact command"].tap()
+        XCTAssertTrue(element("phone-approval-rule-field").waitForExistence(timeout: 5))
+        missing.tap()
+        chain.buttons["Forever"].tap()
+        let save = chain.buttons["Approve & Save Forever"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        shot("rules_" + look)
+        save.tap()
+        until { !chain.exists }
+        XCTAssertEqual(call("/approval-rules"), "command(swift test),command(tail)")
+        XCTAssertTrue(app.navigationBars["Needs you"].exists)
+    }
+
     func testApprovalsAndQuestionsAreAnsweredInNeedsYou() throws {
         openGoal()
         // A command, with what "Always allow" saves in words.
@@ -60,6 +93,7 @@ final class AgentRequestsUITests: FixtureUITestCase {
         let questions = card("questions"), send = questions.buttons["phone-approval-send"]
         func choice(_ label: String) -> XCUIElement { questions.buttons.matching(NSPredicate(format: "identifier == 'phone-approval-choice' AND label CONTAINS %@", label)).firstMatch }
         reach(choice("1.2 m")); choice("1.2 m").tap()
+        XCTAssertTrue(text(containing: "Posts: 1.8 m").waitForExistence(timeout: 3))
         reach(choice("Road")); choice("Road").tap()
         reach(choice("Orchard")); choice("Orchard").tap()
         reach(send)
@@ -73,7 +107,7 @@ final class AgentRequestsUITests: FixtureUITestCase {
 
     func testWhatOnlyTheTerminalAnswersIsShownWithoutButtons() throws {
         openGoal()
-        reach(card("codexEdit").buttons["Show all 20 lines"])
+        reach(card("codexEdit").buttons["Show all 26 lines in 2 files"])
         shot("r04_codex_edit_" + look)
         reach(text(containing: "Answer this one in the agent's terminal on your Mac."))
         XCTAssertTrue(card("terminal").staticTexts["rm -rf old-fence/photos"].exists)

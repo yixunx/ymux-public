@@ -25,6 +25,7 @@ import YmuxCore
 
     func segments(
         for text: String,
+        parsed: [FeedMarkdown.Segment]? = nil,
         fontSize: CGFloat,
         theme: WorkspaceTheme,
         highlightQuery: String
@@ -44,7 +45,7 @@ import YmuxCore
         if let hit = entries[key] {
             return hit
         }
-        let parsed = FeedMarkdown.parse(text)
+        let parsed = parsed ?? FeedMarkdown.parse(text)
         let rendered: [RenderedSegment] = parsed.map { seg in
             switch seg {
             case .prose(let blocks):
@@ -342,6 +343,7 @@ struct FeedProseTextView: NSViewRepresentable {
     let contentIdentity: Int
     let linkColor: NSColor
     let selectionColor: NSColor
+    let remote: Bool
     let onOpenLink: (URL) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -380,6 +382,7 @@ struct FeedProseTextView: NSViewRepresentable {
             view.setContentHuggingPriority(.required, for: .vertical)
         }
         view.delegate = context.coordinator
+        view.remote = remote
         applyContent(to: view)
         return view
     }
@@ -399,6 +402,7 @@ struct FeedProseTextView: NSViewRepresentable {
 
     func updateNSView(_ nsView: SizedProseTextView, context: Context) {
         context.coordinator.onOpenLink = onOpenLink
+        nsView.remote = remote
         applyContent(to: nsView)
     }
 
@@ -476,6 +480,25 @@ struct FeedProseTextView: NSViewRepresentable {
             }
         }
 
+        var remote = false
+        override func menu(for event: NSEvent) -> NSMenu? {
+            let menu = super.menu(for: event)
+            guard let file = revealTarget(at: convert(event.locationInWindow, from: nil)) else { return menu }
+            let result = menu ?? NSMenu()
+            FinderReveal.add(to: result, url: file)
+            return result
+        }
+
+        func revealTarget(at point: NSPoint) -> URL? {
+            guard let layout = layoutManager, let container = textContainer else { return nil }
+            let location = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+            let glyph = layout.glyphIndex(for: location, in: container)
+            guard glyph < layout.numberOfGlyphs,
+                  layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).contains(location),
+                  let url = textStorage?.attribute(.link, at: layout.characterIndexForGlyph(at: glyph), effectiveRange: nil) as? URL else { return nil }
+            return FinderReveal.link(url, remote: remote, vaults: RemoteHosts.shared.obsidianVaults)
+        }
+
         // Never capture scroll wheel events; let the enclosing feed NSScrollView scroll smoothly.
         override func scrollWheel(with event: NSEvent) {
             nextResponder?.scrollWheel(with: event)
@@ -507,13 +530,15 @@ struct FeedProseTextView: NSViewRepresentable {
 
 struct AgentFeedMarkdownView: View, Equatable {
     let text: String
+    let parsed: [FeedMarkdown.Segment]?
     let fontSize: CGFloat
     let theme: WorkspaceTheme
     let highlightQuery: String
+    let remote: Bool
     let onOpenLink: (URL) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.text == rhs.text
+        lhs.remote == rhs.remote && lhs.text == rhs.text
             && lhs.fontSize == rhs.fontSize
             && lhs.theme == rhs.theme
             && lhs.highlightQuery == rhs.highlightQuery
@@ -542,6 +567,7 @@ struct AgentFeedMarkdownView: View, Equatable {
     var body: some View {
         let segments = FeedMarkdownCache.shared.segments(
             for: text,
+            parsed: parsed,
             fontSize: fontSize,
             theme: theme,
             highlightQuery: highlightQuery
@@ -555,7 +581,7 @@ struct AgentFeedMarkdownView: View, Equatable {
                 attributedText: attr,
                 contentIdentity: baseIdentity,
                 linkColor: linkNS,
-                selectionColor: selNS,
+                selectionColor: selNS, remote: remote,
                 onOpenLink: onOpenLink
             )
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -569,7 +595,7 @@ struct AgentFeedMarkdownView: View, Equatable {
                             attributedText: attr,
                             contentIdentity: baseIdentity ^ (idx &* 31),
                             linkColor: linkNS,
-                            selectionColor: selNS,
+                            selectionColor: selNS, remote: remote,
                             onOpenLink: onOpenLink
                         )
                         .frame(maxWidth: .infinity, alignment: .leading)

@@ -113,7 +113,9 @@ import YmuxProtocol
         add("guides/goal-routing", "ymux_guide goal_routing", .goalRoutingGuide, try guide(Coordinator.routingTopic, claude))
         add("guides/review-writing", "The writing guide ymux_review_diff returns", .reviewWritingGuide, ReviewWritingGuide.text)
         files["tools.md"] = Self.toolsPage([
-            ("goal manager", Coordinator.dynamicTools(for: session(.claude, manager: true))), ("goal lead", Coordinator.dynamicTools(for: claude)),
+            ("goal manager", Coordinator.dynamicTools(for: session(.claude, manager: true))),
+            ("subordinate manager", Coordinator.dynamicTools(for: session(.claude, manager: true) { $0.parentID = "front" })),
+            ("goal lead", Coordinator.dynamicTools(for: claude)),
             ("goal lead on a remote Linux host", Coordinator.dynamicTools(for: claude, localTasks: true)), ("worker", Coordinator.dynamicTools(for: worker(.claude))),
             ("quick chat", Coordinator.dynamicTools(for: quickChat(.claude))), ("side chat", Coordinator.dynamicTools(for: sideChat)),
             ("any session after a model change", Coordinator.handoffTools)])

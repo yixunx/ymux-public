@@ -155,6 +155,28 @@ final class AgentRequestCardTests: XCTestCase {
     }
 
     /// An older phone draws "Allow once" and "Deny" on everything in `pendingApprovals`, with one part of the request, so what that doesn't fit comes apart from it.
+    @MainActor func testSideChatAndSubgoalCardsBelongToTheirOwnGoals() throws {
+        let f = try HibernationFixture(), c = f.c; defer { f.tearDown() }
+        var child = Goal(managerID: f.lead, title: "Child")
+        child.parentGoalID = f.goal
+        var side = Session(projectID: "p", title: "Aside", workspace: "/tmp")
+        side.standalone = true; side.sideChatGoalID = f.goal
+        var worker = Session(projectID: "p", title: "Child worker", workspace: "/tmp")
+        worker.goalID = child.id
+        c.state.goals?.append(child)
+        c.state.sessions += [side, worker]
+        c.attention = [side, worker].map {
+            Attention(id: $0.id, wireID: 1, method: Attention.agyApproval,
+                      params: ["toolKind": "mcp", "mcpServer": "docs", "mcpTool": "read"], sessionID: $0.id, generation: 0)
+        }
+        let summaries = HostService(model: c, hostName: "h", ymuxVersion: "t").goalsList().goals
+        let parent = try XCTUnwrap(summaries.first { $0.id == f.goal })
+        XCTAssertEqual(parent.pendingApprovals?.map(\.id), [side.id])
+        XCTAssertEqual(parent.pendingApprovals?.first?.target, "docs / read")
+        XCTAssertEqual(parent.pendingApprovals?.first?.detail, "docs / read")
+        XCTAssertEqual(summaries.first { $0.id == child.id }?.pendingApprovals?.map(\.id), [worker.id])
+    }
+
     @MainActor func testPhoneGetsApprovalsAndQuestionsApart() throws {
         let f = try HibernationFixture(), c = f.c; defer { f.tearDown() }
         let folder = c.state.sessions[f.index(f.worker)].workspace

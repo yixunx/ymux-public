@@ -313,7 +313,10 @@ final class GoalLedgerTests: XCTestCase {
         let newest = try c.goalLedgerPage(goal.id, managerID: manager, limit: 3)
         XCTAssertEqual(bodies(newest), ["Message 9", "Message 10", "Message 11"])
         XCTAssertTrue(newest["next_id"] is NSNull)
-        XCTAssertTrue(string(newest["note"]).contains(try XCTUnwrap(c.goalLedgerURL(goal.id)).path), "Says where to search")
+        XCTAssertNil(newest["note"])
+        XCTAssertEqual(newest["ledger_path"] as? String, c.goalLedgerURL(goal.id)?.path)
+        let entry = try XCTUnwrap((newest["entries"] as? [Object])?.first)
+        XCTAssertEqual(Set(entry.keys), ["id", "author", "author_id", "kind", "markdown", "created_at"])
         // before_id pages back to the start, without gaps or repeats.
         let older = try c.goalLedgerPage(goal.id, managerID: manager, beforeID: string(newest["before_id"]), limit: 3)
         XCTAssertEqual(bodies(older), ["Message 6", "Message 7", "Message 8"])

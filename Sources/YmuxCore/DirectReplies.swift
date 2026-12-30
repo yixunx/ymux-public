@@ -228,12 +228,7 @@ import Foundation
             let reason = seen == nil
                 ? "These earlier entries restore discussion context for a new conversation or after a compaction."
                 : "This conversation hasn't seen these discussion entries yet."
-            let items = inline.map { entry in
-                var item = Self.ledgerEntryInfo(entry, attachments: assets).filter { !($0.value is NSNull) }
-                if entry.actions.isEmpty { item["actions"] = nil }
-                if (entry.revision ?? 0) == 0 { item["revision"] = nil }
-                return item
-            }
+            let items = inline.map { Self.ledgerEntryInfo($0, attachments: assets) }
             lines.append(reason + "\n<unseen_entries>\n" + PromptText.neutralized(jsonText(items)) + "\n</unseen_entries>")
             carried.entryIDs += inline.map(\.id)
         }

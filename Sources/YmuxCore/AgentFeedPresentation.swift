@@ -1173,8 +1173,15 @@ public struct FeedBuildResult: Equatable, Sendable {
     public let hasInProgressToolInActiveTurn: Bool
     /// Number of earlier raw turns skipped during tail-windowed building (0 when full build or filtering).
     public let skippedEarlierTurnCount: Int
+    /// Number of earlier rendered blocks skipped during tail-windowed building (0 when full build or filtering).
+    public let skippedEarlierBlockCount: Int
     /// Number of earlier raw items skipped during tail-windowed building.
     public let skippedEarlierItemCount: Int
+
+    /// True when any earlier turns, blocks, or raw items were omitted by tail-windowed building.
+    public var hasSkippedEarlierContent: Bool {
+        skippedEarlierTurnCount > 0 || skippedEarlierBlockCount > 0 || skippedEarlierItemCount > 0
+    }
 }
 
 public struct FeedWindowState: Equatable, Sendable {
@@ -1472,6 +1479,10 @@ public enum FeedPresentation {
         let query = options.filterQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isFiltering = !query.isEmpty
 
+        func isRenderableItem(_ item: AgentFeedItem) -> Bool {
+            !(item.kind == .assistant && item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+
         // Partition into turns: every `.user` starts a new turn.
         var rawTurns: [[AgentFeedItem]] = []
         for item in items {
@@ -1480,6 +1491,33 @@ public enum FeedPresentation {
             } else {
                 rawTurns[rawTurns.count - 1].append(item)
             }
+        }
+        // Drop raw turns that contain no renderable items (e.g. leading whitespace-only assistant
+        // placeholders) so they neither consume `maxTailTurns` budget nor report phantom earlier content.
+        rawTurns.removeAll { !$0.contains(where: isRenderableItem) }
+
+        /// Counts rendered block units in a raw turn without allocating or running diffs/markdown.
+        func blockCount(for turnItems: [AgentFeedItem]) -> Int {
+            var count = 0
+            var inWorkRun = false
+            for item in turnItems {
+                if item.kind == .tool || item.kind == .thought {
+                    inWorkRun = true
+                    continue
+                }
+                if inWorkRun {
+                    count += 1
+                    inWorkRun = false
+                }
+                if !isRenderableItem(item) {
+                    continue
+                }
+                count += 1
+            }
+            if inWorkRun {
+                count += 1
+            }
+            return count
         }
 
         let startTurnIndex: Int
@@ -1491,6 +1529,9 @@ public enum FeedPresentation {
         var skippedEarlierTurnCount = startTurnIndex
         var skippedEarlierItemCount = startTurnIndex > 0
             ? rawTurns[0..<startTurnIndex].reduce(0) { $0 + $1.count }
+            : 0
+        var skippedEarlierBlockCount = startTurnIndex > 0
+            ? rawTurns[0..<startTurnIndex].reduce(0) { $0 + blockCount(for: $1) }
             : 0
 
         // Lightweight pre-segmentation of a turn into raw block units so `maxTailBlocks` can skip
@@ -1538,6 +1579,7 @@ public enum FeedPresentation {
                 guard remaining > 0 else {
                     skippedEarlierTurnCount += 1
                     skippedEarlierItemCount += rawTurns[turnIndex].count
+                    skippedEarlierBlockCount += blockCount(for: rawTurns[turnIndex])
                     continue
                 }
                 let turnItems = rawTurns[turnIndex]
@@ -1551,6 +1593,7 @@ public enum FeedPresentation {
                     remaining -= units.count
                 } else {
                     let dropCount = units.count - remaining
+                    skippedEarlierBlockCount += dropCount
                     for dropped in units[0..<dropCount] {
                         skippedEarlierItemCount += dropped.itemCount
                     }
@@ -1747,7 +1790,7 @@ public enum FeedPresentation {
             }
         }
 
-        if cache != nil && skippedEarlierTurnCount == 0 && skippedEarlierItemCount == 0 {
+        if cache != nil && skippedEarlierTurnCount == 0 && skippedEarlierBlockCount == 0 && skippedEarlierItemCount == 0 {
             localCache.prune(keeping: Set(items.map(\.id)))
         }
 
@@ -1758,6 +1801,7 @@ public enum FeedPresentation {
             autoExpandedRowIDs: autoExpandedRows,
             hasInProgressToolInActiveTurn: hasInProgressToolInActiveTurn,
             skippedEarlierTurnCount: skippedEarlierTurnCount,
+            skippedEarlierBlockCount: skippedEarlierBlockCount,
             skippedEarlierItemCount: skippedEarlierItemCount
         )
     }

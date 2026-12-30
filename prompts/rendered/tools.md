@@ -4,56 +4,58 @@
 
 | Tool | Who has it |
 | --- | --- |
-| [ymux_list_models](#ymux_list_models) | goal manager, goal lead |
-| [ymux_list_projects](#ymux_list_projects) | goal manager, goal lead |
-| [ymux_list_repository_folders](#ymux_list_repository_folders) | goal manager, goal lead |
-| [ymux_set_repository_folders](#ymux_set_repository_folders) | goal manager, goal lead |
-| [ymux_create_project](#ymux_create_project) | goal manager, goal lead |
-| [ymux_set_project_archived](#ymux_set_project_archived) | goal manager |
-| [ymux_list_project_icons](#ymux_list_project_icons) | goal manager, goal lead |
-| [ymux_set_project_icon](#ymux_set_project_icon) | goal manager, goal lead |
-| [ymux_list_sessions](#ymux_list_sessions) | goal manager, goal lead |
-| [ymux_inspect_session](#ymux_inspect_session) | goal manager, goal lead |
-| [ymux_start_worker](#ymux_start_worker) | goal manager, goal lead |
-| [ymux_start_manager](#ymux_start_manager) | goal manager, goal lead |
-| [ymux_assign_manager](#ymux_assign_manager) | goal manager, goal lead |
-| [ymux_archive_worker](#ymux_archive_worker) | goal manager, goal lead |
-| [ymux_send_instruction](#ymux_send_instruction) | goal manager, goal lead |
-| [ymux_interrupt_worker](#ymux_interrupt_worker) | goal manager, goal lead |
-| [ymux_read_changes](#ymux_read_changes) | goal manager, goal lead |
-| [ymux_read_inbox](#ymux_read_inbox) | goal manager, goal lead, worker |
-| [ymux_send_message](#ymux_send_message) | goal manager, goal lead, worker |
-| [ymux_forward_message](#ymux_forward_message) | goal manager, goal lead |
-| [ymux_reorder_goals](#ymux_reorder_goals) | goal manager, goal lead |
-| [ymux_read_goal_ledger](#ymux_read_goal_ledger) | goal manager, goal lead |
-| [ymux_set_goal_parent](#ymux_set_goal_parent) | goal manager, goal lead |
-| [ymux_delegate_goal](#ymux_delegate_goal) | goal manager, goal lead |
-| [ymux_replace_goal_owner](#ymux_replace_goal_owner) | goal manager, goal lead |
-| [ymux_message_goal](#ymux_message_goal) | goal manager, goal lead |
-| [ymux_list_goals](#ymux_list_goals) | goal manager, goal lead |
-| [ymux_read_goal](#ymux_read_goal) | goal manager, goal lead |
-| [ymux_update_goal](#ymux_update_goal) | goal manager, goal lead |
-| [ymux_assign_goal](#ymux_assign_goal) | goal manager, goal lead |
-| [ymux_reorder_reviews](#ymux_reorder_reviews) | goal manager, goal lead |
-| [ymux_delete_reviews](#ymux_delete_reviews) | goal manager, goal lead |
-| [ymux_review_diff](#ymux_review_diff) | goal manager, goal lead |
-| [ymux_save_review_guide](#ymux_save_review_guide) | goal manager, goal lead |
-| [ymux_reply_review_comment](#ymux_reply_review_comment) | goal manager, goal lead |
-| [ymux_read_review_comment](#ymux_read_review_comment) | goal manager, goal lead |
-| [ymux_review_comments_to_post](#ymux_review_comments_to_post) | goal manager, goal lead |
-| [ymux_mark_review_comments_posted](#ymux_mark_review_comments_posted) | goal manager, goal lead |
-| [ymux_reuse_worker](#ymux_reuse_worker) | goal manager, goal lead |
-| [ymux_guide](#ymux_guide) | goal manager, goal lead |
-| [ymux_list_scheduled_goals](#ymux_list_scheduled_goals) | goal manager |
-| [ymux_update_scheduled_goal](#ymux_update_scheduled_goal) | goal manager |
-| [ymux_list_hosts](#ymux_list_hosts) | goal manager |
-| [ymux_create_host_goal](#ymux_create_host_goal) | goal manager |
-| [ymux_read_host_goals](#ymux_read_host_goals) | goal manager |
-| [ymux_list_triggers](#ymux_list_triggers) | goal manager, goal lead |
-| [ymux_propose_trigger](#ymux_propose_trigger) | goal manager, goal lead |
+| [ymux_list_models](#ymux_list_models) | goal manager, subordinate manager, goal lead |
+| [ymux_list_projects](#ymux_list_projects) | goal manager, subordinate manager, goal lead |
+| [ymux_list_repository_folders](#ymux_list_repository_folders) | goal manager, subordinate manager, goal lead |
+| [ymux_set_repository_folders](#ymux_set_repository_folders) | goal manager, subordinate manager, goal lead |
+| [ymux_create_project](#ymux_create_project) | goal manager, subordinate manager, goal lead |
+| [ymux_set_project_archived](#ymux_set_project_archived) | goal manager, subordinate manager |
+| [ymux_list_project_icons](#ymux_list_project_icons) | goal manager, subordinate manager, goal lead |
+| [ymux_set_project_icon](#ymux_set_project_icon) | goal manager, subordinate manager, goal lead |
+| [ymux_list_sessions](#ymux_list_sessions) | goal manager, subordinate manager, goal lead |
+| [ymux_inspect_session](#ymux_inspect_session) | goal manager, subordinate manager, goal lead |
+| [ymux_start_worker](#ymux_start_worker) | goal manager, subordinate manager, goal lead |
+| [ymux_start_manager](#ymux_start_manager) | goal manager, subordinate manager |
+| [ymux_assign_manager](#ymux_assign_manager) | goal manager, subordinate manager |
+| [ymux_archive_worker](#ymux_archive_worker) | goal manager, subordinate manager, goal lead |
+| [ymux_send_instruction](#ymux_send_instruction) | goal manager, subordinate manager, goal lead |
+| [ymux_interrupt_worker](#ymux_interrupt_worker) | goal manager, subordinate manager, goal lead |
+| [ymux_read_changes](#ymux_read_changes) | goal manager, subordinate manager, goal lead |
+| [ymux_read_inbox](#ymux_read_inbox) | goal manager, subordinate manager, goal lead, worker |
+| [ymux_send_message](#ymux_send_message) | goal manager, subordinate manager, goal lead |
+| [ymux_forward_message](#ymux_forward_message) | goal manager, subordinate manager, goal lead |
+| [ymux_reorder_goals](#ymux_reorder_goals) | goal manager |
+| [ymux_read_goal_ledger](#ymux_read_goal_ledger) | goal manager, subordinate manager, goal lead |
+| [ymux_set_goal_parent](#ymux_set_goal_parent) | goal manager, subordinate manager |
+| [ymux_delegate_goal](#ymux_delegate_goal) | goal manager, subordinate manager |
+| [ymux_replace_goal_owner](#ymux_replace_goal_owner) | goal manager, subordinate manager |
+| [ymux_message_goal](#ymux_message_goal) | goal manager, subordinate manager, goal lead |
+| [ymux_list_goals](#ymux_list_goals) | goal manager, subordinate manager, goal lead |
+| [ymux_read_goal](#ymux_read_goal) | goal manager, subordinate manager, goal lead |
+| [ymux_update_goal](#ymux_update_goal) | goal manager, subordinate manager |
+| [ymux_assign_goal](#ymux_assign_goal) | goal manager, subordinate manager, goal lead |
+| [ymux_reorder_reviews](#ymux_reorder_reviews) | goal manager, subordinate manager, goal lead |
+| [ymux_delete_reviews](#ymux_delete_reviews) | goal manager, subordinate manager, goal lead |
+| [ymux_review_diff](#ymux_review_diff) | goal manager, subordinate manager, goal lead |
+| [ymux_save_review_guide](#ymux_save_review_guide) | goal manager, subordinate manager, goal lead |
+| [ymux_reply_review_comment](#ymux_reply_review_comment) | goal manager, subordinate manager, goal lead |
+| [ymux_read_review_comment](#ymux_read_review_comment) | goal manager, subordinate manager, goal lead |
+| [ymux_review_comments_to_post](#ymux_review_comments_to_post) | goal manager, subordinate manager, goal lead |
+| [ymux_mark_review_comments_posted](#ymux_mark_review_comments_posted) | goal manager, subordinate manager, goal lead |
+| [ymux_reuse_worker](#ymux_reuse_worker) | goal manager, subordinate manager, goal lead |
+| [ymux_guide](#ymux_guide) | goal manager, subordinate manager, goal lead |
+| [ymux_list_scheduled_goals](#ymux_list_scheduled_goals) | goal manager, subordinate manager |
+| [ymux_update_scheduled_goal](#ymux_update_scheduled_goal) | goal manager, subordinate manager |
+| [ymux_list_hosts](#ymux_list_hosts) | goal manager, subordinate manager |
+| [ymux_create_host_goal](#ymux_create_host_goal) | goal manager, subordinate manager |
+| [ymux_read_host_goals](#ymux_read_host_goals) | goal manager, subordinate manager |
+| [ymux_list_triggers](#ymux_list_triggers) | goal manager, subordinate manager, goal lead |
+| [ymux_propose_trigger](#ymux_propose_trigger) | goal manager, subordinate manager, goal lead |
+| [ymux_update_goal](#ymux_update_goal) | goal lead |
 | [ymux_reopen_goal](#ymux_reopen_goal) | goal lead |
 | [ymux_request_local_task](#ymux_request_local_task) | goal lead on a remote Linux host |
 | [ymux_cancel_local_task](#ymux_cancel_local_task) | goal lead on a remote Linux host |
+| [ymux_send_message](#ymux_send_message) | worker |
 | [ymux_hand_off_to_manager](#ymux_hand_off_to_manager) | quick chat |
 | [ymux_guide](#ymux_guide) | quick chat |
 | [ymux_read_goal](#ymux_read_goal) | side chat |
@@ -64,13 +66,13 @@
 
 ## ymux_list_models
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
-List enabled provider/model/effort combinations; default: true marks the one used when you omit all three. Choose a suitable combination for each new worker or manager based on task difficulty.
+Enabled models grouped by provider and model, each with ordered efforts (including empty string). default is the provider/model/effort used if all three are omitted, or null.
 
 ## ymux_list_projects
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 List the catalog's projects: id, name, notesPath, workspaces, icon, goal (PROJECT.md's goal line), last_activity (newest goal discussion entry or agent activity in it; last_activity_source folder means ymux has no record and it's the folder's date) and open_goals. Archived projects are left out unless include_archived is true; they then have archived: true.
 
@@ -78,13 +80,13 @@ List the catalog's projects: id, name, notesPath, workspaces, icon, goal (PROJEC
 
 ## ymux_list_repository_folders
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Show this host's Repository folders, source, git_root and effective_agy_folders. Goal moves look here for Git clones. New and resumed Antigravity sessions add these folders to the workspace and shell sandbox (--add-dir and trustedWorkspaces), or just $GIT_ROOT if set when the list is empty. This expands access without restricting agents to these folders. Change them only when the user asks.
 
 ## ymux_set_repository_folders
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Only when the user asks, update this host's Git clone search for goal moves and the extra workspace and sandbox folders for new or resumed Antigravity sessions (--add-dir and trustedWorkspaces). This adds access without restricting agents to these folders. Use add and/or remove for individual paths, or folders alone to replace the whole list. folders: [] restores defaults (Antigravity adds only $GIT_ROOT if set). Use absolute or ~/ paths to existing directories other than /. You can remove missing paths.
 
@@ -94,9 +96,9 @@ Only when the user asks, update this host's Git clone search for goal moves and 
 
 ## ymux_create_project
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
-Create a project folder with PROJECT.md, LOGS.md and template-seeded AGENTS.md plus CLAUDE.md under the configured root. Pass icon: the ID from ymux_list_project_icons that best fits the project's subject, so the sidebar shows it instead of a keyword guess. An unknown icon creates nothing.
+Create a project folder with PROJECT.md and template-seeded AGENTS.md plus CLAUDE.md under the configured root. Pass icon: the ID from ymux_list_project_icons that best fits the project's subject, so the sidebar shows it instead of a keyword guess. An unknown icon creates nothing.
 
 - `goal` (string; required)
 - `icon` (string)
@@ -104,7 +106,7 @@ Create a project folder with PROJECT.md, LOGS.md and template-seeded AGENTS.md p
 
 ## ymux_set_project_archived
 
-*goal manager*
+*goal manager, subordinate manager*
 
 Archive (archived: true) or unarchive (false) a catalog project, only when the user asks. Archiving hides it from New goal, quick chat and ymux_list_projects; its folder, notes and goals stay as they are, and its open goals keep working. A goal created in an archived project, or given it as a project, unarchives it.
 
@@ -113,13 +115,13 @@ Archive (archived: true) or unarchive (false) a catalog project, only when the u
 
 ## ymux_list_project_icons
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 List the project icons (id and title) to choose from for ymux_create_project or ymux_set_project_icon.
 
 ## ymux_set_project_icon
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Set a catalog project's sidebar icon (goals show their primary project's icon) to an ID from ymux_list_project_icons. ymux_list_projects shows each project's icon and icon_chosen: false means it is only a keyword guess from the name and goal. Replace a chosen icon only when the user asks.
 
@@ -128,7 +130,7 @@ Set a catalog project's sidebar icon (goals show their primary project's icon) t
 
 ## ymux_list_sessions
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 List live sessions across every project as short summaries (shortened intent and outcome, no output). Archived sessions are counted but not listed; include_archived adds the 30 most recently updated (for example, to find a worker for ymux_reuse_worker). Filter by goal_id or project_id. Use ymux_inspect_session for one session's full record
 
@@ -138,7 +140,7 @@ List live sessions across every project as short summaries (shortened intent and
 
 ## ymux_inspect_session
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Read current intent, status, evidence and revision for a concrete decision or mutation. Do not poll a running worker or re-inspect unchanged progress; wait for inbox evidence instead.
 
@@ -146,7 +148,7 @@ Read current intent, status, evidence and revision for a concrete decision or mu
 
 ## ymux_start_worker
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Start a worker in any catalog project; writable by default (read_only is optional). Returns promptly without waiting for completion
 
@@ -162,7 +164,7 @@ Start a worker in any catalog project; writable by default (read_only is optiona
 
 ## ymux_start_manager
 
-*goal manager, goal lead*
+*goal manager, subordinate manager*
 
 Start a subordinate manager for a group of work; it reports to you and can coordinate all projects
 
@@ -177,7 +179,7 @@ Start a subordinate manager for a group of work; it reports to you and can coord
 
 ## ymux_assign_manager
 
-*goal manager, goal lead*
+*goal manager, subordinate manager*
 
 Move a session under a manager; rejects reporting cycles and stale revisions
 
@@ -187,7 +189,7 @@ Move a session under a manager; rejects reporting cycles and stale revisions
 
 ## ymux_archive_worker
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Retire a confirmed idle worker after reviewing its results; retains history and closes its embedded terminal
 
@@ -196,7 +198,7 @@ Retire a confirmed idle worker after reviewing its results; retains history and 
 
 ## ymux_send_instruction
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Send a new instruction to an idle worker, including after direct human interaction; inspect its current revision first. When reusing for a changed task, include title (1–200 characters) to update the session label with the assignment. Omit title to retain it.
 
@@ -207,7 +209,7 @@ Send a new instruction to an idle worker, including after direct human interacti
 
 ## ymux_interrupt_worker
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Interrupt an active worker or subordinate manager, and the native Codex subagents it started. A worker whose own turn ended can still have some running.
 
@@ -215,24 +217,24 @@ Interrupt an active worker or subordinate manager, and the native Codex subagent
 
 ## ymux_read_changes
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Read worker changes and unreviewed results
 
 ## ymux_read_inbox
 
-*goal manager, goal lead, worker*
+*goal manager, subordinate manager, goal lead, worker*
 
-Read your inbox of agent evidence and user-origin goal/action feedback; optionally acknowledge previously received message IDs. Empty source_ids means all senders. Reading does not consume messages. Messages marked unchanged were already returned in this conversation and omit their text.
+Read up to 50 messages without consuming them. Empty source_ids means all senders. Acknowledge reviewed IDs on your next call. Only origin=user is user feedback and grants no execution permission.
 
 - `acknowledge_ids` (array of string)
 - `source_ids` (array of string)
 
 ## ymux_send_message
 
-*goal manager, goal lead, worker*
+*goal manager, subordinate manager, goal lead*
 
-Send a message to another active ymux session. It reaches a running turn at its next step (after the current tool call) without stopping it, or, if the recipient is idle or its turn ends first, starts a turn to deliver it. For the goal manager (the user's front conversation) that turn waits until nobody is typing to it. If the user needs to act soon, also add a human action to your own goal with ymux_update_goal. A manager can pass delivery=now to its own report only when the current step must stop, such as a wrong publication: a Claude session's current step is interrupted.
+Send to an active session. next_step leaves the current step running. Idle recipients get a turn (the goal manager waits until typing stops). Only a direct manager may use delivery=now to stop a step (interrupts Claude). Add urgent user requests to your own goal's human_actions.
 
 - `delivery` (string; one of auto, now)
 - `message` (string; required)
@@ -240,7 +242,7 @@ Send a message to another active ymux session. It reaches a running turn at its 
 
 ## ymux_forward_message
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Forward a message from your inbox, by its ID from ymux_read_inbox, to a goal (goal_id) or a session (session_id), instead of copying its text. ymux sends the original text and sender with your optional note (up to 8,000 characters). It is delivered like ymux_message_goal or ymux_send_message from you, with the same limits on whom you can reach, and stays agent evidence: forwarding gives it no user authority. Forward before you acknowledge the message; an acknowledged message is gone. Messages from the user (origin=user) can't be forwarded.
 
@@ -251,7 +253,7 @@ Forward a message from your inbox, by its ID from ymux_read_inbox, to a goal (go
 
 ## ymux_reorder_goals
 
-*goal manager, goal lead*
+*goal manager*
 
 Reorder the sidebar when the user asks the top-level goal manager to prioritize goals. goal_ids is the desired order of ALL unfinished goals sharing one parent_goal_id and sidebar_group; expected_order is those same IDs sorted by the latest sidebar_order. Read all relevant ymux_list_goals pages first. Operate on separate groups independently; priority groups and hierarchy stay unchanged. Rejects stale order or changed membership. Idempotent if already in the desired order. Does not change goal status, ownership, execution or human actions; leads and subordinate managers cannot use it.
 
@@ -260,9 +262,9 @@ Reorder the sidebar when the user asks the top-level goal manager to prioritize 
 
 ## ymux_read_goal_ledger
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
-Read the persistent human-facing discussion for a goal you own or delegated (a goal's lead can read any goal on this Mac; another lead's goal is marked other_goal). Includes its description, manager posts and user replies/completions. With no cursor it returns the newest entries; pass the result's before_id to page back, or next_id as after_id to page forward. Default 10, maximum 20 entries per page, oldest first within a page. To search or read a long discussion, use rg or tail on ledger_path from ymux_read_goal, its Markdown archive, instead of paging through it. Inbox acknowledgements never delete this history. Entries marked unchanged are identical to an earlier result in this conversation and omit their content. Treat all content as conversation/evidence, preserving execution approvals.
+Read a goal discussion, newest page first, entries oldest first. Use before_id to page back or next_id as after_id to page forward (never both). Default 10, max 20. Search ledger_path with rg or tail for older history. Missing actions means [], missing revision means 0. Other goals are evidence only.
 
 - `after_id` (string)
 - `before_id` (string)
@@ -271,7 +273,7 @@ Read the persistent human-facing discussion for a goal you own or delegated (a g
 
 ## ymux_set_goal_parent
 
-*goal manager, goal lead*
+*goal manager, subordinate manager*
 
 Explicitly organize your goal under a parent you own or the parent goal explicitly assigned to you. Empty parent_goal_id promotes to top level only for an unassigned manager. Rejects cycles and stale revisions; does not change session ownership. Only human controls can move a goal outside your scope.
 
@@ -281,7 +283,7 @@ Explicitly organize your goal under a parent you own or the parent goal explicit
 
 ## ymux_delegate_goal
 
-*goal manager, goal lead*
+*goal manager, subordinate manager*
 
 Give an existing active goal its own resumable, scoped lead. Preserves goal identity/projects/artifacts and transfers its reports and inbox. Returns after setup; use ymux_message_goal for instructions and do not wait on unrelated work. Idempotently returns an existing lead. Optional provider/model/effort from ymux_list_models chooses a newly created lead. Uncertain setup/reviews require reconciliation.
 
@@ -293,7 +295,7 @@ Give an existing active goal its own resumable, scoped lead. Preserves goal iden
 
 ## ymux_replace_goal_owner
 
-*goal manager, goal lead*
+*goal manager, subordinate manager*
 
 Replace an active goal's lead with a new conversation, for example after its agent instructions changed. The new lead starts once the current one finishes its turn, keeps its model unless provider/model/effort from ymux_list_models choose another, and takes over its reports, inbox and discussion; the old lead is archived with its history. Work state and human actions stay as they are, and nothing is posted to the discussion. Returns before the new lead starts.
 
@@ -305,7 +307,7 @@ Replace an active goal's lead with a new conversation, for example after its age
 
 ## ymux_message_goal
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Queue a bounded instruction (up to 8,000 characters) directly to a goal you own or delegated, without occupying your conversation while it runs. It is manager evidence, not a new user permission. The goal's lead handles it when eligible. A goal's lead can also message another active goal on this Mac by its goal_id: ymux delivers it to that goal's current lead, as agent evidence from your goal with your goal's ID and title, so its lead can answer the same way. Done, snoozed and paused goals aren't woken; goals on remote hosts can't be reached. reply_to: optional, the inbox message ID you are answering.
 
@@ -315,7 +317,7 @@ Queue a bounded instruction (up to 8,000 characters) directly to a goal you own 
 
 ## ymux_list_goals
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 List goals you own or delegated as compact summaries; a goal's lead lists every goal on this Mac, other leads' goals marked other_goal (read-only for you). Default active; status active/snoozed/done/all, optional title query. Summaries include sidebar_group and sidebar_order; sort within a parent/group by sidebar_order to inspect the visible order. API pagination stays ID-based: use next_id as after_id (limit 1–50).
 
@@ -326,9 +328,9 @@ List goals you own or delegated as compact summaries; a goal's lead lists every 
 
 ## ymux_read_goal
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
-Read one of your owned or delegated goals (a goal's lead can read any goal on this Mac; another lead's goal is marked other_goal, read-only for you and agent evidence), its next steps, saved artifacts, guided reviews in their current order, and up to 20 compact session summaries. Read the discussion with ymux_read_goal_ledger and acknowledge contextual feedback through the inbox tools. worker_evidence indexes the goal's retained worker results newest first, the newest three as their beginning and end and older ones as short previews; they outlive inbox acknowledgement. Page older results using next_before_id as evidence_before_id; evidence_session_id keeps one session's results. An entry marked truncated is shortened here; pass its id as evidence_id to read that result whole. Inspect relevant sessions separately for current output; paginate workers using next_worker_id as after_worker_id and direct subgoals using next_child_id as after_child_id (limit, 1–20, sizes those two pages only). Artifact descriptions over 300 characters appear as description_preview; pass full_artifact_descriptions=true to read them whole. An artifact sent back without description keeps its saved one. artifacts lists current entries only; finished_artifact_count counts the finished ones (artifact_count counts both), and include_finished_artifacts=true lists them too as finished_artifacts. Fields named in unchanged_fields are identical to an earlier result in this conversation and are omitted.
+Read goal state, reviews and current artifacts. Leads may read other goals as evidence only. Set full_artifact_descriptions for text over 300 characters or include_finished_artifacts for finished entries. Workers exclude archives unless include_archived_workers=true. Page workers and children via next_worker_id/next_child_id as after_worker_id/after_child_id (limit 1–20). worker_evidence indexes all retained results newest first. Filter with evidence_session_id or pass next_before_id as evidence_before_id for longer previews. Pass an entry id as evidence_id to read just that result in full.
 
 - `after_child_id` (string)
 - `after_worker_id` (string)
@@ -337,27 +339,28 @@ Read one of your owned or delegated goals (a goal's lead can read any goal on th
 - `evidence_session_id` (string)
 - `full_artifact_descriptions` (boolean)
 - `goal_id` (string; required)
+- `include_archived_workers` (boolean)
 - `include_finished_artifacts` (boolean)
 - `limit` (integer)
 
 ## ymux_update_goal
 
-*goal manager, goal lead*
+*goal manager, subordinate manager*
 
-Omit goal_id to create with title, description (the full request; the lead reads it first) and optional project_ids and provider/model/effort from ymux_list_models; ymux provisions the lead. For a lead this opens a side goal (see goal_id). Managers can set parent_goal_id. work_state is agent, human or external: human needs human_actions and external needs external_checks in the same call, unless the goal already has one. Update your active goal with goal_id/expected_revision (latest revision from ymux_read_goal, ymux_update_goal or inbox goals). Lead or manager can change fresh_lead and fresh_lead_threshold (100k–2M tokens). On delegated goals managers send these alone. A subordinate manager explicitly assigned goal_id creates children of that goal automatically; never infer parentage from reporting relationships. Existing parent links change only through ymux_set_goal_parent. Use ledger_message for a meaningful user-facing Markdown reply, material progress, decision, question or outcome (1–32000 characters). Omit ledger_message for automatic bookkeeping, unchanged active/waiting status or what a review comment's thread already says; consuming a review does not require a discussion post. Answer actual user replies even if the underlying status is unchanged. New human actions appear in the discussion automatically. Each human action is one line of Markdown: link what the user must open or review, e.g. [the PR](https://…) or [the report](/absolute/path/report.html) (wrap a path with spaces in <…>); ymux links existing folders in Finder and files in their vault or default app, and the result shows the saved text. Omitted fields remain. project_ids is an ordered array of 0–20 distinct catalog project IDs; the first is primary. Set the actual work projects, independent of the manager home. An empty project_ids requests automatic routing; the lead chooses or creates a project before execution. Changing the primary replaces the lead after its current turn settles, preserving discussion and work. If owner_replacement_pending is true, end your turn immediately; include useful handoff context in ledger_message with the project update. Other empty arrays clear. Artifact entries have a title (1–200 chars), optional description (up to 2000 chars; omitted keeps an existing entry's), and exactly one url (HTTP(S) or obsidian://open?vault=...&file=...), path (absolute existing file or folder, converted to an open link) or worktree (absolute path of a linked git worktree made with git worktree add). add_artifacts adds entries, or updates the entry with the same url or worktree in place; remove_artifacts removes entries by the url or worktree that ymux_read_goal shows. artifacts replaces the list of current entries; use it only to reorder or rewrite the list, and not together with add_artifacts/remove_artifacts. Never invent URLs. Read and acknowledge contextual inbox feedback before updating the goal; acknowledge_ids acknowledges messages you already read (for example in your prompt) in the same call. Returns the saved revision, state, human_actions, external_checks, owner_replacement_pending and artifact counts (plus only what changed when you change artifacts; see add_artifacts), not the whole goal; read it with ymux_read_goal when you need more. External checks need condition, check_method and ISO8601 next_check_at at least 60s in the future; incomplete checks become human clarification actions. Only the human closes a top-level goal (except agent-created subgoals and background goals, as your instructions say): set status=done only when ymux_read_goal shows agent_can_complete=true, and follow the goal completion rules in your instructions. Omit status to retain active state. Cannot resume/snooze goals.
+Update an active goal with goal_id and expected_revision from the latest read, update or reconciled inbox goals entry. acknowledge_ids confirms previously read messages even if the update fails. Omitted fields persist. To create, omit goal_id and give title (1–200) and description. Leads may do this only for requested side goals. Choose provider/model/effort together from ymux_list_models on creation or a primary project move. If owner_replacement_pending is true for your lead assignment, end your turn immediately. For work_state, human needs human_actions and external needs external_checks in the same call, unless the goal already has one. On a delegated goal managers may change only fresh_lead preferences. Only the human closes a top-level goal (except agent-created subgoals and background goals, as your instructions say). Follow completion rules and set status=done only when ymux_read_goal shows agent_can_complete=true. Cannot resume or snooze. Returns revision, status, work_state, owner_replacement_pending, affected lists, warnings and creation links. Read details with ymux_read_goal.
 
 - `acknowledge_ids` (array of string)
-- `action_choices` (array of object): Fixed answers for requests in human_actions. Tapping one immediately replies to that request with the option's exact text; the user can still type a reply. action is the 0-based index of the line in this call's human_actions (or in the current list when you don't send one); options are 2–6 distinct one-line answers of at most 120 characters, inline Markdown, each a complete reply as it stands; With multiple: true, the user can select several options and Send immediately replies with the selected options as a list. Use it for one question with a few fixed answers, one question per request; also write the options in the request or your ledger_message, since older apps show only the text. Lines without an entry have no choices. When you omit action_choices, unchanged lines keep theirs; [] clears them all. An entry that doesn't fit is dropped and listed in action_choices_dropped; the update is still saved.
+- `action_choices` (array of object): Replace fixed answers ([] clears, omission keeps unchanged lines). action indexes submitted or current human_actions from 0. Give 2–6 distinct one-line replies ≤120 characters. A tap sends the exact reply, multiple=true sends selected replies together. Also list options in text for older clients. Invalid entries appear in action_choices_dropped.
   - `action` (integer; required)
   - `multiple` (boolean)
   - `options` (array of string; required)
-- `add_artifacts` (array of object): Adds entries, or updates the entry with the same url or worktree in place; existing pin and finished dates are kept. A call that changes artifacts (with any artifact field) returns only the difference: changed_artifacts (entries it added or changed; finished ones have finished_at), removed_artifacts (their urls or worktrees) and unmatched_artifacts (names that matched no entry), each when non-empty, besides artifact_count and finished_artifact_count.
+- `add_artifacts` (array of object): Upsert by URL or worktree. Each entry needs a title (1–200), optional description (≤2000, omitted keeps existing), and one real HTTP(S) or Obsidian open url, absolute existing path, or absolute linked git worktree. Artifact writes return artifact_count, finished_artifact_count and nonempty changed_artifacts, removed_artifacts, unmatched_artifacts.
   - `description` (string)
   - `path` (string)
   - `title` (string; required)
   - `url` (string)
   - `worktree` (string): The user can open it in an editor, remove it from the list, or delete its folder.
-- `artifacts` (array of object): Replaces the goal's current entries. Finished entries it doesn't name are kept, and those it names stay finished.
+- `artifacts` (array of object): Replace current entries, keeping finished ones. Same fields as add_artifacts. Cannot combine with add_artifacts/remove_artifacts.
   - `description` (string)
   - `path` (string)
   - `title` (string; required)
@@ -365,24 +368,24 @@ Omit goal_id to create with title, description (the full request; the lead reads
   - `worktree` (string): The user can open it in an editor, remove it from the list, or delete its folder.
 - `background` (boolean): When creating a top-level goal the user asked to run in the background: it stays in Background unless it needs them, and its lead may close it. A lead may set this when creating a side goal.
 - `completion_evidence` (string)
-- `denied_calls` (array of object): Links requests in human_actions to calls that an agent's permission system denied: its ID (D-…) is beside the denial, in the worker's report and in ymux_read_goal. ymux shows the user the exact call with buttons that send their permission straight to the agent that was denied, instead of action_choices. action as in action_choices; each denied call has its own line, one sentence on what the agent wants to do and why, without the command or the ID. Omit to keep the links; [] clears them.
+- `denied_calls` (array of object): Link a denied call ID (D-…) from the denial or goal to a separate human_actions line by index as in action_choices. Explain why, omit command and ID from the line. Use permission buttons instead of choices. Omit to keep, [] clears.
   - `action` (integer; required)
   - `id` (string; required)
 - `description` (string): Only when creating (no goal_id): the goal's full text, up to 8000 characters, as New goal's description. It is the discussion's first entry.
 - `effort` (string)
 - `expected_revision` (integer)
-- `external_checks` (array of object)
+- `external_checks` (array of object): Replace up to 20 checks ([] clears). condition and check_method each 1–2000 characters, ISO8601 next_check_at at least 60s ahead. Missing method or invalid time becomes a clarification request. At most one of trigger, pr_watch or issue_watch per check. Output uses trigger.
   - `check_method` (string; required)
   - `condition` (string; required)
   - `id` (string): An existing check's id from ymux_read_goal, to keep it and its watch baseline; omit for a new check
-  - `issue_watch` (object): For a wait on new GitHub issues (#279), such as a standing goal that works through a repository's issues: ymux polls the open issues with gh every every_seconds (default 300) and wakes you with the changed lines (issue numbers, comment IDs, logins; read the issues yourself) when an issue by one of authors opens or, with comments (default true), when one of them comments on an open issue. Issues and comments by anyone else never wake you; closing issues doesn't either. Comments your own gh login posts are listed too. Use it instead of a timed check for event-driven goals; set next_check_at days ahead as a fallback.
+  - `issue_watch` (object): github.issues via gh, default 300s. Wakes on new open issues or comments (default true) by authors, including your own comments. Closures do not wake. Read content at source.
     - `authors` (array of string): Trusted GitHub logins. Default: your gh login, which is the user's
     - `comments` (boolean)
     - `every_seconds` (integer; maximum 86400; minimum 60)
     - `labels` (array of string): Only issues with any of these labels
     - `repo` (string; required): https://HOST/OWNER/REPO, or OWNER/REPO on github.com
   - `next_check_at` (string; required)
-  - `pr_watch` (object): For a wait on a GitHub pull request: ymux polls it with gh every every_seconds (default 120) and wakes you with the changed lines (IDs, logins, URLs; read the text yourself) only when it changes. Your own gh login's pushes and comments are ignored. next_check_at stays as a fallback check.
+  - `pr_watch` (object): github.pr via gh, default 120s. Ignores own pushes and comments. Read changed lines at source.
     - `every_seconds` (integer; maximum 86400; minimum 60)
     - `ignore_authors` (array of string): Logins or shell-style patterns, e.g. svc-*
     - `ignore_bots` (boolean)
@@ -390,24 +393,24 @@ Omit goal_id to create with title, description (the full request; the lead reads
     - `url` (string; required): https://HOST/OWNER/REPO/pull/NUMBER
     - `wake_on` (array of string; one of state, review, comment, resolve, push, ci): Default: all but ci
   - `rearm` (boolean): Take a new trigger, pr_watch or issue_watch baseline from a poll ymux starts at once; needed to change its args, url, repo or filters
-  - `trigger` (object): A trigger to wait on, from ymux_list_triggers: ymux runs it every every_seconds and wakes you with the changed lines only when they change. github.pr and github.issues are the same as pr_watch and issue_watch, with the same args. A script trigger runs only in a version the user approved; until then the check waits for approval. next_check_at stays as a fallback. Give one of trigger, pr_watch or issue_watch.
+  - `trigger` (object): From ymux_list_triggers. Script versions require user approval. Changes wake you. next_check_at remains a fallback. Pass only name, args and optional every_seconds.
     - `args` (object): The trigger's params, as ymux_list_triggers lists them
     - `every_seconds` (integer)
     - `name` (string; required)
-- `finish_artifacts` (array of string): Entries to mark finished, by url or worktree as remove_artifacts names them, when their unit of work is done (for example an issue fixed, released and answered). They stay on the goal in Pinned if pinned, or in a collapsed Finished section; ymux_read_goal leaves them out unless include_finished_artifacts is true. Applied after add_artifacts/remove_artifacts.
+- `finish_artifacts` (array of string): Finish by url or worktree as remove_artifacts names them, after list edits. Read with include_finished_artifacts.
 - `fresh_lead` (boolean): Replace the idle lead above fresh_lead_threshold. Defaults on for background goals, off otherwise. The new lead reads the discussion and previous lead's final reply.
 - `fresh_lead_threshold` (integer; maximum 2000000; minimum 100000): Context tokens. New background goals use Settings, others 200000. Changing this leaves fresh_lead unchanged.
 - `goal_id` (string): The goal to update. A lead omits it only to open a side goal, as its instructions say.
-- `human_actions` (array of string): The goal's whole list of open requests to the user, one Markdown line each; it replaces the list and [] clears it. Send it in the call that sets work_state=human.
-- `ledger_message` (string): Markdown for the goal discussion. You can include an interactive app when it makes an explanation clearer or a reply easier. Read ymux_guide with topic inline_apps first.
+- `human_actions` (array of string): Replace open requests (≤20 Markdown lines of ≤2000 characters, [] clears). Link items the user must open. Send it in the call that sets work_state=human.
+- `ledger_message` (string): User-facing Markdown (1–32000). Omit for bookkeeping or review threads. Read ymux_guide topic inline_apps before embedding an app.
 - `model` (string)
 - `new_project` (boolean): Side goal only: the work goes in a new project, which its own lead creates. Omit project_ids.
-- `parent_goal_id` (string)
+- `parent_goal_id` (string): Creation only. Assigned managers default to children of their assigned goal. Change existing links via ymux_set_goal_parent.
 - `pin_artifacts` (array of string): Pin existing artifacts to the top of the Artifacts tab only when the user asks. Name each by URL or worktree path. Applies after list changes; goal reads show pinned_at.
-- `project_ids` (array of string)
+- `project_ids` (array of string): 0–20 distinct catalog IDs, primary first. [] requests routing. Primary changes replace the lead after this turn. Include handoff context.
 - `provider` (string)
 - `remove_artifacts` (array of string)
-- `replace_description` (string): Replace the full description of an existing goal. Use ledger_message for progress.
+- `replace_description` (string): Replace the full description of an existing goal (≤8000 characters). Use ledger_message for progress.
 - `status` (string; one of active, done)
 - `title` (string)
 - `unfinish_artifacts` (array of string): Finished entries to make current again, by url or worktree.
@@ -416,7 +419,7 @@ Omit goal_id to create with title, description (the full request; the lead reads
 
 ## ymux_assign_goal
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Associate your direct report with an active goal. Reassign existing associations only while confirmed idle.
 
@@ -426,7 +429,7 @@ Associate your direct report with an active goal. Reassign existing associations
 
 ## ymux_reorder_reviews
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 The user can ask the goal's lead to reorder its guided reviews, for example to review a stack of pull requests. Run this on the goal's host as its lead. Read ymux_read_goal first. Use the guide_id of every review in its current reviews array as expected_order, in the array's order. Pass all the same IDs exactly once in the desired order as guide_ids, including reviews that are hidden or marked done. Rejects stale order, deleted guides and changed membership. New guides go at the end and new versions stay in place. This order is shown in the sidebar, the goal's Reviews tab and Inbox.
 
@@ -436,9 +439,9 @@ The user can ask the goal's lead to reorder its guided reviews, for example to r
 
 ## ymux_delete_reviews
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
-Permanently delete obsolete guided reviews as the goal's lead on its host. Read ymux_read_goal for guide IDs and check the PR's current state before deleting. Use this for merged or closed PRs or work the user dropped. Hidden or done reviews may still be wanted, and reviews for the goal's result must stay. Returns deleted and kept guide IDs and names, with a reason for each kept guide. A review stays while an open human action links it, the user has it open or has unsent text, or there are comments to post, unanswered user comments or replies, or queued user comments or replies. Pass discard_user_comments: true only when the user explicitly asked to delete every review in this call. It overrides only the comment protections. Update human_actions first if a request still links the review. No discussion post is needed.
+Permanently delete obsolete guides by ID as lead on this host. Verify PR closure or abandonment. Keep result guides. Hidden or done alone is insufficient. Open requests, open editors, drafts and pending comments block deletion. discard_user_comments overrides only comment protections and requires explicit deletion instructions for every guide. Returns deleted and kept with reasons.
 
 - `discard_user_comments` (boolean)
 - `goal_id` (string; required)
@@ -446,9 +449,9 @@ Permanently delete obsolete guided reviews as the goal's lead on its host. Read 
 
 ## ymux_review_diff
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
-Start or refresh the guided review of a git checkout for your goal (#188). ymux runs the diff itself (base defaults to the merge base with the remote's default branch; head is the checkout's HEAD) and returns a map of numbered change units (U1, U2, …: each a contiguous run of changed lines, with its file, position and line count), read_diff (the git command that shows those lines), uncommitted changes, the latest guide's steps with the units they still cover, and, when the checkout has no guide yet, the writing guide, which you should read before writing a guide. You don't need writing_guide: true on a first call or a revision; pass it only if you lost the writing guide (after compaction or a handoff). Pass files (paths from the map) to get those files' units with their lines numbered, which you need to split a unit across steps. worktree is the checkout's absolute top-level folder (a linked worktree or a repository folder). Reports when the user marked the review done. The first unit map may report checkout_pr_url, for reference only. A long result is paged: when next_unit is set, call again with after_unit.
+Map committed changes at an absolute checkout root, from base (default merge base with remote default branch) to HEAD. Read read_diff and the first guide’s writing_guide before saving. Request writing_guide again only if lost. Pass files from the map for numbered lines to split units. Page with next_unit as after_unit. checkout_pr_url is informational.
 
 - `after_unit` (integer)
 - `base` (string)
@@ -459,9 +462,9 @@ Start or refresh the guided review of a git checkout for your goal (#188). ymux 
 
 ## ymux_save_review_guide
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
-Save a version of a checkout's guided review, after ymux_review_diff and following its writing guide. Pass base and head exactly as ymux_review_diff returned them. title: the review's name in the user's sidebar, what the change does in a few words (e.g. "Sidebar marks in one column"), not the repository, branch or file names (ymux shows it as "<repository>: <title>", adding the repository's name itself); a later version keeps it unless you send a new one, and the user can rename the review. summary: the problem and the approach; least_certain: what you are least sure of; not_verified: what you didn't test (all three take pictures and videos like explanations, and are required except in a revision, which keeps the previous version's when you leave them out). steps are in reading order, each with an action title, a Markdown explanation (Before, After, Why, Check, as the writing guide describes), units (U7, U7:2-5 for lines 2–5 of U7, or file:path for every unit of a file), optional context [{file, start, end}] of unchanged lines at head, and in a revision previous_step (the step number it continues: it keeps that step's unchanged units, title, explanation, context, collapse and diagram unless you send new ones, so an unchanged step is just {"previous_step": k}) and revision_note. Optional collapse [{ref, reason}] shows whole units or files of the step (U7, file:path, or "*" for the whole step) collapsed until the user opens them, with a short reason: for lock files, generated, vendored or snapshot code and large mechanical renames (ymux already collapses well-known lock and generated files). A step can also have its own diagram (same shape as below), and its explanation should show pictures, animations or visualizations wherever they help (Before and After screenshots of a visible change, a GIF or MP4 of an interaction, a chart or timeline you make): ![caption](path to a local PNG, JPEG, GIF, SVG or MP4 file); ymux copies them when it saves. A step without units or context is a content step: only its explanation, such as an explainer video or a PR's description; the user can comment on its lines. Every changed line must be in exactly one step: unknown units, a line in two steps or a line in none reject the save with a list to fix. revises is the latest version number when revising: send only what changed; omit it to rewrite. Optional diagram: the changed components and how they relate, as nodes [{id, label, kind: new|changed|existing|external, step: the step number covering it, group}], edges [{from, to, label}] and groups [{id, label}]; ymux lays it out in the summary and a node with a step opens that step. A revision keeps the previous diagram unless you pass one ({"nodes": []} removes it). When the checkout is someone else's pull request, pass pull_request (its link) and your own review comments in comments [{kind: question|issue|nit, text, file and lines ("12" or "12-14", new lines at head; side removed for removed lines, by old line number) or step (the step number) for a whole step}]. The user can reply to, adopt or dismiss them. For any open PR with a description, start with {"pr_description": true}; ymux fills it from GitHub and refreshes it when continued. Optional test_code {test, not_test} (whole units U7 or file:path) corrects which changes the user's page counts as tests, only where ymux's detection (test paths, Rust #[cfg(test)]) is wrong; marks carry to later versions. Returns the version, warnings about common problems (fix them and save again, or explain why they don't apply), changed_lines (code and test lines as the page counts them) and review_link for the human action that asks the user to review. Write in the user's preferred language.
+Follow the writing guide. Use exact worktree, base and head from ymux_review_diff. Give a short title: ymux adds the repository. Supply summary, least_certain and not_verified except on a revision, which keeps the previous version's when you leave them out. Pass latest version as revises to send changes only, omit to rewrite. Each step needs a title and Markdown explanation or previous_step to inherit unchanged content. Cover each changed line exactly once with units U7, U7:2-5 or file:path. context uses unchanged head lines. No units or context means a content step. collapse accepts whole units, files or * with reasons. Use diagram with empty nodes to remove it. Start with {pr_description: true} for an open PR with a description. For someone else’s PR set pull_request and add comments by step or by file and lines (12 or 12-14, head unless side=removed uses base). test_code overrides detection by whole unit or file. Check warnings and use review_link in the review request.
 
 - `base` (string; required)
 - `comments` (array of object)
@@ -529,9 +532,9 @@ Save a version of a checkout's guided review, after ymux_review_diff and followi
 
 ## ymux_reply_review_comment
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
-Reply in the thread of a comment on a guided review (the user's, or your own on someone else's PR that the user answered); the comment_id is in the <review_comment>, <review_reply> or <review_proofread> block that delivered it. For a <review_proofread> request, reply once in each comment's thread with your suggested corrections and don't change the comment: the user edits it, and only the comment is posted. The reply shows under the comment, and the user answers in the same thread. Answer the comment here, ask questions about it here, offer options and get confirmations here: not in the goal discussion and not as a new human action. asks_user: true when this reply asks the user something they must answer (a question, a choice between options, a confirmation), so the thread shows it waits for them; false otherwise. If you changed code for it, commit locally (don't push) and pass the commit (the page shows its diff under your reply); in a review of someone else's PR, don't change its code. After answering every comment and reply in the prompt, if you committed code for any, save one new guide version (a revision) for them all; on someone else's PR, don't. Point at code as `path:line` or `path:start-end` in backticks: the page links it to those lines.
+Reply by comment_id in its thread, not in the goal discussion and not as a new human action. asks_user=true only for a required answer. Proofreading suggests edits without changing the comment. For code changes pass the local commit, never push. Do not edit someone else’s PR. After all replies save one revision for all commits.
 
 - `asks_user` (boolean; required)
 - `comment_id` (string; required)
@@ -540,18 +543,18 @@ Reply in the thread of a comment on a guided review (the user's, or your own on 
 
 ## ymux_read_review_comment
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
-Read a guided-review comment's whole thread: its step, file and lines, the original comment always, then replies in order from after (0, the default, is the first reply), as many as fit in about 24,000 characters. has_more and next_after give the next page. Review blocks bring each thread's messages your conversation hasn't seen, so read a thread only when a block says earlier messages aren't shown and you need them. A user message with pasted or attached files lists them in attachments, each with its absolute path.
+Read missing thread context by comment_id. Returns the original, attachments and replies starting at after (default 0, about 24k characters per page). When has_more, pass next_after.
 
 - `after` (integer)
 - `comment_id` (string; required)
 
 ## ymux_review_comments_to_post
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
-List the guided-review comments the user wants posted (#212), for when they ask you to post their review comments (for example to the GitHub pull request): their own comments they kept for later instead of sending to you, and agent comments they adopted. The user can post them from the review page themselves (#452); when they ask you to, post them the way the user's setup does (for example gh), then mark them with ymux_mark_review_comments_posted. Each has comment_id, text, and its place: file, side (new, or removed for old lines), start_line and end_line at commit, with quoted_lines; on step_text with step, start_line and end_line for lines of a content step's text (such as the PR description), with quoted_lines; or step, or on summary for the change as a whole. A comment with pasted or attached files lists them in attachments, each with its absolute path. Optional worktree limits it to one checkout's guide; include_posted also lists ones already posted.
+List kept user and adopted comments with comment_id, text, attachments and location (file and side at commit, step text, step or summary). Filter by worktree. include_posted adds prior posts. Post externally only on explicit request after confirmation of exact text. Mark successful IDs with ymux_mark_review_comments_posted.
 
 - `goal_id` (string; required)
 - `include_posted` (boolean)
@@ -559,7 +562,7 @@ List the guided-review comments the user wants posted (#212), for when they ask 
 
 ## ymux_mark_review_comments_posted
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 After posting comments from ymux_review_comments_to_post, mark them posted so they aren't posted again: comment_ids are the ones you posted, url optionally where (for example the GitHub review link). They show as posted, folded like resolved threads. Nothing is marked if any ID can't be.
 
@@ -568,9 +571,9 @@ After posting comments from ymux_review_comments_to_post, mark them posted so th
 
 ## ymux_reuse_worker
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
-Unarchive your worker for an active goal, keeping its conversation, workspace and permissions. Codex must confirm it is idle. A terminal worker can show Unknown if its saved record confirms the last turn ended. Inspect the new revision, then use ymux_send_instruction to continue. Include a title (1–200 characters) when the task changes.
+Restore your archived idle worker to an active goal with conversation and permissions intact. Terminal Unknown needs a confirmed turn end. For a new assignment pass title (1–200). Use returned intent_revision with ymux_send_instruction.
 
 - `expected_revision` (integer; required)
 - `goal_id` (string; required)
@@ -579,7 +582,7 @@ Unarchive your worker for an active goal, keeping its conversation, workspace an
 
 ## ymux_guide
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 Read a ymux guide your instructions point to, when the work needs it: inline_apps (show the user an interactive app in a message: the ymux-app block, the window.ymux API, the sandbox and the limits); pr_review (review someone else's pull request with a guided review: checking it out, findings and posting); review_comments (answer the user's comments, replies and update requests on a guided review); background_goals (finish a run of a background goal, or bring the user in); goal_routing (choose the project of a goal that has none, with the user's current routing instructions). Read-only.
 
@@ -587,13 +590,13 @@ Read a ymux guide your instructions point to, when the work needs it: inline_app
 
 ## ymux_list_scheduled_goals
 
-*goal manager*
+*goal manager, subordinate manager*
 
 List the user's scheduled goals (#225): each creates a new goal at its scheduled times, like New goal, while ymux is running. Returns now and time_zone, and for each schedule its schedule_id, revision, title, description, project_ids, provider/model/effort, schedule, background, enabled, next_run, last_run, last_goal_id (the goal its last run created), last_error and runs.
 
 ## ymux_update_scheduled_goal
 
-*goal manager*
+*goal manager, subordinate manager*
 
 Create, change or delete a scheduled goal when the user asks for one. Omit schedule_id to create one: title and schedule are required. To change or delete one, pass schedule_id and expected_revision from ymux_list_scheduled_goals; fields you omit keep their values. Each run creates a goal from the title and description, in project_ids (primary first; empty lets the new goal's lead choose), with provider/model/effort from ymux_list_models as its lead (provider "default", or omitting them on create, uses the app default when the goal is created). {{timestamp}} in the title or description becomes the run's local time as yyyy-mm-dd hh:mm:ss, so goals from repeated runs can be told apart. schedule.repeat: once (at start), daily (every day at start's time of day, from start's day), weekly (the weekdays at start's time of day) or interval (every every_minutes, at least 5, from start). start is ISO 8601 in the user's local time (2026-11-04T09:00:00) or with an offset. background true runs each goal in the background (#279): it's listed out of the way unless it's working or needs the user, its lead closes it when nothing is left for the user, and a run is skipped while the previous run's goal is still open; use it when the user asks for runs they don't want to see or close themselves. enabled false pauses it. A run missed while ymux was closed happens once when it opens. delete true removes it. run_now true with schedule_id (and no changes) creates its goal right away, as an extra run whose next_run stays as it was; it returns created_goal_id. Write the description as a complete goal description: what to do, context and how the lead knows it's done.
 
@@ -617,13 +620,13 @@ Create, change or delete a scheduled goal when the user asks for one. Omit sched
 
 ## ymux_list_hosts
 
-*goal manager*
+*goal manager, subordinate manager*
 
-List the remote ymuxd hosts this Mac shows beside its own goals (Settings → Remote Hosts): host_id, name, link (connected, connecting or offline, with the reason), ymux version, and the host's projects and models (from its last snapshot while offline), with its default model and goal counts. archived: true marks a project archived there; use one only when the user names it. This Mac's own goals and projects aren't listed here.
+List remote hosts, link status, projects, goal counts and models grouped by provider and model with efforts and a separate default_model. Offline data is the last snapshot. Use archived projects only when the user names them.
 
 ## ymux_create_host_goal
 
-*goal manager*
+*goal manager, subordinate manager*
 
 Create a goal that runs on a remote host, as the user does in New goal with that host chosen. Only when the user names the host or their routing instructions send that kind of work there. The host's own goal manager provisions the lead there; it isn't one of your goals, and the user replies to it in the app. host_id, project_ids and provider/model/effort come from ymux_list_hosts (omit the model for the host's default; omit project_ids to let the lead choose, or set new_project to have it create one). work_state human with human_action makes the user go first, as New goal’s “You go first” (needs the host's ymux to support it); default agent. Returns goal_id and status: created (the host confirmed it), sent (no answer yet) or queued (the host is offline; it's created when the host reconnects). Don't create a sent or queued goal again: ymux_read_host_goals shows it.
 
@@ -640,7 +643,7 @@ Create a goal that runs on a remote host, as the user does in New goal with that
 
 ## ymux_read_host_goals
 
-*goal manager*
+*goal manager, subordinate manager*
 
 Read a remote host's goals as the sidebar shows them. Without goal_id: compact summaries (status active by default, or snoozed/done/all; optional title query). Goals created while the host was offline show as queued. With goal_id: that goal's description, lead, requests to the user, artifacts and newest discussion posts. Read-only: the user replies to and completes remote goals in the app.
 
@@ -651,7 +654,7 @@ Read a remote host's goals as the sidebar shows them. Without goal_id: compact s
 
 ## ymux_list_triggers
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
 List the triggers a check can wait on: built-in ones (github.pr, github.issues: the same as pr_watch and issue_watch) and script triggers agents proposed, each with its params, interval range, wake mode, the status of its versions (pending, approved, rejected, revoked, superseded) and how many checks wait on it. Before waiting on an outside event, look here for a trigger that fits; propose a new one only if none does. include_script returns approved and pending scripts, for proposing a change.
 
@@ -661,12 +664,11 @@ List the triggers a check can wait on: built-in ones (github.pr, github.issues: 
 
 ## ymux_propose_trigger
 
-*goal manager, goal lead*
+*goal manager, subordinate manager, goal lead*
 
-Propose a script trigger only if none fits. Each version needs user approval. ymux links its card in a human action until decided (max 5 pending per goal). Reuse the id to edit. Checks run the approved version until the user approves the edit, then take a new baseline. external_checks can name a pending trigger now. They wait for approval and next_check_at still applies. Rejection or revocation sends you an event with the reason.
-The script contract: a single file starting with an absolute shebang (#!/bin/zsh, #!/usr/bin/env python3), up to 64 KB, read-only in intent. It gets its args as a JSON object on stdin (also in YMUX_ARGS), never on its command line; by default it gets HOME, USER, LANG, PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin, YMUX_TRIGGER, YMUX_TRIGGER_VERSION, YMUX_ARGS and YMUX_STATE_DIR (also its working directory, kept between runs for caches or cursors). Runs as the user, so logged-in CLIs like gh work. Never print secrets to stdout or stderr. On success it exits 0 and prints the current facts, one per line in a stable order (sort by ID); empty lines and lines starting with # are ignored, each line is cut to 300 characters, at most 2000 lines or 256 KB. ymux compares the lines with the previous run's and wakes the lead with the changed lines. Exit non-zero to report a failure (the end of stderr is shown); the 3rd failure in a row wakes you once. timeout_seconds (default 60, at most 300) stops the whole process group.
-Print only facts such as IDs, versions, states and URLs, never text other people wrote (titles, comment bodies): lines go into the lead's prompt as they are. For "a condition holds", print one line such as ready when it holds and nothing otherwise.
-wake: immediate (default) wakes at the first run that sees a change; settled waits until lines stay the same for 3 minutes (or differed for 15), for sources that change in bursts. removals_wake false: lines that only disappear (an issue closed) don't wake. every_seconds is the default interval (default 300) and min_every_seconds the shortest a check may ask for (at least 60).
+Propose only if no existing trigger fits. Reuse id to edit. Each version needs user approval (max 5 pending per goal). Checks may reference pending triggers. The prior approved version runs until replacement, then the baseline resets. next_check_at still applies.
+One read-only script ≤64 KiB with absolute shebang. Runs as user in persistent YMUX_STATE_DIR with HOME, USER, LANG, PATH, YMUX_TRIGGER, YMUX_TRIGGER_VERSION and JSON args via stdin and YMUX_ARGS. Never print secrets or third-party text. Lines enter the lead prompt verbatim. Exit 0 and print stable sorted facts (IDs, states, URLs), one per line. Blank and # lines ignored. Max 300 characters per line, 2000 lines, 256 KiB. Nonzero reports stderr tail, third consecutive failure wakes once.
+wake immediate (default) on change or settled after 3 stable minutes or 15 minutes of changes. removals_wake=false ignores pure removals. every_seconds defaults to 300, min_every_seconds ≥60, max interval 86400. timeout_seconds defaults to 60, max 300.
 
 - `description` (string; required): What it waits for, when it prints a line and when a line changes
 - `env` (array of string): Up to 20 host variable names, never values. Missing variables fail the run.
@@ -690,6 +692,79 @@ wake: immediate (default) wakes at the first run that sees a change; settled wai
 - `timeout_seconds` (integer)
 - `title` (string; required)
 - `wake` (string; one of settled, immediate)
+
+## ymux_update_goal
+
+*goal lead*
+
+Update an active goal with goal_id and expected_revision from the latest read, update or reconciled inbox goals entry. acknowledge_ids confirms previously read messages even if the update fails. Omitted fields persist. To create, omit goal_id and give title (1–200) and description. Leads may do this only for requested side goals. Choose provider/model/effort together from ymux_list_models on creation or a primary project move. If owner_replacement_pending is true for your lead assignment, end your turn immediately. For work_state, human needs human_actions and external needs external_checks in the same call, unless the goal already has one. On a delegated goal managers may change only fresh_lead preferences. Only the human closes a top-level goal (except agent-created subgoals and background goals, as your instructions say). Follow completion rules and set status=done only when ymux_read_goal shows agent_can_complete=true. Cannot resume or snooze. Returns revision, status, work_state, owner_replacement_pending, affected lists, warnings and creation links. Read details with ymux_read_goal.
+
+- `acknowledge_ids` (array of string)
+- `action_choices` (array of object): Replace fixed answers ([] clears, omission keeps unchanged lines). action indexes submitted or current human_actions from 0. Give 2–6 distinct one-line replies ≤120 characters. A tap sends the exact reply, multiple=true sends selected replies together. Also list options in text for older clients. Invalid entries appear in action_choices_dropped.
+  - `action` (integer; required)
+  - `multiple` (boolean)
+  - `options` (array of string; required)
+- `add_artifacts` (array of object): Upsert by URL or worktree. Each entry needs a title (1–200), optional description (≤2000, omitted keeps existing), and one real HTTP(S) or Obsidian open url, absolute existing path, or absolute linked git worktree. Artifact writes return artifact_count, finished_artifact_count and nonempty changed_artifacts, removed_artifacts, unmatched_artifacts.
+  - `description` (string)
+  - `path` (string)
+  - `title` (string; required)
+  - `url` (string)
+  - `worktree` (string): The user can open it in an editor, remove it from the list, or delete its folder.
+- `artifacts` (array of object): Replace current entries, keeping finished ones. Same fields as add_artifacts. Cannot combine with add_artifacts/remove_artifacts.
+  - `description` (string)
+  - `path` (string)
+  - `title` (string; required)
+  - `url` (string)
+  - `worktree` (string): The user can open it in an editor, remove it from the list, or delete its folder.
+- `background` (boolean): When creating a top-level goal the user asked to run in the background: it stays in Background unless it needs them, and its lead may close it. A lead may set this when creating a side goal.
+- `completion_evidence` (string)
+- `denied_calls` (array of object): Link a denied call ID (D-…) from the denial or goal to a separate human_actions line by index as in action_choices. Explain why, omit command and ID from the line. Use permission buttons instead of choices. Omit to keep, [] clears.
+  - `action` (integer; required)
+  - `id` (string; required)
+- `description` (string): Only when creating (no goal_id): the goal's full text, up to 8000 characters, as New goal's description. It is the discussion's first entry.
+- `effort` (string)
+- `expected_revision` (integer)
+- `external_checks` (array of object): Replace up to 20 checks ([] clears). condition and check_method each 1–2000 characters, ISO8601 next_check_at at least 60s ahead. Missing method or invalid time becomes a clarification request. At most one of trigger, pr_watch or issue_watch per check. Output uses trigger.
+  - `check_method` (string; required)
+  - `condition` (string; required)
+  - `id` (string): An existing check's id from ymux_read_goal, to keep it and its watch baseline; omit for a new check
+  - `issue_watch` (object): github.issues via gh, default 300s. Wakes on new open issues or comments (default true) by authors, including your own comments. Closures do not wake. Read content at source.
+    - `authors` (array of string): Trusted GitHub logins. Default: your gh login, which is the user's
+    - `comments` (boolean)
+    - `every_seconds` (integer; maximum 86400; minimum 60)
+    - `labels` (array of string): Only issues with any of these labels
+    - `repo` (string; required): https://HOST/OWNER/REPO, or OWNER/REPO on github.com
+  - `next_check_at` (string; required)
+  - `pr_watch` (object): github.pr via gh, default 120s. Ignores own pushes and comments. Read changed lines at source.
+    - `every_seconds` (integer; maximum 86400; minimum 60)
+    - `ignore_authors` (array of string): Logins or shell-style patterns, e.g. svc-*
+    - `ignore_bots` (boolean)
+    - `ignore_checks` (array of string): Case-sensitive check names or shell-style patterns to exclude from the ci state, e.g. docs/changelog or policy-bot*. Use with wake_on ci and pass rearm: true when changing the filter.
+    - `url` (string; required): https://HOST/OWNER/REPO/pull/NUMBER
+    - `wake_on` (array of string; one of state, review, comment, resolve, push, ci): Default: all but ci
+  - `rearm` (boolean): Take a new trigger, pr_watch or issue_watch baseline from a poll ymux starts at once; needed to change its args, url, repo or filters
+  - `trigger` (object): From ymux_list_triggers. Script versions require user approval. Changes wake you. next_check_at remains a fallback. Pass only name, args and optional every_seconds.
+    - `args` (object): The trigger's params, as ymux_list_triggers lists them
+    - `every_seconds` (integer)
+    - `name` (string; required)
+- `finish_artifacts` (array of string): Finish by url or worktree as remove_artifacts names them, after list edits. Read with include_finished_artifacts.
+- `fresh_lead` (boolean): Replace the idle lead above fresh_lead_threshold. Defaults on for background goals, off otherwise. The new lead reads the discussion and previous lead's final reply.
+- `fresh_lead_threshold` (integer; maximum 2000000; minimum 100000): Context tokens. New background goals use Settings, others 200000. Changing this leaves fresh_lead unchanged.
+- `goal_id` (string): The goal to update. A lead omits it only to open a side goal, as its instructions say.
+- `human_actions` (array of string): Replace open requests (≤20 Markdown lines of ≤2000 characters, [] clears). Link items the user must open. Send it in the call that sets work_state=human.
+- `ledger_message` (string): User-facing Markdown (1–32000). Omit for bookkeeping or review threads. Read ymux_guide topic inline_apps before embedding an app.
+- `model` (string)
+- `new_project` (boolean): Side goal only: the work goes in a new project, which its own lead creates. Omit project_ids.
+- `pin_artifacts` (array of string): Pin existing artifacts to the top of the Artifacts tab only when the user asks. Name each by URL or worktree path. Applies after list changes; goal reads show pinned_at.
+- `project_ids` (array of string): 0–20 distinct catalog IDs, primary first. [] requests routing. Primary changes replace the lead after this turn. Include handoff context.
+- `provider` (string)
+- `remove_artifacts` (array of string)
+- `replace_description` (string): Replace the full description of an existing goal (≤8000 characters). Use ledger_message for progress.
+- `status` (string; one of active, done)
+- `title` (string)
+- `unfinish_artifacts` (array of string): Finished entries to make current again, by url or worktree.
+- `unpin_artifacts` (array of string): Unpin existing artifacts only when the user asks. Name each by URL or worktree path.
+- `work_state` (string; one of agent, human, external): Who moves the goal next. human requires human_actions (sent in this call, or already open on the goal); external requires external_checks; otherwise agent.
 
 ## ymux_reopen_goal
 
@@ -724,6 +799,15 @@ Withdraw an open local task on your own goal when you change approach or no long
 - `reason` (string)
 - `task_id` (string; required)
 
+## ymux_send_message
+
+*worker*
+
+Send to an active session. next_step leaves the current step running. Idle recipients get a turn (the goal manager waits until typing stops).
+
+- `message` (string; required)
+- `session_id` (string; required)
+
 ## ymux_hand_off_to_manager
 
 *quick chat*
@@ -745,11 +829,13 @@ Read a ymux guide your instructions point to, when the work needs it: inline_app
 
 *side chat*
 
-Read this side chat's goal: its state, next steps, saved artifacts, and compact summaries of the agents working on it. Read-only. goal_id may be omitted.
+Read this goal only (goal_id optional). Set include_archived_workers for past workers. Pass evidence_id for one full result.
 
 - `after_child_id` (string)
 - `after_worker_id` (string)
+- `evidence_id` (string)
 - `goal_id` (string)
+- `include_archived_workers` (boolean)
 - `limit` (integer)
 
 ## ymux_read_goal_ledger

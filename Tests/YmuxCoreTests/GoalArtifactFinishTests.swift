@@ -45,10 +45,10 @@ import YmuxProtocol
         XCTAssertNil(same["changed_artifacts"])
         let renamed = try update(c, lead, ["add_artifacts": [["title": "Issue 3 (fixed)", "url": "https://github.com/o/r/issues/3"]]])
         XCTAssertEqual((renamed["changed_artifacts"] as? [Object])?.map { string($0["title"]) }, ["Issue 3 (fixed)"])
-        // A call that doesn't touch artifacts says nothing about them beyond the counts.
+        // A discussion post leaves the whole artifact list and counts out of the receipt.
         let post = try update(c, lead, ["ledger_message": "Progress"])
         for key in ["changed_artifacts", "removed_artifacts", "artifacts"] { XCTAssertNil(post[key], key) }
-        XCTAssertEqual(post["artifact_count"] as? Int, 46)
+        XCTAssertNil(post["artifact_count"]); XCTAssertNil(post["finished_artifact_count"])
     }
 
     /// Check: removing one returns its url and the new count.

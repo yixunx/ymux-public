@@ -96,6 +96,7 @@ struct ReviewRowMenu: View {
         Divider()
         ReviewRenameItems(model: model, goalID: review.goalID, guideID: review.id, renamed: review.renamed)
         Divider()
+        FinderReveal.button(FinderReveal.path(review.worktree, remote: model.view.isRemote))
         Button("Show Goal") { showGoal() }
     }
 }

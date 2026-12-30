@@ -38,7 +38,7 @@ final class GoalToolResultTests: XCTestCase {
         XCTAssertEqual(update["revision"] as? Int, c.state.goals![0].revision)
         XCTAssertEqual(update["work_state"] as? String, "human")
         XCTAssertEqual(update["human_actions"] as? [String], ["Review PR 3"])
-        XCTAssertNotNil(update["external_checks"]); XCTAssertEqual(update["owner_replacement_pending"] as? Bool, false)
+        XCTAssertNil(update["external_checks"]); XCTAssertEqual(update["owner_replacement_pending"] as? Bool, false)
         for field in ["detail", "worker_evidence", "artifacts", "workers", "coordinator_result"] { XCTAssertNil(update[field], field) }
 
         // Only the changed artifact comes back, with the new count (#315), not the whole list.
@@ -47,6 +47,22 @@ final class GoalToolResultTests: XCTestCase {
         XCTAssertEqual((added["changed_artifacts"] as? [Object])?.map { string($0["url"]) }, ["https://example.com/doc"])
         XCTAssertEqual(added["artifact_count"] as? Int, 21)
         XCTAssertLessThan(jsonText(added).count, 3_000, jsonText(added))
+    }
+
+    @MainActor func testFailedUpdateStillAcknowledgesReadIDsAndReportsConflict() async throws {
+        let (c, root, owner, goal) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        try c.sendGoalMessage(goal.id, text: "New feedback")
+        let inbox = try await call(c, owner, "ymux_read_inbox", [:])
+        let message = try XCTUnwrap((inbox["messages"] as? [Object])?.first)
+        XCTAssertEqual(message["origin"] as? String, "user")
+        XCTAssertNil(inbox["goals_note"]); XCTAssertNil(inbox["note"])
+        let revision = try XCTUnwrap((inbox["goals"] as? [Object])?.first?["revision"] as? Int)
+        let args: Object = ["goal_id": goal.id, "expected_revision": revision - 1, "acknowledge_ids": [string(message["id"])]]
+        let response = await c.executeTool(id: "conflict", params: ["threadId": owner.threadID, "callId": "conflict", "tool": "ymux_update_goal", "arguments": args])
+        XCTAssertEqual(response["success"] as? Bool, false)
+        XCTAssertTrue(string((response["contentItems"] as? [Object])?.first?["text"]).contains("current revision (\(revision))"))
+        XCTAssertTrue(c.state.supervisorUpdates?.isEmpty ?? true)
+        XCTAssertEqual(c.state.goals?[0].revision, revision)
     }
 
     @MainActor func testUpdateAcknowledgesMessagesTheLeadAlreadyRead() async throws {
@@ -87,5 +103,96 @@ final class GoalToolResultTests: XCTestCase {
         XCTAssertTrue(string(entries.first?["text"]).hasPrefix("FINDING 36"), "Newest first")
         let older = object(try await call(c, owner, "ymux_read_goal", ["goal_id": goal.id, "evidence_session_id": "worker-a", "evidence_before_id": string(evidence["next_before_id"])])["worker_evidence"])
         XCTAssertTrue(string((older["entries"] as? [Object])?.first?["text"]).hasPrefix("FINDING 24"), "Paging stays within the session")
+    }
+
+    @MainActor func testUpdateReportsOnlySavedChangesAndWarnings() async throws {
+        let (c, root, owner, goal) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        func update(_ fields: Object) async throws -> Object {
+            var args = fields
+            args["goal_id"] = goal.id
+            args["expected_revision"] = c.state.goals![0].revision
+            return try await call(c, owner, "ymux_update_goal", args)
+        }
+        let future = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
+        let check: Object = ["condition": " New issues ", "check_method": " Read ", "next_check_at": future,
+                             "issue_watch": ["repo": "o/r", "authors": ["me"], "labels": ["bug"], "comments": false] as Object]
+        let changed = try await update(["external_checks": [check]])
+        let saved = try XCTUnwrap((changed["external_checks"] as? [Object])?.first)
+        XCTAssertEqual(saved["id"] as? String, c.state.goals![0].checks.first?.id)
+        XCTAssertEqual(saved["next_check_at"] as? String, future)
+        XCTAssertEqual(saved["condition"] as? String, "New issues")
+        XCTAssertNil(saved["issue_watch"])
+        let trigger = object(saved["trigger"]), args = object(trigger["args"])
+        XCTAssertEqual(trigger["name"] as? String, "github.issues")
+        XCTAssertEqual(args["authors"] as? [String], ["me"])
+        XCTAssertEqual(args["labels"] as? [String], ["bug"])
+        XCTAssertEqual(args["comments"] as? Bool, false)
+        let actions = try await update(["human_actions": [" Pick ", "Pick"], "action_choices": [
+            ["action": 0, "options": ["Yes", "No"]], ["action": 4, "options": ["Invalid"]]
+        ] as [Object]])
+        XCTAssertEqual(actions["human_actions"] as? [String], ["Pick"])
+        XCTAssertEqual((actions["action_choices"] as? [Object])?.count, 1)
+        XCTAssertEqual((actions["action_choices_dropped"] as? [String])?.count, 1)
+        XCTAssertNil(actions["external_checks"])
+        let routine = try await update(["work_state": "agent"])
+        XCTAssertEqual(Set(routine.keys), ["revision", "status", "work_state", "owner_replacement_pending"])
+        XCTAssertEqual(routine["revision"] as? Int, c.state.goals![0].revision)
+        let choices = try await update(["action_choices": [Object]()])
+        XCTAssertEqual(choices["human_actions"] as? [String], ["Pick"])
+        XCTAssertEqual((choices["action_choices"] as? [Object])?.count, 0)
+        let incomplete = try await update(["external_checks": [["condition": "Where?"]]])
+        XCTAssertEqual((incomplete["external_checks"] as? [Object])?.count, 0)
+        XCTAssertEqual(incomplete["human_actions"] as? [String], ["Pick", "Clarify how and when to check: Where?"])
+        let clear = try await update(["human_actions": [String](), "external_checks": [Object]()])
+        XCTAssertEqual(clear["human_actions"] as? [String], [])
+        XCTAssertEqual((clear["action_choices"] as? [Object])?.count, 0)
+        XCTAssertEqual((clear["external_checks"] as? [Object])?.count, 0)
+        let prefs = try await update(["fresh_lead": true, "fresh_lead_threshold": 150000])
+        XCTAssertEqual(prefs["fresh_lead"] as? Bool, true)
+        XCTAssertEqual(prefs["fresh_lead_threshold"] as? Int, 150000)
+        XCTAssertNil(prefs["artifact_count"])
+    }
+
+    @MainActor func testPreviewIndexesFortyReportsAndKeepsFailureTail() async throws {
+        let (c, root, owner, goal) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        c.state.goals?[0].workerEvidence?[0].outcome = "failed"
+        c.state.goals?[0].workerEvidence?[0].text += "FAILURE TAIL"
+        let read = try await call(c, owner, "ymux_read_goal", ["goal_id": goal.id])
+        let entries = try XCTUnwrap(object(read["worker_evidence"])["entries"] as? [Object])
+        XCTAssertEqual(entries.compactMap { $0["id"] as? String }, goal.workerEvidence?.reversed().map(\.id))
+        XCTAssertEqual(entries.count, 40)
+        for (index, row) in entries.enumerated() {
+            XCTAssertEqual(string(row["text"]).count, index < 3 ? 801 : 101)
+            XCTAssertEqual(row["truncated"] as? Bool, true)
+            XCTAssertNil(row["full_text"])
+            XCTAssertNotNil(row["session_id"]); XCTAssertNotNil(row["session"])
+        }
+        XCTAssertEqual(entries.last?["outcome"] as? String, "failed")
+        XCTAssertTrue(string(entries.last?["text"]).hasSuffix("FAILURE TAIL"))
+        for index in [0, 1, 2] {
+            let entry = try XCTUnwrap(goal.workerEvidence?[index])
+            let single = try await call(c, owner, "ymux_read_goal", ["goal_id": goal.id, "evidence_id": entry.id])
+            XCTAssertTrue(string((object(single["worker_evidence"])["entries"] as? [Object])?.first?["text"]).hasPrefix("FINDING \(index) "))
+        }
+    }
+
+    @MainActor func testOnlyVisibleMatchingEventsReplaceTheReason() throws {
+        let (c, root, _, original) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        var g = original
+        g.reviewReason = "pending"
+        func info() -> Object { c.readGoalInfo(g, args: [:]) }
+        XCTAssertEqual(info()["review_reason"] as? String, "pending")
+        g.reviewEvents = [GoalReviewEvent(reason: "pending", generation: 1, observedRevision: 0)]
+        XCTAssertNil(info()["review_reason"])
+        g.reviewReason = "different"
+        XCTAssertEqual(info()["review_reason"] as? String, "different")
+        g.reviewReason = "pending"; g.reviewEvents?[0].delivery = "consumed"
+        XCTAssertEqual(info()["review_reason"] as? String, "pending")
+        g.reviewState = "pending"; g.ownerSetupError = "setup failed"; g.status = "snoozed"
+        let result = c.goalUpdateInfo(g, previous: g, args: ["goal_id": g.id])
+        XCTAssertEqual(result["effective_active"] as? Bool, false)
+        XCTAssertEqual(result["review_state"] as? String, "pending")
+        XCTAssertEqual(result["owner_setup_error"] as? String, "setup failed")
+        XCTAssertEqual(result["attention"] as? String, "setup failed")
     }
 }

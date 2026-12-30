@@ -96,19 +96,6 @@ public struct IssueWatch: Codable, Equatable, Sendable {
     static func isLogin(_ text: String) -> Bool {
         (1...39).contains(text.count) && !text.hasPrefix("-") && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
     }
-
-    var info: Object {
-        var info: Object = ["repo": repo, "authors": authors.isEmpty ? "your gh login" as Any : authors, "labels": labels, "comments": comments, "every_seconds": everySeconds]
-        switch watch.status {
-        case .waitingForFirstPoll: info["status"] = "waiting_for_first_poll"
-        case .unchanged: info["status"] = "unchanged"
-        case .changed: info["status"] = watch.wake != nil ? "changed_update_queued" : "changed_settling"
-        case .error(let error): info["status"] = "error"; info["last_error"] = error
-        }
-        info["last_poll_at"] = watch.lastPollAt.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull()
-        info["baseline_at"] = watch.baselineAt.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull()
-        return info
-    }
 }
 
 /// A repository's open issues as the query returns them, before filters.

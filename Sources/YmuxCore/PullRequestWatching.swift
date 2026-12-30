@@ -1,15 +1,5 @@
 import Foundation
 
-extension GoalCheck {
-    /// How `ymux_read_goal` and `ymux_update_goal` show a check; `id` keeps a watch's baseline across updates (#257).
-    var info: Object {
-        var info: Object = ["id": id, "condition": condition, "check_method": method, "next_check_at": ISO8601DateFormatter().string(from: nextCheck)]
-        if let prWatch { info["pr_watch"] = prWatch.info }
-        if let issueWatch { info["issue_watch"] = issueWatch.info }
-        return info
-    }
-}
-
 extension Goal {
     /// A change's timestamp while its review event still awaits confirmed delivery.
     public func pendingWatchWakeAt(for check: GoalCheck) -> Date? {

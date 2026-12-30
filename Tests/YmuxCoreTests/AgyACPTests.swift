@@ -83,6 +83,69 @@ import YmuxProtocol
         XCTAssertEqual((try String(contentsOf: countFile)).split(separator: "\n").count, 4)
     }
 
+    func testAllowCacheRefreshesOnMtimeSizePathAndAtomicReplacement() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.json")
+        var cache = AgyAllowRulesCache()
+        func write(_ name: String, seconds: Double, atomic: Bool = false) throws {
+            try #"{"permissions":{"allow":["command(\#(name))","bad"],"deny":["command(no)"]}}"#
+                .write(to: file, atomically: atomic, encoding: .utf8)
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: seconds)], ofItemAtPath: file.path)
+        }
+        XCTAssertTrue(cache.rules(at: file).isEmpty)
+        try write("one", seconds: 1000)
+        let first = cache.rules(at: file)
+        XCTAssertEqual(first.map(\.pattern), ["command(one)"])
+        XCTAssertEqual(first, cache.rules(at: file), "Cached rules retain their IDs")
+        try write("two", seconds: 1010)
+        XCTAssertEqual(cache.rules(at: file).map(\.pattern), ["command(two)"])
+        try write("six", seconds: 1010, atomic: true)
+        XCTAssertEqual(cache.rules(at: file).map(\.pattern), ["command(six)"])
+        try write("seven", seconds: 1010)
+        XCTAssertEqual(cache.rules(at: file).map(\.pattern), ["command(seven)"])
+        let link = root.appendingPathComponent("link")
+        try fm.linkItem(at: file, to: link)
+        XCTAssertNotEqual(cache.rules(at: file), cache.rules(at: link))
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        if !fm.isReadableFile(atPath: file.path) { XCTAssertTrue(cache.rules(at: link).isEmpty) }
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try write("ok", seconds: 1020)
+        let data = try Data(contentsOf: file)
+        try (data + Data(repeating: 32, count: 2 * 1024 * 1024 - data.count)).write(to: file)
+        XCTAssertEqual(cache.rules(at: file).count, 1)
+        try (data + Data(repeating: 32, count: 2 * 1024 * 1024)).write(to: file)
+        XCTAssertTrue(cache.rules(at: file).isEmpty)
+        XCTAssertTrue(AgySettingsSync.readAllowRules(from: file).isEmpty)
+        XCTAssertTrue(AgySettingsSync.readAllowRules(from: root).isEmpty)
+        try Data("{".utf8).write(to: file)
+        XCTAssertTrue(cache.rules(at: file).isEmpty)
+        XCTAssertTrue(cache.rules(at: root).isEmpty)
+        try fm.removeItem(at: file)
+        XCTAssertTrue(cache.rules(at: file).isEmpty)
+    }
+
+    func testMissingPrefixesRespectCoverageOrderAndSafety() throws {
+        let rules = [AgyApprovalRule(pattern: "command(git status)")]
+        func suggestions(_ command: String) -> [AgyApprovalRule.Suggestion] {
+            AgyApprovalRule.suggestions(toolName: "run_command", args: ["CommandLine": command], existingRules: rules).items
+        }
+        let cmd = "git status -sb && swift test 2>&1 | tail -20 || swift test --filter ABC"
+        let items = suggestions(cmd)
+        XCTAssertEqual(items.map(\.id), ["missing_segments", "exact"])
+        XCTAssertEqual(items.first?.patterns, ["command(swift test)", "command(tail)"])
+        XCTAssertEqual(items.first?.pattern, "command(=\(cmd))", "Safe fallback for old clients")
+        XCTAssertNil(items.last?.patterns)
+        XCTAssertEqual(suggestions("git status | git status -sb").map(\.id), ["exact"])
+        XCTAssertEqual(suggestions("git status && ls -la").first?.patterns, ["command(ls)"])
+        XCTAssertEqual(suggestions("git status && -foo || echo 'two words' ; *").first?.patterns,
+                       ["command(=-foo)", "command(=echo 'two words')", "command(=*)"])
+        XCTAssertEqual(suggestions("git status && echo $(date)").map(\.id), ["exact"])
+        XCTAssertTrue(suggestions("git log -5").allSatisfy { $0.patterns == nil })
+    }
+
     func testApprovalRuleSuggestionsMatchingAndChainedCommandGuard() {
         let simple = AgyApprovalRule.suggestions(toolName: "run_command", args: ["CommandLine": "git push origin feat/acp"])
         XCTAssertNil(simple.chainedWarning)
@@ -93,7 +156,9 @@ import YmuxProtocol
         // Chained commands cannot become prefix rules.
         let chained = AgyApprovalRule.suggestions(toolName: "run_command", args: ["CommandLine": "git status && rm -rf /tmp/x"])
         XCTAssertNotNil(chained.chainedWarning)
-        XCTAssertEqual(chained.items.map(\.pattern), ["command(=git status && rm -rf /tmp/x)"])
+        XCTAssertEqual(chained.items.map(\.id), ["missing_segments", "exact"])
+        XCTAssertEqual(chained.items.first?.patterns, ["command(git status)", "command(rm)"])
+        XCTAssertEqual(chained.items.last?.pattern, "command(=git status && rm -rf /tmp/x)")
 
         let prefixRule = AgyApprovalRule(pattern: "command(git status)")
         XCTAssertTrue(prefixRule.matches(toolName: "run_command", args: ["CommandLine": "git status -sb"]))
@@ -106,6 +171,7 @@ import YmuxProtocol
         XCTAssertFalse(exactRule.matches(toolName: "run_command", args: ["CommandLine": "git push origin dev"]))
         XCTAssertEqual(exactRule.agySettingsRule, "command(regex:^git push origin main$)")
 
+        XCTAssertFalse(AgyApprovalRule(pattern: "mcp(/)").matches(toolName: "call_mcp_tool", args: ["ServerName": "linear"]))
         let mcpRule = AgyApprovalRule(pattern: "mcp(linear/*)")
         XCTAssertTrue(mcpRule.matches(toolName: "call_mcp_tool", args: ["ServerName": "linear", "ToolName": "create_issue"]))
         XCTAssertFalse(mcpRule.matches(toolName: "call_mcp_tool", args: ["ServerName": "github", "ToolName": "create_issue"]))
@@ -115,6 +181,128 @@ import YmuxProtocol
         XCTAssertTrue(fileRule.matches(toolName: "write_file", args: ["Path": "/tmp/work/sub/a.txt"]))
         XCTAssertFalse(fileRule.matches(toolName: "write_file", args: ["Path": "/tmp/other/a.txt"]))
         XCTAssertFalse(fileRule.matches(toolName: "edit_file", args: ["Path": "/tmp/work/a.txt"]))
+    }
+
+    func testChainedCommandSplittingAndSegmentMatching() {
+        // 1. Lexical splitting across &&, ||, ;, |, quotes, escapes, and 2>&1 / 1>&2 fd merges.
+        XCTAssertEqual(AgyApprovalRule.splitChainedCommands("git status"), ["git status"])
+        XCTAssertEqual(AgyApprovalRule.splitChainedCommands("swift test 2>&1"), ["swift test 2>&1"])
+        XCTAssertEqual(AgyApprovalRule.splitChainedCommands("cmd 1>&2"), ["cmd 1>&2"])
+        XCTAssertEqual(
+            AgyApprovalRule.splitChainedCommands("git status && swift test 2>&1 | tail -20 || echo fail; ls -la"),
+            ["git status", "swift test 2>&1", "tail -20", "echo fail", "ls -la"]
+        )
+        XCTAssertEqual(
+            AgyApprovalRule.splitChainedCommands(#"echo "a && b | c; d" && grep 'foo || bar'"#),
+            [#"echo "a && b | c; d""#, "grep 'foo || bar'"]
+        )
+        XCTAssertEqual(
+            AgyApprovalRule.splitChainedCommands(#"echo "a\"b && c" | cat"#),
+            [#"echo "a\"b && c""#, "cat"]
+        )
+        XCTAssertEqual(
+            AgyApprovalRule.splitChainedCommands("git status && echo '$(whoami)' && echo '`id`'"),
+            ["git status", "echo '$(whoami)'", "echo '`id`'"]
+        )
+        XCTAssertEqual(
+            AgyApprovalRule.splitChainedCommands("swift test 2>&1|head -5"),
+            ["swift test 2>&1", "head -5"]
+        )
+
+        // 2. Strict security boundaries: every unsafe shell construct must return nil.
+        let rejectedCommands = [
+            "git status && echo $(whoami)",
+            #"echo "$(whoami)""#,
+            "git status && echo `whoami`",
+            #"echo "`whoami`""#,
+            "diff <(ls a) <(ls b)",
+            "tee >(cat)",
+            "git status\ngit diff",
+            "git status\rgit diff",
+            "git status &",
+            "git status & echo hi",
+            "git status &> /tmp/out",
+            "(git status)",
+            "{ git status; }",
+            "git status && (echo ok)",
+            "git status \"unclosed",
+            "git status 'unclosed",
+            "&& git status",
+            "git status &&",
+            "git status && && git diff",
+            "git status;",
+            ";",
+            "   ",
+            "echo x > /etc/hosts",
+            "echo x >> /tmp/a",
+            "git status && echo x > /etc/hosts",
+            "swift test 2>/tmp/err",
+            "swift test 1>/tmp/out",
+            "swift test 2>&3",
+            "foo2>&1",
+            "swift test 2>&1bar",
+            "git status \\"
+        ]
+        for bad in rejectedCommands {
+            XCTAssertNil(AgyApprovalRule.splitChainedCommands(bad), "Expected nil for unsafe command: \(bad)")
+        }
+
+        // 3. Single-rule and multi-rule chained matching.
+        let ghRule = AgyApprovalRule(pattern: "command(gh)")
+        XCTAssertTrue(ghRule.matches(toolName: "run_command", args: ["CommandLine": "gh issue view 1 && gh issue close 1"]))
+        XCTAssertFalse(ghRule.matches(toolName: "run_command", args: ["CommandLine": "gh issue view 1 && rm -rf /tmp/x"]))
+
+        let gitStatusRule = AgyApprovalRule(pattern: "command(git status)")
+        XCTAssertFalse(gitStatusRule.matches(toolName: "run_command", args: ["CommandLine": "git status && rm -rf /tmp/x"]))
+
+        let multiRules = [
+            AgyApprovalRule(pattern: "command(git status)"),
+            AgyApprovalRule(pattern: "command(swift test)"),
+            AgyApprovalRule(pattern: "command(tail)"),
+            AgyApprovalRule(pattern: "command(echo)"),
+            AgyApprovalRule(pattern: "command(grep)"),
+        ]
+        XCTAssertTrue(AgyApprovalRule.matchesAny(multiRules, toolName: "run_command", args: ["CommandLine": "git status && swift test 2>&1 | tail -20"]))
+        XCTAssertTrue(AgyApprovalRule.matchesAny(multiRules, toolName: "run_command", args: ["CommandLine": #"echo "a && b" | grep a"#]))
+        XCTAssertTrue(AgyApprovalRule.matchesAny(multiRules, toolName: "run_command", args: ["CommandLine": "swift test 2>&1 || echo failed; git status -sb"]))
+        XCTAssertFalse(AgyApprovalRule.matchesAny(multiRules, toolName: "run_command", args: ["CommandLine": "git status && swift test && rm -rf /tmp/x"]))
+        XCTAssertFalse(AgyApprovalRule.matchesAny(multiRules, toolName: "run_command", args: ["CommandLine": "echo hi > /etc/hosts"]))
+        XCTAssertFalse(AgyApprovalRule.matchesAny(multiRules, toolName: "run_command", args: ["CommandLine": "git status && echo hi > /etc/hosts"]))
+        XCTAssertFalse(AgyApprovalRule.matchesAny(multiRules, toolName: "run_command", args: ["CommandLine": "git status && echo $(id)"]))
+        XCTAssertFalse(AgyApprovalRule.matchesAny(multiRules, toolName: "run_command", args: ["CommandLine": "git status &"]))
+
+        // Exact + prefix mix and whole-command wildcard/exact/regex rules.
+        let mixedRules = [AgyApprovalRule(pattern: "command(=swift test)"), AgyApprovalRule(pattern: "command(tail)")]
+        XCTAssertTrue(AgyApprovalRule.matchesAny(mixedRules, toolName: "run_command", args: ["CommandLine": "swift test | tail -20"]))
+        XCTAssertTrue(AgyApprovalRule.matchesAny([AgyApprovalRule(pattern: "command(*)")], toolName: "run_command", args: ["CommandLine": "echo x > /tmp/y && whoami"]))
+        XCTAssertTrue(AgyApprovalRule.matchesAny([AgyApprovalRule(pattern: "command(=echo x > /tmp/y)")], toolName: "run_command", args: ["CommandLine": "echo x > /tmp/y"]))
+        XCTAssertTrue(AgyApprovalRule.matchesAny([AgyApprovalRule(pattern: "command(regex:^git status && echo ok$)")], toolName: "run_command", args: ["CommandLine": "git status && echo ok"]))
+
+        // 4. Suggestions warning text for chained vs unsafe redirection commands.
+        let chainedSuggestion = AgyApprovalRule.suggestions(toolName: "run_command", args: ["CommandLine": "git status && swift test"])
+        XCTAssertEqual(chainedSuggestion.items.first?.patterns, ["command(git status)", "command(swift test)"])
+        XCTAssertEqual(chainedSuggestion.items.last?.pattern, "command(=git status && swift test)")
+        XCTAssertTrue(chainedSuggestion.chainedWarning?.contains("Exact command") == true)
+        let redirSuggestion = AgyApprovalRule.suggestions(toolName: "run_command", args: ["CommandLine": "echo x > /etc/hosts"])
+        XCTAssertEqual(redirSuggestion.items.map(\.pattern), ["command(=echo x > /etc/hosts)"])
+        XCTAssertNotNil(redirSuggestion.chainedWarning)
+        let fdMergeSuggestion = AgyApprovalRule.suggestions(toolName: "run_command", args: ["CommandLine": "swift test 2>&1"])
+        XCTAssertNil(fdMergeSuggestion.chainedWarning)
+        XCTAssertTrue(fdMergeSuggestion.items.contains { $0.pattern == "command(swift test)" })
+
+        // 5. Explicit deny semantics: ANY segment match blocks auto-approval.
+        let denyRules = [
+            AgyApprovalRule(pattern: "command(rm -rf)"),
+            AgyApprovalRule(pattern: "write_file(/etc/*)"),
+        ]
+        XCTAssertTrue(AgyApprovalRule.matchesAnyDeny(denyRules, toolName: "run_command", args: ["CommandLine": "rm -rf /tmp/x"]))
+        XCTAssertTrue(AgyApprovalRule.matchesAnyDeny(denyRules, toolName: "run_command", args: ["CommandLine": "git status && rm -rf /tmp/x"]))
+        XCTAssertTrue(AgyApprovalRule.matchesAnyDeny(denyRules, toolName: "run_command", args: ["CommandLine": "rm -rf /tmp/x > /dev/null"]))
+        XCTAssertTrue(AgyApprovalRule.matchesAnyDeny(denyRules, toolName: "run_command", args: ["CommandLine": "echo $(rm -rf /tmp/x)"]))
+        XCTAssertTrue(AgyApprovalRule.matchesAnyDeny(denyRules, toolName: "run_command", args: ["CommandLine": "git status\nrm -rf /tmp/x"]))
+        XCTAssertFalse(AgyApprovalRule.matchesAnyDeny(denyRules, toolName: "run_command", args: ["CommandLine": "echo hi > /tmp/ok.txt"]))
+        XCTAssertTrue(AgyApprovalRule.matchesAnyDeny(denyRules, toolName: "write_file", args: ["Path": "/etc/hosts"]))
+        XCTAssertFalse(AgyApprovalRule.matchesAnyDeny(denyRules, toolName: "write_file", args: ["Path": "/tmp/ok.txt"]))
     }
 
     func testSettingsSyncAndLegacyConfigCleanup() throws {
@@ -359,6 +547,205 @@ import YmuxProtocol
 
         XCTAssertTrue(c.attention.isEmpty, "Read-only writes must be auto-denied without prompting")
         XCTAssertTrue(c.view.session(id)?.latestOutput.contains("WRITE_DENIED_PLAN_MODE") == true)
+    }
+
+    func testAgyAutoApproveSettingPersistenceHotEnableReadOnlyAndDenyEnforcement() async throws {
+        // 1. Default compatibility: Settings().autoApprovesAgy defaults to false (including legacy JSON without agyAutoApprove).
+        XCTAssertFalse(Settings().autoApprovesAgy)
+        let encodedDefault = try JSONEncoder().encode(Settings())
+        XCTAssertFalse(String(decoding: encodedDefault, as: UTF8.self).contains("agyAutoApprove"))
+        let decodedLegacy = try JSONDecoder().decode(Settings.self, from: encodedDefault)
+        XCTAssertFalse(decodedLegacy.autoApprovesAgy)
+
+        let (f, _) = try makeFixture()
+        let c = f.c, id = f.worker, roID = f.lead
+        defer { c.stopAllAgyACPSessions(); c.claudeTransport?.stop(); f.tearDown() }
+
+        // 2. Persistence round-trip via setAgyAutoApprove.
+        try c.setAgyAutoApprove(true)
+        XCTAssertTrue(c.state.settings.autoApprovesAgy)
+        let reloaded = try Store.readOnlySnapshot(c.directory.appendingPathComponent("ymux.sqlite"))
+        XCTAssertTrue(reloaded.settings.autoApprovesAgy)
+
+        // 3. Auto-approve ON approves unsandboxed commands with zero popups.
+        try await c.send(id, text: "APPROVAL_ONCE", caller: "human")
+        try await wait("auto-approved unsandboxed turn done") {
+            c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("APPROVED_OK") == true
+        }
+        XCTAssertTrue(c.attention.isEmpty, "Auto-approve must approve without raising attention cards")
+
+        // 4. Read-only sessions are NEVER bypassed by agyAutoApprove.
+        c.state.sessions[f.index(roID)].readOnly = true
+        try c.persist()
+        try await c.send(roID, text: "TRY_WRITE_IN_READONLY", caller: "human")
+        try await wait("read-only still denied under auto-approve") {
+            c.view.session(roID)?.activeTurn == nil && c.view.session(roID)?.latestOutput.contains("WRITE_DENIED_PLAN_MODE") == true
+        }
+        XCTAssertTrue(c.attention.isEmpty)
+
+        // 5. Turn OFF, configure explicit permissions.deny in settings.json, queue 2 requests (1 safe, 1 denied),
+        //    then hot-enable setAgyAutoApprove(true): safe request flushes immediately, denied request stays queued.
+        try c.setAgyAutoApprove(false)
+        XCTAssertFalse(c.state.settings.autoApprovesAgy)
+        let denyJSON = #"{"permissions":{"allow":["command(rm -rf)"],"deny":["command(rm -rf)","write_file(/etc/*)"]}}"#
+        try denyJSON.write(to: c.agySettingsURL, atomically: true, encoding: .utf8)
+
+        try await c.send(id, text: "APPROVAL_MIXED_DENY", caller: "human")
+        try await wait("two mixed pending approvals") {
+            c.attention.filter { $0.sessionID == id && $0.method == "agy/requestPermission" }.count == 2
+        }
+        XCTAssertEqual(c.liveOutput.feedState(for: id).activeStatus, "Waiting for approval…")
+
+        // Hot-enable auto-approve: safe request auto-approves, denied request MUST remain pending!
+        try c.setAgyAutoApprove(true)
+        XCTAssertEqual(c.attention.filter { $0.sessionID == id }.count, 1, "Explicit permissions.deny request must remain pending when hot-enabling auto-approve")
+        let remaining = try XCTUnwrap(c.attention.first { $0.sessionID == id })
+        XCTAssertEqual(string(remaining.params["command"]), "git status && rm -rf /tmp/x")
+        XCTAssertEqual(c.liveOutput.feedState(for: id).activeStatus, "Waiting for approval…")
+
+        // Manually deny the remaining explicit-deny request -> turn settles with safe=allow, denied=deny.
+        try await c.answer(remaining, response: ["decision": "deny"])
+        try await wait("mixed deny turn settled") {
+            c.attention.isEmpty && c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("MIXED_SAFE_ALLOW_DANGER_DENY") == true
+        }
+        XCTAssertFalse(c.state.supervisorUpdates?.contains { $0.sourceID == id && $0.kind == "Needs human input" && $0.delivery == "pending" } == true)
+
+        // 6. With auto-approve ON + allow rule present, an incoming explicit permissions.deny file write STILL prompts.
+        _ = try c.addAgyApprovalRule(pattern: "write_file(/etc/*)")
+        try await c.send(id, text: "APPROVAL_DENIED_WRITE", caller: "human")
+        try await wait("denied write still prompts") {
+            c.attention.contains { $0.sessionID == id && string($0.params["path"]) == "/etc/hosts" }
+        }
+        let writeReq = try XCTUnwrap(c.attention.first { $0.sessionID == id })
+        try await c.answer(writeReq, response: ["decision": "deny"])
+        try await wait("denied write turn settled") {
+            c.attention.isEmpty && c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("WRITE_DENIED_BY_USER") == true
+        }
+
+        // 7. Removing permissions.deny refreshes the stat cache so subsequent requests auto-approve again.
+        try #"{"permissions":{"deny":[]}}"#.write(to: c.agySettingsURL, atomically: true, encoding: .utf8)
+        try await c.send(id, text: "APPROVAL_DENIED_WRITE", caller: "human")
+        try await wait("write auto-approved after deny removed") {
+            c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("WRITE_ALLOWED_BY_USER") == true
+        }
+        XCTAssertTrue(c.attention.isEmpty)
+    }
+
+    func testAnswerAgyPermissionMultiRuleChainedCascade() async throws {
+        let (f, _) = try makeFixture()
+        let c = f.c, id = f.worker
+        defer { c.stopAllAgyACPSessions(); c.claudeTransport?.stop(); f.tearDown() }
+
+        // Pre-seed rules for `git status` and `tail`; missing only `swift test`.
+        try AgySettingsSync.addAllowRule("command(git status)", to: c.agySettingsURL)
+        c.state.settings.agyApprovalRules = [AgyApprovalRule(pattern: "command(tail)")]
+
+        // Mock ACP queues two permissions:
+        // 1) `swift test --filter AgyACPTests`
+        // 2) `git status && swift test 2>&1 | tail -20`
+        try await c.send(id, text: "APPROVAL_CHAINED_CASCADE", caller: "human")
+        try await wait("two chained cascade approvals queued") {
+            c.attention.filter { $0.sessionID == id && $0.method == "agy/requestPermission" }.count == 2
+        }
+
+        // Saving `command(swift test)` on request #1 completes the rule set covering every segment
+        // of request #2, so request #2 must cascade-approve automatically!
+        let first = try XCTUnwrap(c.attention.first { $0.sessionID == id && string($0.params["command"]) == "swift test --filter AgyACPTests" })
+        try await c.answer(first, response: ["decision": "allow_forever", "rule": "command(swift test)"])
+        try await wait("chained cascade resolved") {
+            c.attention.isEmpty && c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("CHAINED_CASCADE_BOTH_APPROVED") == true
+        }
+        XCTAssertFalse(c.state.supervisorUpdates?.contains { $0.sourceID == id && $0.kind == "Needs human input" && $0.delivery == "pending" } == true)
+    }
+
+    func testBatchRulesValidateBeforeMutationDeduplicateAndCascade() async throws {
+        for scope in ["allow_session", "allow_forever"] {
+            let (f, _) = try makeFixture()
+            let c = f.c, id = f.worker
+            defer { c.stopAllAgyACPSessions(); c.claudeTransport?.stop(); f.tearDown() }
+            let json = #"{"permissions":{"allow":["command(git status)"]}}"#
+            try json.write(to: c.agySettingsURL, atomically: true, encoding: .utf8)
+            try await c.send(id, text: "APPROVAL_CHAINED_CASCADE", caller: "human")
+            try await wait("both approvals") { c.attention.count == 2 }
+            let chain = try XCTUnwrap(c.attention.first { string($0.params["command"]).contains("&&") })
+            let patterns = ["command(swift test)", "command(tail)"]
+            XCTAssertEqual(chain.card?.suggestions.first?.patterns, patterns)
+            for invalid: Any in [[], [patterns[0], "invalid"], [patterns[0], 7] as [Any]] as [Any] {
+                XCTAssertThrowsError(try c.answerAgyPermission(chain, response: ["decision": scope, "rules": invalid]))
+                XCTAssertEqual(c.attention.count, 2)
+                XCTAssertEqual(c.agyACPSessions[id]?.pendingPermissions.count, 2)
+                XCTAssertNil(c.agySessionRules[id])
+                XCTAssertTrue((c.state.settings.agyApprovalRules ?? []).isEmpty)
+                XCTAssertEqual(try Data(contentsOf: c.agySettingsURL), Data(json.utf8))
+            }
+            try await c.answer(chain, response: ["decision": scope, "rules": patterns + [patterns[1]]])
+            try await wait("the other request was approved") {
+                c.attention.isEmpty && c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("CHAINED_CASCADE_BOTH_APPROVED") == true
+            }
+            let forever = scope == "allow_forever"
+            XCTAssertEqual((c.agySessionRules[id] ?? []).map(\.pattern), forever ? [] : patterns)
+            XCTAssertEqual((c.state.settings.agyApprovalRules ?? []).map(\.pattern), forever ? patterns : [])
+            XCTAssertEqual(AgySettingsSync.readAllowRules(from: c.agySettingsURL).map(\.pattern), ["command(git status)"] + (forever ? patterns : []))
+        }
+    }
+
+    func testOnlyForeverCascadesToAnotherWritableSession() throws {
+        let (f, _) = try makeFixture()
+        let c = f.c
+        defer { c.stopAllAgyACPSessions(); c.claudeTransport?.stop(); f.tearDown() }
+        // Exercise the same permission callbacks as ACP, with no process reading the answers.
+        let clients = try [f.lead, f.worker].map { id -> AgyACPSession in
+            let client = try AgyACPClient(executable: "/bin/false", cwd: f.root.path, addDirs: [], environment: [:])
+            let acp = AgyACPSession(sessionID: id, client: client)
+            c.agyACPSessions[id] = acp
+            return acp
+        }
+        func queue(_ acp: AgyACPSession, _ key: String, _ command: String) {
+            let tool: Object = ["toolCallId": key, "name": "run_command", "args": ["CommandLine": command]]
+            c.handleAgyPermissionRequest(acp.sessionID, acp: acp, wireID: key, params: ["toolCall": tool])
+        }
+        queue(clients[0], "shared", "swift test | tail -30")
+        queue(clients[1], "local", "swift test | tail -10")
+        let patterns = ["command(swift test)", "command(tail)"]
+        let local = try XCTUnwrap(c.attention.first { $0.sessionID == f.worker })
+        try c.answerAgyPermission(local, response: ["decision": "allow_session", "rules": patterns])
+        XCTAssertEqual(c.attention.map(\.sessionID), [f.lead])
+        c.state.sessions[f.index(f.lead)].readOnly = true
+        queue(clients[1], "next", "git status")
+        let next = try XCTUnwrap(c.attention.first { $0.sessionID == f.worker })
+        try c.answerAgyPermission(next, response: ["decision": "allow_forever", "rules": patterns + ["command(git status)"]])
+        XCTAssertEqual(c.attention.map(\.sessionID), [f.lead], "A session that became read-only is excluded")
+        c.state.sessions[f.index(f.lead)].readOnly = false
+        queue(clients[1], "last", "git diff")
+        let last = try XCTUnwrap(c.attention.first { $0.sessionID == f.worker })
+        try c.answerAgyPermission(last, response: ["decision": "allow_forever", "rules": patterns + ["command(git diff)"]])
+        XCTAssertTrue(c.attention.isEmpty)
+        XCTAssertTrue(clients.allSatisfy { $0.pendingPermissions.isEmpty })
+        XCTAssertEqual(c.state.settings.agyApprovalRules?.count, 4)
+    }
+
+    func testSettingsAllowCombinesWithLocalRulesWithoutOverridingGuards() async throws {
+        let (f, _) = try makeFixture()
+        let c = f.c, id = f.worker
+        defer { c.stopAllAgyACPSessions(); c.claudeTransport?.stop(); f.tearDown() }
+        c.state.settings.agyApprovalRules = [AgyApprovalRule(pattern: "command(tail)")]
+        c.agySessionRules[id] = [AgyApprovalRule(pattern: "command(swift test)")]
+        let json = #"{"permissions":{"allow":["command(git status)","command(rm -rf)","write_file(*)"],"deny":["command(rm -rf)"]}}"#
+        try json.write(to: c.agySettingsURL, atomically: true, encoding: .utf8)
+        try await c.send(id, text: "APPROVAL_CHAINED_CASCADE", caller: "human")
+        try await wait("every source contributes") {
+            c.view.session(id)?.activeTurn == nil && c.view.session(id)?.latestOutput.contains("CHAINED_CASCADE_BOTH_APPROVED") == true
+        }
+        try await c.send(id, text: "APPROVAL_MIXED_DENY", caller: "human")
+        try await wait("denied chain must prompt") { c.attention.count == 2 }
+        let safe = try XCTUnwrap(c.attention.first { string($0.params["command"]).contains("push") })
+        try await c.answer(safe, response: ["decision": "allow_session", "rules": ["command(git push)", "command(rm)"]])
+        let blocked = try XCTUnwrap(c.attention.first)
+        XCTAssertEqual(string(blocked.params["command"]), "git status && rm -rf /tmp/x")
+        try await c.answer(blocked, response: ["decision": "deny"])
+        c.state.sessions[f.index(f.lead)].readOnly = true
+        try await c.send(f.lead, text: "TRY_WRITE_IN_READONLY", caller: "human")
+        try await wait("read-only precedes allow") { c.view.session(f.lead)?.latestOutput.contains("WRITE_DENIED_PLAN_MODE") == true }
     }
 
     func testConcurrentSteerAndInterrupt() async throws {
@@ -1099,6 +1486,51 @@ for line in sys.stdin:
             rep = wait_perm_reply({"perm-c1", "perm-c2"})
             out = "CASCADE_BOTH_APPROVED" if (rep.get("perm-c1") == "allow" and rep.get("perm-c2") == "allow") else f"UNEXPECTED:{rep}"
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": out}, "messageId": "m-cas"}}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif "APPROVAL_MIXED_DENY" in text:
+            send({"jsonrpc": "2.0", "id": "perm-m1", "method": "session/request_permission", "params": {
+                "sessionId": sid,
+                "toolCall": {"toolCallId": "m1", "name": "run_command", "kind": "execute", "title": "git push origin feat",
+                             "args": {"CommandLine": "git push origin feat", "BypassSandbox": True, "toolSummary": "Push branch"}},
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]
+            }})
+            send({"jsonrpc": "2.0", "id": "perm-m2", "method": "session/request_permission", "params": {
+                "sessionId": sid,
+                "toolCall": {"toolCallId": "m2", "name": "run_command", "kind": "execute", "title": "git status && rm -rf /tmp/x",
+                             "args": {"CommandLine": "git status && rm -rf /tmp/x", "toolSummary": "Chained remove"}},
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]
+            }})
+            rep = wait_perm_reply({"perm-m1", "perm-m2"})
+            out = "MIXED_SAFE_ALLOW_DANGER_DENY" if (rep.get("perm-m1") == "allow" and rep.get("perm-m2") == "deny") else f"UNEXPECTED:{rep}"
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": out}, "messageId": "m-mix"}}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif "APPROVAL_DENIED_WRITE" in text:
+            send({"jsonrpc": "2.0", "id": "perm-dw", "method": "session/request_permission", "params": {
+                "sessionId": sid,
+                "toolCall": {"toolCallId": "dw1", "name": "write_file", "kind": "edit", "title": "Write /etc/hosts",
+                             "args": {"Path": "/etc/hosts", "Content": "test"}},
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]
+            }})
+            rep = wait_perm_reply({"perm-dw"})
+            out = "WRITE_ALLOWED_BY_USER" if rep.get("perm-dw") == "allow" else "WRITE_DENIED_BY_USER"
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": out}, "messageId": "m-dw"}}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif "APPROVAL_CHAINED_CASCADE" in text:
+            send({"jsonrpc": "2.0", "id": "perm-cc1", "method": "session/request_permission", "params": {
+                "sessionId": sid,
+                "toolCall": {"toolCallId": "cc1", "name": "run_command", "kind": "execute", "title": "swift test --filter AgyACPTests",
+                             "args": {"CommandLine": "swift test --filter AgyACPTests", "toolSummary": "Run tests"}},
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]
+            }})
+            send({"jsonrpc": "2.0", "id": "perm-cc2", "method": "session/request_permission", "params": {
+                "sessionId": sid,
+                "toolCall": {"toolCallId": "cc2", "name": "run_command", "kind": "execute", "title": "git status && swift test 2>&1 | tail -20",
+                             "args": {"CommandLine": "git status && swift test 2>&1 | tail -20", "toolSummary": "Check and test"}},
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]
+            }})
+            rep = wait_perm_reply({"perm-cc1", "perm-cc2"})
+            out = "CHAINED_CASCADE_BOTH_APPROVED" if (rep.get("perm-cc1") == "allow" and rep.get("perm-cc2") == "allow") else f"UNEXPECTED:{rep}"
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": out}, "messageId": "m-cc"}}})
             send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
         elif "STEPS_ALL_DONE" in text:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {

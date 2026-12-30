@@ -72,7 +72,10 @@ import YmuxProtocol
         XCTAssertEqual(host["host_id"] as? String, "coder"); XCTAssertEqual(host["name"] as? String, "Coder")
         XCTAssertEqual(host["link"] as? String, "connected"); XCTAssertEqual(host["ymux_version"] as? String, "9.9.9")
         XCTAssertEqual((host["projects"] as? [Object])?.map { string($0["id"]) }.sorted(), s.projects)
-        XCTAssertEqual((host["models"] as? [Object])?.count, 3, "the host's models, as New goal offers them")
+        let models = try XCTUnwrap(host["models"] as? [Object])
+        XCTAssertEqual(models.map { string($0["model"]) }, ["c1", "claude-haiku-5-5"])
+        XCTAssertEqual(models.map { $0["efforts"] as? [String] }, [["low", "high"], ["low"]])
+        XCTAssertEqual(host["default_model"] as? [String: String], ["provider": "codex", "model": "c1", "effort": "low"])
 
         let created = await call(s, "ymux_create_host_goal", ["host_id": "coder", "title": "Fix the flaky test", "description": "Make CI green.",
                                                               "project_ids": [s.projects[1], s.projects[0]], "provider": "claude", "model": "claude-haiku-5-5", "effort": "low"])

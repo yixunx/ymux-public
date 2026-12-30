@@ -22,7 +22,7 @@ import YmuxProtocol
         var hasUnseenReply: Bool = false
     }
 
-    struct BuildCacheKey: Equatable {
+    struct BuildCacheKey: Equatable, Sendable {
         let revision: Int
         let itemCount: Int
         let isActiveTurn: Bool
@@ -39,8 +39,7 @@ import YmuxProtocol
     /// assistant reply signatures, or presentation snapshots never triggers redundant SwiftUI body passes.
     private var scrollAnchors: [String: FeedScrollAnchor] = [:]
     private var lastAssistantSignatures: [String: String] = [:]
-    private var presentationCaches: [String: FeedPresentationCache] = [:]
-    private var buildResultCache: [String: (BuildCacheKey, FeedBuildResult)] = [:]
+    private var builders: [String: AgentFeedBuilder] = [:]
     private var cacheOrder: [String] = []
     private static let maxCachedSessions = 32
 
@@ -52,39 +51,16 @@ import YmuxProtocol
         scrollAnchors[key]
     }
 
-    private func touchCacheKey(_ key: String) {
-        if let idx = cacheOrder.firstIndex(of: key) {
-            cacheOrder.remove(at: idx)
-        }
+    func builder(for key: String) -> AgentFeedBuilder {
+        if let idx = cacheOrder.firstIndex(of: key) { cacheOrder.remove(at: idx) }
         cacheOrder.append(key)
-        while cacheOrder.count > Self.maxCachedSessions {
-            let evicted = cacheOrder.removeFirst()
-            buildResultCache.removeValue(forKey: evicted)
-            presentationCaches.removeValue(forKey: evicted)
+        if let existing = builders[key] { return existing }
+        if cacheOrder.count > Self.maxCachedSessions {
+            builders.removeValue(forKey: cacheOrder.removeFirst())
         }
-    }
-
-    func cache(for key: String) -> FeedPresentationCache {
-        touchCacheKey(key)
-        if let existing = presentationCaches[key] { return existing }
-        let created = FeedPresentationCache()
-        presentationCaches[key] = created
-        return created
-    }
-
-    func cachedBuild(
-        for key: String,
-        cacheKey: BuildCacheKey,
-        compute: (FeedPresentationCache) -> FeedBuildResult
-    ) -> FeedBuildResult {
-        if let hit = buildResultCache[key], hit.0 == cacheKey {
-            touchCacheKey(key)
-            return hit.1
-        }
-        let result = compute(cache(for: key))
-        buildResultCache[key] = (cacheKey, result)
-        touchCacheKey(key)
-        return result
+        let builder = AgentFeedBuilder()
+        builders[key] = builder
+        return builder
     }
 
     func update(_ key: String, _ mutate: (inout SessionUIState) -> Void) {
@@ -182,7 +158,7 @@ import YmuxProtocol
     private var goalID: String? = nil
 
     var isRemote: Bool { host?.view.isRemote ?? false }
-    var canOpenRemoteInVSCode: Bool {
+    static func canOpenRemoteInVSCode(_ host: any WorkspaceHost) -> Bool {
         (host as? RemoteHost).map { VSCodeRemoteLocation(host: $0.config) != nil } ?? false
     }
 
@@ -208,16 +184,15 @@ import YmuxProtocol
         return dirs
     }
 
-    func hasCompleteFullOutput(for item: AgentFeedItem) -> Bool {
-        guard let host, !host.view.isRemote else { return false }
-        guard let entry = host.fullToolOutputEntry(sessionID: sessionID, itemID: item.id) else {
-            return false
+    func fullOutputCandidates(for items: [AgentFeedItem]) -> [String: String] {
+        guard let host, !host.view.isRemote else { return [:] }
+        var outputs: [String: String] = [:]
+        for item in items where item.outputTruncated == true && (item.outputFile ?? "").isEmpty {
+            if let entry = host.fullToolOutputEntry(sessionID: sessionID, itemID: item.id), entry.isComplete {
+                outputs[item.id] = entry.text
+            }
         }
-        guard entry.isComplete else { return false }
-        if let expectedTotal = item.outputTotalChars, entry.text.count < expectedTotal {
-            return false
-        }
-        return !entry.text.isEmpty
+        return outputs
     }
 
     func openLocalFile(_ path: String) -> String? {

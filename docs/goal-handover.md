@@ -91,7 +91,7 @@ Update ymuxd for remote-to-Mac moves with Git checkouts and to use the new targe
 
 Project IDs are absolute paths on each host. A project moves by its folder name: `<target projects folder>/<name>`. Session folders under the source project map to the same place under the target project; a checkout maps to the target's new worktree; any other folder maps to the target project, and the move note names the folder it came from. Goal artifacts that are worktrees or `file:` URLs under a mapped folder are remapped; others are kept as they were (they open only where they exist). The ledger folder is the target project's `_ymux/goals` (or `<data>/goal-ledgers`).
 
-Discussion archives (`<goalID>.md`) are written only by the host that owns the goal: a moved stub and an arriving copy skip the export, so a vault synced between the hosts (#276) never gets two writers.
+Discussion archives (`<goalID>.md`) and their sidecar folders (`assets/`, `review-media/`) are written and relocated only by the host that owns the goal: a moved stub and an arriving copy skip both archive exports and project-change or startup ledger relocation, so a vault synced between the hosts (#276) never gets two writers.
 
 ## A move into this Mac
 

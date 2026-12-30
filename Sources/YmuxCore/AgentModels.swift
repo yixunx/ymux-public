@@ -277,15 +277,22 @@ extension Coordinator {
         guard let provider = AgentProvider(rawValue: string(args["provider"])) else { throw YmuxError.message("Specify provider, model and effort from ymux_list_models") }
         return try resolveModel(ModelChoice(provider: provider, model: string(args["model"]), effort: string(args["effort"])))
     }
-    /// What `ymux_list_models` returns: the supported combinations, with the one an agent started
-    /// without a choice runs on marked `default` (#464).
-    var modelOptions: [Object] {
-        let fallback = defaultModelChoice
-        return availableModelChoices.map { choice in
-            var option: Object = ["provider": choice.provider.rawValue, "model": choice.model, "effort": choice.effort]
-            if choice == fallback { option["default"] = true }
-            return option
+    /// Group enabled choices in first-seen order without inferring combinations.
+    static func groupedModels(_ choices: [ModelChoice]) -> [Object] {
+        struct Key: Hashable { let provider: AgentProvider; let model: String }
+        var order: [Key] = [], efforts: [Key: [String]] = [:]
+        for choice in choices {
+            let key = Key(provider: choice.provider, model: choice.model)
+            if efforts[key] == nil { order.append(key) }
+            efforts[key, default: []].append(choice.effort)
         }
+        return order.map { ["provider": $0.provider.rawValue, "model": $0.model, "efforts": efforts[$0] ?? []] }
+    }
+    static func modelTriple(_ choice: ModelChoice) -> Object {
+        ["provider": choice.provider.rawValue, "model": choice.model, "effort": choice.effort]
+    }
+    var modelOptions: Object {
+        ["models": Self.groupedModels(availableModelChoices), "default": defaultModelChoice.map(Self.modelTriple) as Any? ?? NSNull()]
     }
     public var modelOptionsForAgents: String { jsonText(modelOptions) }
 }

@@ -75,6 +75,7 @@ private struct ReviewListRow: View {
     }
     @ViewBuilder private var actions: some View {
         Button("Open") { open() }
+        FinderReveal.button(FinderReveal.path(guide.worktree, remote: model.view.isRemote))
         Divider()
         if guide.removedAt != nil {
             Button("Bring Back") { ReviewActions.setDone(model, guide.id, false) }

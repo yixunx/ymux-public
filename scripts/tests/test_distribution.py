@@ -621,6 +621,7 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
             info, staged_target = replaced[0]
             self.assertEqual(staged_target, target)
             self.assertEqual(info['YmuxVariant'], d.NOPHONE_VARIANT)
+            self.assertEqual(info['CFBundleURLTypes'][0]['CFBundleURLSchemes'], ['ymux'])
             self.assertEqual(info['CFBundleIdentifier'], d.RELEASE_ID, 'the same identity as the full app, so it keeps its data and privacy grants')
             # A binary that has the phone module isn't packaged as one without it.
             (bin_dir / 'ymux').write_bytes(b'mach-o with YmuxPhone')
@@ -629,6 +630,35 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'has the phone module'):
                     d.build_app(phone=False)
                 replace.assert_not_called()
+
+    def test_only_release_builds_register_ymux_url_scheme(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'VERSION').write_text('1.2.3\n'); (root / 'BUILD_NUMBER').write_text('9\n')
+            (root / 'Assets').mkdir(); (root / 'ThirdParty').mkdir()
+            for design in ('Paper', 'Monogram'):
+                for suffix in ('', '-Dev'):
+                    (root / 'Assets' / f'AppIcon-{design}{suffix}.icns').write_bytes(f'{design}{suffix}'.encode())
+            for name in ('Ghostty-LICENSE', 'highlight.js-LICENSE', *d.THEME_LICENSES):
+                (root / 'ThirdParty' / name).write_text(name)
+            katex_fixture(root)
+            bin_dir = root / 'bin'; bin_dir.mkdir()
+            (bin_dir / 'ymux').write_bytes(b'mach-o with YmuxPhone')
+            def run(*args, capture=False, check=True, env=None):
+                args = [str(a) for a in args]
+                out = str(bin_dir) if args[:2] == ['swift', 'build'] and '--show-bin-path' in args else COMMIT[:12] if args[:2] == ['git', 'rev-parse'] else ''
+                return subprocess.CompletedProcess(args, 0, out if capture else None, '' if capture else None)
+            for dev, preview, expected_registered in [(False, False, True), (True, False, False), (False, True, False)]:
+                with self.subTest(dev=dev, preview=preview):
+                    replaced = []
+                    with patch.object(d, 'ROOT', root), patch.object(d, 'run', side_effect=run), patch.object(d, 'identity', return_value='ID'), \
+                            patch.object(d, 'verify'), patch.object(d, 'replace_app', side_effect=lambda app, target, bundle: replaced.append(plistlib.loads((app / 'Contents/Info.plist').read_bytes()))):
+                        d.build_app(dev=dev, preview=preview, phone=True)
+                    info = replaced[0]
+                    if expected_registered:
+                        self.assertEqual(info['CFBundleURLTypes'], [{'CFBundleURLName': d.RELEASE_ID + '.goal', 'CFBundleURLSchemes': ['ymux'], 'CFBundleTypeRole': 'Viewer'}])
+                    else:
+                        self.assertNotIn('CFBundleURLTypes', info)
 
 
 class VerifiedTestsTests(unittest.TestCase):

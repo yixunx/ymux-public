@@ -18,6 +18,19 @@ import YmuxProtocol
     private(set) var goalMentions = GoalMentionIndex()
     /// A goal link opened from outside the app: the Goals tab shows the goal.
     var goalRequest: String?
+    private(set) var managerRequest: UUID?
+
+    func openManager(_ id: String) async throws {
+        if manager?.sessionID != id { try await changeConversation(.open(id)) }
+        guard manager?.sessionID == id else { throw HostAPI.Failure(.notFound, "That conversation is closed.") }
+        managerRequest = UUID()
+    }
+    struct MessageRequest: Equatable {
+        let goalID: String
+        let entryID: String
+        let id = UUID()
+    }
+    var messageRequest: MessageRequest?
     var goalLinkNotice: String?
     @ObservationIgnored private var goalLinkRequest: Task<Void, Never>?
     private struct ActionReplyTarget: Hashable {
@@ -284,6 +297,10 @@ import YmuxProtocol
         }
         await pull()
     }
+    func loadMessage(_ request: MessageRequest) async {
+        _ = await client.loadThrough(request.entryID, in: request.goalID)
+        await pull()
+    }
     func loadOlder(_ goalID: String) async {
         _ = try? await client.loadOlder(goalID)
         await pull()
@@ -417,8 +434,13 @@ import YmuxProtocol
 
     /// Opens the goal of a `ymux://goal` link (#478), or says why it can't open here. The Mac lists
     /// only its own goals, and of the finished ones the latest, so one that isn't listed is asked for.
-    func openGoal(linked id: String, _ open: @escaping (String) -> Void) {
+    func openGoal(linked target: GoalReference.Target, _ show: @escaping (String) -> Void) {
         goalLinkRequest?.cancel()
+        let id = target.id
+        func open(_ goalID: String) {
+            messageRequest = target.entryID.map { MessageRequest(goalID: goalID, entryID: $0) }
+            show(goalID)
+        }
         if let goal = goalMentions[id]?.goalID { open(goal); return }
         let short = GoalReference.short(id)
         guard connection == .connected else {
@@ -435,8 +457,8 @@ import YmuxProtocol
     }
     /// A goal link from outside the app.
     func openGoalLink(_ url: URL) -> Bool {
-        guard let id = GoalReference.goalID(url) else { return false }
-        openGoal(linked: id) { [weak self] in self?.goalRequest = $0 }
+        guard let target = GoalReference.target(url) else { return false }
+        openGoal(linked: target) { [weak self] in self?.goalRequest = $0 }
         return true
     }
 
@@ -483,9 +505,10 @@ import YmuxProtocol
     }
 
     /// Answers an agent's approval on a goal (`attention.answer`). Returns why it couldn't.
-    func answerApproval(attentionID: String, decision: String, rule: String? = nil) async -> String? {
+    func answerApproval(attentionID: String, decision: String, rule: String? = nil, rules: [String]? = nil) async -> String? {
         var body: [String: HostAPI.JSONValue] = ["decision": .string(decision)]
-        if let rule, !rule.isEmpty { body["rule"] = .string(rule) }
+        if let rules { body["rules"] = .array(rules.map(HostAPI.JSONValue.string)) }
+        else if let rule, !rule.isEmpty { body["rule"] = .string(rule) }
         return await answerAttention(attentionID, body)
     }
     /// Answers an agent's questions, by question ID.

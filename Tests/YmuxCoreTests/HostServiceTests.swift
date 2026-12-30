@@ -425,6 +425,27 @@ import YmuxProtocol
         }
     }
 
+    func testMessageLinkLoadsPastThePhonesNewestPage() async throws {
+        let s = try fixture(), pipe = MemoryPipe()
+        let original = try XCTUnwrap(s.c.goalLedger(s.goal.id).first)
+        var goal = s.goal
+        for n in 0..<56 {
+            goal = try s.c.updateGoal(managerID: s.lead.id, args: ["goal_id": goal.id, "expected_revision": goal.revision,
+                                                                  "ledger_message": "Check \(n)"])
+        }
+        let phone = try await connected(s, pipe: pipe)
+        try await phone.watch(goal.id)
+        let newest = await phone.discussions[goal.id]
+        XCTAssertNotNil(newest?.before)
+        let found = await phone.loadThrough(original.id, in: goal.id)
+        XCTAssertTrue(found)
+        let missing = await phone.loadThrough(UUID().uuidString, in: goal.id)
+        XCTAssertFalse(missing)
+        let all = await phone.discussions[goal.id]
+        XCTAssertNil(all?.before)
+        XCTAssertEqual(all?.entries.last?.id, original.id)
+    }
+
     func testReconnectingPhoneRefreshesTheDescriptionInAnOlderCachedPage() async throws {
         let s = try fixture(), first = MemoryPipe()
         var goal = s.goal

@@ -62,6 +62,7 @@ struct AgentSessionFeedView: View {
             }
         }
         .onChange(of: sessionKey) { _, newKey in
+            scrollController.detachTimeline()
             router.configure(model: model, session: session)
             activeStore.switchActiveSession(from: &activeKey, to: newKey, scrollController: scrollController)
             if model is Coordinator {
@@ -69,6 +70,7 @@ struct AgentSessionFeedView: View {
             }
         }
         .onDisappear {
+            scrollController.detachTimeline()
             activeStore.saveAnchorIfActive(sessionKey, activeKey: activeKey, scrollController: scrollController)
             activeKey = nil
             VisibleFeedSessions.shared.hide(token: visibilityToken)
@@ -90,6 +92,7 @@ private struct AgentSessionFeedContent: View {
     @Environment(\.workspaceTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @StateObject private var renderer = AgentFeedRenderer()
     @State private var loadingSessionKey: String?
     @State private var approvalMaxHeight: CGFloat = 272
     @State private var composerFocused: Bool = false
@@ -114,57 +117,54 @@ private struct AgentSessionFeedContent: View {
     }
     private var isFiltering: Bool { !activeFilterQuery.isEmpty }
 
-    private var buildResult: FeedBuildResult {
-        router.configure(model: model, session: session)
-        let isActive = session.activeTurn != nil
-        let isRemote = router.isRemote
-        let canVSCode = router.canOpenRemoteInVSCode
-        let visibleTurns = uiState.windowState.visibleTurns
-        let maxBlocks = uiState.windowState.maxBlocks
-        let cacheKey = AgentFeedSessionStore.BuildCacheKey(
+    private struct Request: Equatable, Sendable {
+        let session: String
+        let key: AgentFeedSessionStore.BuildCacheKey
+    }
+
+    private var request: Request {
+        Request(session: sessionKey, key: .init(
             revision: feedState.revision,
             itemCount: feedState.items.count,
-            isActiveTurn: isActive,
-            isRemote: isRemote,
-            canOpenRemoteInVSCode: canVSCode,
+            isActiveTurn: session.activeTurn != nil,
+            isRemote: model.view.isRemote,
+            canOpenRemoteInVSCode: AgentFeedActionRouter.canOpenRemoteInVSCode(model),
             filterQuery: activeFilterQuery,
-            visibleTurns: visibleTurns,
-            maxBlocks: maxBlocks
-        )
-        return store.cachedBuild(for: sessionKey, cacheKey: cacheKey) { cache in
-            let dirs = router.attachmentDirectories(for: session)
-            return FeedPresentation.build(
-                items: feedState.items,
-                options: FeedPresentation.Options(
-                    isActiveTurn: isActive,
-                    isRemote: isRemote,
-                    canOpenRemoteInVSCode: canVSCode,
-                    filterQuery: activeFilterQuery,
-                    attachmentDirectories: dirs,
-                    homeDirectory: NSHomeDirectory(),
-                    maxTailTurns: isFiltering ? nil : visibleTurns,
-                    maxTailBlocks: isFiltering ? nil : maxBlocks,
-                    hasCompleteFullOutput: { [router] item in
-                        router.hasCompleteFullOutput(for: item)
-                    }
-                ),
-                cache: cache
-            )
+            visibleTurns: uiState.windowState.visibleTurns,
+            maxBlocks: uiState.windowState.maxBlocks
+        ))
+    }
+
+    private func render(_ request: Request) {
+        router.configure(model: model, session: session)
+        let builder = store.builder(for: request.session)
+        let items = feedState.items
+        let directories = router.attachmentDirectories(for: session)
+        // Only truncated local inline output can offer "Open full output".
+        // Get the immutable strings here, and validate their lengths off-main.
+        let outputs = router.fullOutputCandidates(for: items)
+        renderer.request(for: request.session) {
+            try await builder.build(key: request.key, items: items, directories: directories, fullOutputs: outputs)
         }
     }
 
     var body: some View {
-        let built = buildResult
-        let windowed = uiState.windowState.slice(built.turns, isFiltering: isFiltering)
-
+        let snapshot = renderer.snapshot(for: sessionKey)
         VStack(spacing: 0) {
             if uiState.showFind {
-                findBar(matchCount: built.totalRawMatchCount)
+                findBar(matchCount: snapshot?.result.totalRawMatchCount ?? 0)
                 Divider()
             }
-            timelineArea(built: built, windowed: windowed)
+            if let snapshot {
+                timelineArea(snapshot)
+            } else {
+                theme.backgroundColor.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             bottomDock
         }
+        .onChange(of: request, initial: true) { _, request in render(request) }
+        .onDisappear { renderer.cancel() }
+        .onChange(of: snapshot?.key) { _, _ in scrollController.noteContentMayChange() }
         .background(theme.backgroundColor)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
             scrollController.panelHeight = h
@@ -293,9 +293,13 @@ private struct AgentSessionFeedContent: View {
 
     // MARK: - Timeline
 
-    private func timelineArea(built: FeedBuildResult, windowed: FeedWindowState.SliceResult) -> some View {
-        let hasMoreOlder = windowed.hasMoreOlder || built.skippedEarlierTurnCount > 0
-        let hiddenLabelCount = windowed.hiddenBlockCount + built.skippedEarlierItemCount
+    private func timelineArea(_ snapshot: AgentFeedBuilder.Snapshot) -> some View {
+        let built = snapshot.result
+        let window = FeedWindowState(visibleTurns: snapshot.key.visibleTurns, maxBlocks: snapshot.key.maxBlocks)
+        let windowed = window.slice(built.turns, isFiltering: !snapshot.key.filterQuery.isEmpty)
+        let hasMoreOlder = windowed.hasMoreOlder || built.hasSkippedEarlierContent
+        let skippedCount = built.skippedEarlierBlockCount > 0 ? built.skippedEarlierBlockCount : built.skippedEarlierItemCount
+        let hiddenLabelCount = windowed.hiddenBlockCount + skippedCount
         scrollController.hasMoreOlderContent = hasMoreOlder
         scrollController.onNearTop = { [store, sessionKey] in
             store.update(sessionKey) { $0.windowState.loadMoreOlder() }
@@ -316,7 +320,9 @@ private struct AgentSessionFeedContent: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "arrow.up")
                                     .font(.system(size: max(9, metaFontSize - 1)))
-                                Text(verbatim: "Load earlier messages (\(hiddenLabelCount) earlier)")
+                                Text(verbatim: hiddenLabelCount > 0
+                                     ? "Load earlier messages (\(hiddenLabelCount) earlier)"
+                                     : "Load earlier messages")
                                     .font(.system(size: metaFontSize))
                             }
                             .foregroundStyle(theme.secondaryTextColor)
@@ -337,10 +343,11 @@ private struct AgentSessionFeedContent: View {
                                     ForEach(turn.blocks) { block in
                                         FeedBlockView(
                                             block: block,
+                                            markdown: snapshot.markdown,
                                             fontSize: fontSize,
                                             theme: theme,
                                             referenceDay: referenceDay,
-                                            highlightQuery: activeFilterQuery,
+                                            highlightQuery: snapshot.key.filterQuery,
                                             expandedIDs: expandedIDs,
                                             autoExpandedGroupIDs: built.autoExpandedGroupIDs,
                                             autoExpandedRowIDs: built.autoExpandedRowIDs,
@@ -819,6 +826,7 @@ private struct AgentStepsDockBar: View {
 
 private struct FeedBlockView: View, Equatable {
     let block: FeedBlock
+    let markdown: [String: [FeedMarkdown.Segment]]
     let fontSize: CGFloat
     let theme: WorkspaceTheme
     let referenceDay: Date
@@ -891,9 +899,11 @@ private struct FeedBlockView: View, Equatable {
             VStack(alignment: .leading, spacing: 3) {
                 AgentFeedMarkdownView(
                     text: text,
+                    parsed: markdown[text],
                     fontSize: fontSize,
                     theme: theme,
                     highlightQuery: highlightQuery,
+                    remote: router.isRemote,
                     onOpenLink: { [router] url in router.openMarkdownLink(url) }
                 )
                 .equatable()
@@ -1267,6 +1277,7 @@ private struct FeedUserBlockView: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderColor, lineWidth: 1))
             }
             .buttonStyle(.plain)
+            .contextMenu { FinderReveal.button(FinderReveal.path(url.path, remote: router.isRemote)) }
             .help(attachment.displayName)
             .accessibilityLabel("Image attachment \(attachment.displayName)")
         } else if let url = attachment.localURL {
@@ -1276,6 +1287,7 @@ private struct FeedUserBlockView: View {
                 attachmentChipLabel(attachment)
             }
             .buttonStyle(.plain)
+            .contextMenu { FinderReveal.button(FinderReveal.path(url.path, remote: router.isRemote)) }
             .help(attachment.displayName)
             .accessibilityLabel("Attachment \(attachment.displayName)")
         } else {
@@ -1415,6 +1427,7 @@ private struct FeedWorkRowView: View {
             }
             .buttonStyle(.plain)
             .help(row.fullTarget ?? row.object)
+            .contextMenu { fileActions }
 
             if isExpanded && row.hasDetails {
                 detailContent
@@ -1425,6 +1438,13 @@ private struct FeedWorkRowView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var fileActions: some View {
+        if ["Read", "Edited", "Wrote"].contains(row.verb) {
+            FinderReveal.button(FinderReveal.path(row.fullTarget, remote: router.isRemote))
+        }
     }
 
     @ViewBuilder
@@ -1475,6 +1495,7 @@ private struct FeedWorkRowView: View {
                         .foregroundStyle(theme.mutedTextColor)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .contextMenu { fileActions }
                 }
 
                 if !row.argumentsLines.isEmpty {
@@ -1613,6 +1634,7 @@ private struct FeedWorkRowView: View {
             }
         }
         .padding(.top, 2)
+        .contextMenu { FinderReveal.button(FinderReveal.path(row.item.outputFile, remote: router.isRemote)) }
     }
 
     private func footerActionButton(_ action: ToolOutputPresentation.Action) -> some View {

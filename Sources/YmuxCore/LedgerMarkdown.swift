@@ -135,7 +135,7 @@ public enum LedgerMarkdown {
         }
     }
     /// A goal link pasted without Markdown (#478) counts too.
-    private static let bareURL = try! NSRegularExpression(pattern: #"(?:obsidian|https?)://[^\s<>"`]+|ymux://goal/?\?id=[a-z0-9-]{1,64}(?![a-z0-9=&_-])"#, options: .caseInsensitive)
+    private static let bareURL = try! NSRegularExpression(pattern: #"(?:obsidian|https?)://[^\s<>"`]+|\#(GoalReference.pattern)(?![a-z0-9=&_-])"#, options: .caseInsensitive)
     private static let autolinkProtected: [NSRegularExpression] = {
         // CommonMark recommends supporting at least three levels of balanced parentheses in a destination.
         let labelText = #"\\.|[^\[\]\\\r\n]"#
@@ -259,7 +259,7 @@ public enum LedgerMarkdown {
             // The style all of it has goes around the chip; a link whose label is partly bold keeps that inside.
             let shared = attributed[mention.range].runs.reduce(nil as InlinePresentationIntent?) { all, run in all.map { $0.intersection(run.inlinePresentationIntent ?? []) } ?? run.inlinePresentationIntent ?? [] } ?? []
             let label = mention.label.map { (text: $0.replacingOccurrences(of: "\u{E000}\\d+\u{E001}", with: "…", options: .regularExpression), html: html(mention.range)) }
-            result += styled(GoalMentionHTML.anchor(mention.id, label: label, code: mention.isCode), shared)
+            result += styled(GoalMentionHTML.anchor(mention.id, entryID: mention.entryID, label: label, code: mention.isCode), shared)
             end = mention.range.upperBound
         }
         return result + html(end..<attributed.endIndex)

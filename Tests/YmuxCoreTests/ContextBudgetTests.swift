@@ -70,7 +70,9 @@ final class ContextBudgetTests: XCTestCase {
         XCTAssertEqual((evidence["unchanged_ids"] as? [String])?.count, 1); XCTAssertEqual((evidence["entries"] as? [Object])?.count, 0)
         XCTAssertNotNil(second["repeated_content"])
         let update = try await call(c, "ymux_update_goal", ["goal_id": goal.id, "expected_revision": c.state.goals!.first!.revision, "work_state": "agent"])
-        XCTAssertNil(update["detail"], "An update's reply is abbreviated like a read")
+        XCTAssertEqual(update["attention"] as? String, c.goalAttention(c.state.goals![0]))
+        XCTAssertNil(update["unchanged_fields"])
+        XCTAssertNil(update["repeated_content"])
         let page = try await call(c, "ymux_read_goal", ["goal_id": goal.id, "after_worker_id": "0"])
         XCTAssertNil(page["detail"]); XCTAssertNotNil(page["workers"], "Another page of workers is a separate read")
 
@@ -79,11 +81,12 @@ final class ContextBudgetTests: XCTestCase {
         XCTAssertFalse((ledger["unchanged_ids"] as? [String] ?? []).isEmpty)
         XCTAssertFalse((ledger["entries"] as? [Object] ?? []).contains { string($0["markdown"]).hasPrefix("Plan:") })
 
+        c.notePolicy(c.state.sessions[0], threadID: "manager-thread")
         _ = try await call(c, "ymux_read_inbox", [:])
         let inbox = try await call(c, "ymux_read_inbox", [:])
         XCTAssertEqual((inbox["unchanged_ids"] as? [String])?.count, 1); XCTAssertEqual((inbox["messages"] as? [Object])?.count, 0)
         let third = try await call(c, "ymux_read_inbox", [:])
-        XCTAssertNil(third["note"], "The fixed note is sent once")
+        XCTAssertNil(third["note"])
 
         // Changed content is sent again.
         _ = try c.updateGoal(managerID: manager, args: ["goal_id": goal.id, "expected_revision": c.state.goals!.first!.revision, "detail": detail + " Updated."])
@@ -170,5 +173,84 @@ final class ContextBudgetTests: XCTestCase {
         XCTAssertEqual((meta["sessions"] as? [Object])?.count, 1)
         let inspected = try await call(c, "ymux_inspect_session", ["session_id": worker])
         XCTAssertEqual(string(inspected["intent"]).count, 20_000, "Inspect keeps the full record")
+    }
+
+    @MainActor func testSmallReadsAndWriteReceiptsNeverGrowOrSeedARead() throws {
+        let (c, dir, _, _) = try fixture(); defer { try? FileManager.default.removeItem(at: dir) }
+        let session = c.state.sessions[0]
+        func project(_ value: Object, _ name: String = "ymux_read_goal") -> String {
+            jsonText(c.abbreviateRepeatedRead(name, args: [:], value: value, session: session))
+        }
+        let small: Object = ["id": "g", "revision": 1, "detail": "short"]
+        XCTAssertEqual(project(small), jsonText(small))
+        XCTAssertEqual(project(small), jsonText(small))
+        let write: Object = ["id": "g", "revision": 2, "human_actions": [String(repeating: "a", count: 500)]]
+        XCTAssertEqual(project(write, "ymux_update_goal"), jsonText(write))
+        XCTAssertEqual(project(write), jsonText(write))
+        XCTAssertLessThan(project(write).utf8.count, jsonText(write).utf8.count)
+        XCTAssertEqual(project(write, "ymux_update_goal"), jsonText(write))
+    }
+
+    @MainActor func testArchivedWorkersFilteredBeforePagingAndCachedSeparately() async throws {
+        let (c, dir, manager, _) = try fixture(); defer { try? FileManager.default.removeItem(at: dir) }
+        var goal = Goal(managerID: manager, title: "History")
+        goal.detail = String(repeating: "d", count: 1000)
+        c.state.goals = [goal]
+        for index in 0...3 {
+            var worker = Session(projectID: "p", title: "W", workspace: dir.path)
+            worker.id = "w\(index)"; worker.goalID = goal.id; worker.archived = index > 0
+            c.state.sessions.append(worker)
+        }
+        func page(_ archived: Bool? = nil, after: String = "") async throws -> Object {
+            var args: Object = ["goal_id": goal.id, "limit": 1, "after_worker_id": after]
+            args["include_archived_workers"] = archived
+            return try await call(c, "ymux_read_goal", args)
+        }
+        let current = try await page()
+        XCTAssertEqual(current["archived_worker_count"] as? Int, 3)
+        XCTAssertTrue(current["next_worker_id"] is NSNull)
+        let all = try await page(true)
+        XCTAssertEqual((all["workers"] as? [Object])?.first?["id"] as? String, "w0", "The same first row must be visible in a different projection")
+        var ids: [String] = [], cursor = ""
+        for _ in 0..<3 {
+            let result = cursor.isEmpty ? all : try await page(true, after: cursor)
+            cursor = try XCTUnwrap(result["next_worker_id"] as? String)
+            ids.append(cursor)
+        }
+        let last = try await page(true, after: cursor)
+        XCTAssertTrue(last["next_worker_id"] is NSNull)
+        ids.append(try XCTUnwrap((last["workers"] as? [Object])?.first?["id"] as? String))
+        XCTAssertEqual(ids, ["w0", "w1", "w2", "w3"])
+        let repeated = try await page(false)
+        XCTAssertTrue((repeated["unchanged_fields"] as? [String])?.contains("workers") == true)
+    }
+
+    @MainActor func testRelationshipAndReuseConfirmOnlyTheirNewState() throws {
+        let (c, dir, manager, worker) = try fixture(); defer { try? FileManager.default.removeItem(at: dir) }
+        let parent = Goal(managerID: manager, title: "Parent")
+        var child = Goal(managerID: manager, title: "Child")
+        child.detail = String(repeating: "x", count: 4000)
+        c.state.goals = [parent, child]
+        let relation = try XCTUnwrap(c.goalTool("ymux_set_goal_parent", managerID: manager, args: [
+            "goal_id": child.id, "parent_goal_id": parent.id, "expected_revision": child.revision
+        ]) as? Object)
+        XCTAssertEqual(relation["parent_goal_id"] as? String, parent.id)
+        XCTAssertEqual(relation["parent_link_source"] as? String, "explicit")
+        XCTAssertEqual(relation["revision"] as? Int, c.state.goals?[1].revision)
+        XCTAssertEqual(relation["effective_active"] as? Bool, true)
+        XCTAssertNil(relation["detail"]); XCTAssertNil(relation["worker_evidence"])
+        c.state.sessions[1].activity = "Idle"; c.state.sessions[1].archived = true
+        c.state.sessions[1].latestOutput = child.detail
+        c.state.sessions[1].lastOutcome = "failed"
+        let reuse = try XCTUnwrap(c.goalTool("ymux_reuse_worker", managerID: manager, args: [
+            "goal_id": child.id, "session_id": worker, "expected_revision": 0
+        ]) as? Object)
+        XCTAssertEqual(reuse["session_id"] as? String, worker)
+        XCTAssertEqual(reuse["goal_id"] as? String, child.id)
+        XCTAssertEqual(reuse["status"] as? String, "reused")
+        XCTAssertEqual(reuse["intent_revision"] as? Int, c.state.sessions[1].revision)
+        XCTAssertEqual(reuse["archived"] as? Bool, false)
+        XCTAssertEqual(reuse["lastOutcome"] as? String, "failed")
+        XCTAssertNil(reuse["latestOutput"]); XCTAssertNil(reuse["intent"])
     }
 }

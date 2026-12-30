@@ -210,6 +210,10 @@ def build_app(dev=False, preview=False, phone=True):
                     NSDocumentsFolderUsageDescription="ymux reads your selected Obsidian project folders to organize coding sessions.",
                     YmuxDataDirectory=DATA_DIRECTORIES[bundle_id],
                     YmuxChannel="preview" if preview else "development" if dev else "release", YmuxCommit=commit)
+        # Only the installed release should claim links from other apps. Dev and
+        # preview builds must never redirect them to separate workspaces.
+        if not dev and not preview:
+            info["CFBundleURLTypes"] = [dict(CFBundleURLName=bundle_id + ".goal", CFBundleURLSchemes=["ymux"], CFBundleTypeRole="Viewer")]
         if not phone:
             info["YmuxVariant"] = NOPHONE_VARIANT
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))

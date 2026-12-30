@@ -1376,7 +1376,19 @@ extension Coordinator {
 
     // MARK: - Native Permission Handling & Approval Rules
 
-    private func handleAgyPermissionRequest(_ id: String, acp: AgyACPSession, wireID: Any, params: Object) {
+    private func agyAllowRules() -> [AgyApprovalRule] {
+        agyAllowRulesCache.rules(at: agySettingsURL)
+    }
+
+    private func activeAgyRules(_ id: String) -> [AgyApprovalRule] {
+        (agySessionRules[id] ?? []) + (state.settings.agyApprovalRules ?? []) + agyAllowRules()
+    }
+
+    private func agyDenyRules() -> [AgyApprovalRule] {
+        agyDenyRulesCache.rules(at: agySettingsURL)
+    }
+
+    func handleAgyPermissionRequest(_ id: String, acp: AgyACPSession, wireID: Any, params: Object) {
         let toolCall = object(params["toolCall"])
         let toolCallID = string(toolCall["toolCallId"])
         let toolName = string(toolCall["name"])
@@ -1395,7 +1407,7 @@ extension Coordinator {
             return
         }
 
-        // 2. Enforce read-only sessions strictly at the ACP permission gate.
+        // 2. Enforce read-only sessions strictly at the ACP permission gate (never bypassed by auto-approve).
         if state.sessions.first(where: { $0.id == id })?.readOnly == true {
             if Self.agyReadOnlyAllowedTools.contains(toolName) {
                 replySelected(allowOptionID)
@@ -1407,14 +1419,25 @@ extension Coordinator {
             return
         }
 
-        // 3. Auto-approve if any session-scoped or persistent ymux approval rule matches.
-        let activeRules = (agySessionRules[id] ?? []) + (state.settings.agyApprovalRules ?? [])
-        if activeRules.contains(where: { $0.matches(toolName: toolName, args: args) }) {
+        // 3. Respect explicit `permissions.deny` rules in Antigravity's settings.json:
+        //    never auto-approve via `agyAutoApprove` or allow rules when a deny rule matches.
+        let explicitlyDenied = AgyApprovalRule.matchesAnyDeny(agyDenyRules(), toolName: toolName, args: args)
+
+        // 4. Auto-approve all non-read-only, non-denied tool calls when `agyAutoApprove` is enabled.
+        if !explicitlyDenied && state.settings.autoApprovesAgy {
             replySelected(allowOptionID)
             return
         }
 
-        // 4. Escalate as a structured provider-agnostic native approval in Needs you / Inbox / Discussion.
+        // 5. Auto-approve if session, ymux or Antigravity settings rules cover the call
+        //    (including chained commands where every segment matches an allowed rule).
+        let activeRules = activeAgyRules(id)
+        if !explicitlyDenied && AgyApprovalRule.matchesAny(activeRules, toolName: toolName, args: args) {
+            replySelected(allowOptionID)
+            return
+        }
+
+        // 6. Escalate as a structured provider-agnostic native approval in Needs you / Inbox / Discussion.
         let key = "agy:\(id):\(toolCallID.isEmpty ? UUID().uuidString : toolCallID)"
         acp.pendingPermissions[key] = AgyACPSession.PendingPermission(
             id: key,
@@ -1427,7 +1450,7 @@ extension Coordinator {
         )
 
         let (title, subtitle) = Self.formatToolPresentation(name: toolName, args: args, fallbackTitle: string(toolCall["title"]))
-        let (suggestions, chainedWarning) = AgyApprovalRule.suggestions(toolName: toolName, args: args)
+        let (suggestions, chainedWarning) = AgyApprovalRule.suggestions(toolName: toolName, args: args, existingRules: activeRules)
         let autoReview = object(object(object(params["_meta"])["antigravity"])["autoReview"])
         let reviewReason = string(autoReview["reason"])
         let triggerType = string(object(autoReview["trigger"])["type"])
@@ -1449,7 +1472,11 @@ extension Coordinator {
             "tool": subtitle.isEmpty ? title : "\(title): \(subtitle)",
             "reason": reason,
             "supportsRuleBuilder": true,
-            "suggestions": suggestions.map { ["id": $0.id, "label": $0.label, "pattern": $0.pattern] as Object },
+            "suggestions": suggestions.map { suggestion -> Object in
+                var item: Object = ["id": suggestion.id, "label": suggestion.label, "pattern": suggestion.pattern]
+                item["patterns"] = suggestion.patterns
+                return item
+            },
             "options": [
                 ["id": "allow_once", "label": "Allow once", "style": "primary"] as Object,
                 ["id": "deny", "label": "Deny", "style": "destructive"] as Object
@@ -1477,53 +1504,75 @@ extension Coordinator {
 
     func answerAgyPermission(_ request: Attention, response: Object) throws {
         let id = request.sessionID
-        guard let acp = agyACPSessions[id], let pending = acp.pendingPermissions.removeValue(forKey: request.id) else {
+        guard let acp = agyACPSessions[id], let pending = acp.pendingPermissions[request.id] else {
             throw YmuxError.message("This approval request is no longer active.")
         }
         let decision = string(response["decision"]).lowercased()
         let isAllow = ["allow", "allow_once", "allow_session", "allow_forever", "accept", "approve"].contains(decision)
-        let rawPattern = string(response["rule"]).trimmingCharacters(in: .whitespacesAndNewlines)
-
-        var addedRule: AgyApprovalRule?
-        var addedForever = false
-        if decision == "allow_session" {
-            let pattern = rawPattern.isEmpty ? (AgyApprovalRule.suggestions(toolName: pending.toolName, args: pending.args).items.first?.pattern ?? "") : rawPattern
-            guard AgyApprovalRule.isValid(pattern) else { throw YmuxError.message("Invalid approval rule syntax: \(pattern)") }
-            let rule = AgyApprovalRule(pattern: pattern, syncedToSettings: false)
-            agySessionRules[id, default: []].append(rule)
-            addedRule = rule
-        } else if decision == "allow_forever" {
-            let pattern = rawPattern.isEmpty ? (AgyApprovalRule.suggestions(toolName: pending.toolName, args: pending.args).items.first?.pattern ?? "") : rawPattern
-            addedRule = try addAgyApprovalRule(pattern: pattern)
-            addedForever = true
+        let addedForever = decision == "allow_forever"
+        let saving = addedForever || decision == "allow_session"
+        if saving {
+            let raw: [String]
+            if let rules = response["rules"] {
+                guard let patterns = rules as? [String], !patterns.isEmpty else { throw YmuxError.message("Expected approval rules.") }
+                raw = patterns
+            } else if let rule = response["rule"] {
+                guard let pattern = rule as? String else { throw YmuxError.message("Expected an approval rule.") }
+                raw = [pattern]
+            } else {
+                // Legacy clients may omit the rule. Never infer a batch on their behalf.
+                raw = [AgyApprovalRule.suggestions(toolName: pending.toolName, args: pending.args).items.first?.pattern ?? ""]
+            }
+            let patterns = raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard patterns.allSatisfy(AgyApprovalRule.isValid) else { throw YmuxError.message("Invalid approval rule syntax.") }
+            for pattern in patterns {
+                if addedForever {
+                    try addAgyApprovalRule(pattern: pattern)
+                } else if agySessionRules[id]?.contains(where: { $0.pattern == pattern }) != true {
+                    agySessionRules[id, default: []].append(AgyApprovalRule(pattern: pattern))
+                }
+            }
         }
 
         try acp.client.respond(id: pending.wireID, result: [
             "outcome": ["outcome": "selected", "optionId": isAllow ? pending.allowOptionID : pending.denyOptionID]
         ])
+        acp.pendingPermissions.removeValue(forKey: request.id)
         attention.removeAll { $0.id == request.id }
         if !attention.contains(where: { $0.sessionID == id }) {
             state.supervisorUpdates?.removeAll { $0.sourceID == id && $0.kind == "Needs human input" && $0.delivery == "pending" }
         }
 
-        // If a rule was just saved, immediately auto-approve any other queued approvals it now covers.
-        if let addedRule {
+        // If a rule was just saved, immediately auto-approve any other queued approvals now covered
+        // by the session's active rules (supporting multi-rule chained command matches while still
+        // respecting read-only sessions and explicit `permissions.deny` rules).
+        var cascadedSessionIDs: Set<String> = []
+        if saving {
+            let denyRules = agyDenyRules()
             let scopeIDs = addedForever ? Array(agyACPSessions.keys) : [id]
             for sid in scopeIDs {
-                guard let sessionACP = agyACPSessions[sid] else { continue }
-                let matches = sessionACP.pendingPermissions.values.filter {
-                    addedRule.matches(toolName: $0.toolName, args: $0.args)
+                guard state.sessions.first(where: { $0.id == sid })?.readOnly != true,
+                      let sessionACP = agyACPSessions[sid] else { continue }
+                let activeRules = activeAgyRules(sid)
+                let matches = sessionACP.pendingPermissions.values.filter { pending in
+                    !AgyApprovalRule.matchesAnyDeny(denyRules, toolName: pending.toolName, args: pending.args)
+                        && AgyApprovalRule.matchesAny(activeRules, toolName: pending.toolName, args: pending.args)
                 }
+                guard !matches.isEmpty else { continue }
                 for matched in matches {
                     sessionACP.pendingPermissions.removeValue(forKey: matched.id)
                     try? sessionACP.client.respond(id: matched.wireID, result: [
                         "outcome": ["outcome": "selected", "optionId": matched.allowOptionID]
                     ])
                     attention.removeAll { $0.id == matched.id }
-                    if !attention.contains(where: { $0.sessionID == sid }) {
-                        state.supervisorUpdates?.removeAll { $0.sourceID == sid && $0.kind == "Needs human input" && $0.delivery == "pending" }
-                    }
                 }
+                if !attention.contains(where: { $0.sessionID == sid }) {
+                    state.supervisorUpdates?.removeAll { $0.sourceID == sid && $0.kind == "Needs human input" && $0.delivery == "pending" }
+                }
+                sessionACP.activeStatus = sessionACP.pendingPermissions.isEmpty
+                    ? (sessionACP.runningTools.values.first ?? (sessionACP.activePromptIDs.isEmpty ? nil : "Working…"))
+                    : "Waiting for approval…"
+                cascadedSessionIDs.insert(sid)
             }
         }
 
@@ -1531,7 +1580,60 @@ extension Coordinator {
             ? (acp.runningTools.values.first ?? (acp.activePromptIDs.isEmpty ? nil : "Working…"))
             : "Waiting for approval…"
         flushAgyFeed(id, acp: acp)
+        for sid in cascadedSessionIDs where sid != id {
+            if let sessionACP = agyACPSessions[sid] {
+                flushAgyFeed(sid, acp: sessionACP)
+            }
+        }
         saveUI()
+    }
+
+    /// Toggles automatic approval for Antigravity ACP tool calls in non-read-only sessions.
+    /// When enabled, immediately auto-approves queued pending permissions across all live
+    /// non-read-only Antigravity sessions (still respecting explicit `permissions.deny` rules).
+    public func setAgyAutoApprove(_ enabled: Bool) throws {
+        let previous = state.settings.agyAutoApprove
+        state.settings.agyAutoApprove = enabled
+        do {
+            try persist("agy.auto_approve_changed")
+        } catch {
+            state.settings.agyAutoApprove = previous
+            throw error
+        }
+
+        guard enabled else { return }
+        let denyRules = agyDenyRules()
+        var touchedSessions: [String] = []
+        for (sid, sessionACP) in agyACPSessions {
+            guard state.sessions.first(where: { $0.id == sid })?.readOnly != true,
+                  !sessionACP.pendingPermissions.isEmpty else { continue }
+            let approvable = sessionACP.pendingPermissions.values.filter { pending in
+                !AgyApprovalRule.matchesAnyDeny(denyRules, toolName: pending.toolName, args: pending.args)
+            }
+            guard !approvable.isEmpty else { continue }
+            for item in approvable {
+                sessionACP.pendingPermissions.removeValue(forKey: item.id)
+                try? sessionACP.client.respond(id: item.wireID, result: [
+                    "outcome": ["outcome": "selected", "optionId": item.allowOptionID]
+                ])
+                attention.removeAll { $0.id == item.id }
+            }
+            if !attention.contains(where: { $0.sessionID == sid }) {
+                state.supervisorUpdates?.removeAll { $0.sourceID == sid && $0.kind == "Needs human input" && $0.delivery == "pending" }
+            }
+            sessionACP.activeStatus = sessionACP.pendingPermissions.isEmpty
+                ? (sessionACP.runningTools.values.first ?? (sessionACP.activePromptIDs.isEmpty ? nil : "Working…"))
+                : "Waiting for approval…"
+            touchedSessions.append(sid)
+        }
+        for sid in touchedSessions {
+            if let sessionACP = agyACPSessions[sid] {
+                flushAgyFeed(sid, acp: sessionACP)
+            }
+        }
+        if !touchedSessions.isEmpty {
+            try? persist("agy.auto_approve_flushed")
+        }
     }
 
     private func rejectAllPendingAgyPermissions(_ id: String, acp: AgyACPSession) {

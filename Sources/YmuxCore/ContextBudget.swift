@@ -41,7 +41,8 @@ import YmuxPrompts
     /// Only Codex reports compaction, which is what makes the memory safe.
     func abbreviateRepeatedRead(_ name: String, args: Object, value: Any, session: Session) -> Any {
         guard session.provider == .codex, !session.threadID.isEmpty, var result = value as? Object,
-              ["ymux_read_goal", "ymux_update_goal", "ymux_read_goal_ledger", "ymux_read_inbox", "ymux_wait_for_updates"].contains(name) else { return value }
+              result["evidence_id"] == nil,
+              ["ymux_read_goal", "ymux_read_goal_ledger", "ymux_read_inbox", "ymux_wait_for_updates"].contains(name) else { return value }
         let seen = deliveredReads[session.threadID] ?? [:]
         var delivered: [String: String] = [:], abbreviated = false
         func repeated(_ key: String, _ content: Any, minimum: Int = Self.repeatedReadMinimum) -> Bool {
@@ -60,12 +61,13 @@ import YmuxPrompts
             if !unchanged.isEmpty { container["unchanged_ids"] = unchanged }
         }
         switch name {
-        case "ymux_read_goal", "ymux_update_goal":
+        case "ymux_read_goal":
             let goal = string(result["id"])
-            let page = [string(args["after_worker_id"]), string(args["after_child_id"]), String(describing: args["limit"] ?? "")].joined(separator: "|")
+            let page = [string(args["after_worker_id"]), string(args["after_child_id"]), String(args["limit"] as? Int ?? 20),
+                        String(args["include_archived_workers"] as? Bool ?? false)].joined(separator: "|")
             var unchanged: [String] = []
-            // Identity, current state and the review reordering baseline always appear.
-            for field in result.keys.sorted() where !["id", "title", "revision", "status", "work_state", "review_state", "reviews", "worker_evidence"].contains(field) {
+            // Keep identity, current state, cross-goal trust warnings and the review reordering baseline.
+            for field in result.keys.sorted() where !["id", "title", "revision", "status", "work_state", "review_state", "reviews", "worker_evidence", "other_goal", "other_goal_note", "owner_replacement_pending"].contains(field) {
                 guard let content = result[field], repeated("goal:\(goal):\(field)" + (["workers", "next_worker_id", "subgoals", "next_child_id"].contains(field) ? ":" + page : ""), content, minimum: 0) else { continue }
                 result.removeValue(forKey: field); unchanged.append(field)
             }
@@ -77,12 +79,17 @@ import YmuxPrompts
             let goal = string(result["goal_id"])
             entries(&result, "entries", key: { "ledger:\(goal):" + string($0["id"]) }, content: { $0 })
         default:
-            if let note = result["note"], repeated("inbox-note", note) { result.removeValue(forKey: "note") }
             entries(&result, "messages", key: { "inbox:" + string($0["id"]) }, content: { $0 })
         }
         if abbreviated { result["repeated_content"] = Self.repeatedReadNote }
-        if jsonText(result).count <= Self.repeatedReadLimit { deliveredReads[session.threadID] = seen.merging(delivered) { $1 } }
-        return result
+        let candidate = jsonText(result)
+        // The list of field names and the explanation can outweigh a small hit.
+        let original = abbreviated ? jsonText(value) : candidate
+        let useDelta = abbreviated && candidate.utf8.count < original.utf8.count
+        if (useDelta ? candidate : original).count <= Self.repeatedReadLimit {
+            deliveredReads[session.threadID] = seen.merging(delivered) { $1 }
+        }
+        return useDelta ? result : value
     }
 
     /// The session's instructions as ymux would send them now.

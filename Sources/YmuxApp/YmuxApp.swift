@@ -3,6 +3,7 @@ import AppKit
 import Combine
 import YmuxCore
 import YmuxMac
+import YmuxProtocol
 
 /// The app's entry point, called by the executable (`Sources/YmuxMain`).
 package enum AppMain {
@@ -111,6 +112,14 @@ enum AppVersion {
     private var quitting = false
     private var watchdog: MainThreadWatchdog?
     private var stalls: MainThreadStallRecorder?
+    // Launch Services can deliver the URL before the primary workspace exists.
+    private var launchGoal: GoalReference.Target?
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let target = urls.compactMap(GoalReference.target).last else { return }
+        guard activeWorkspace != nil else { launchGoal = target; return }
+        showWorkspace()
+        GoalMentionHosts.shared.open(target)
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         let base = AppData.directory
         // Records a main thread blocked for 30 s or more, with every thread's stack (#481).
@@ -198,6 +207,10 @@ enum AppVersion {
         // Remote hosts (Settings → Remote Hosts) start after the local host, from their caches.
         RemoteHosts.shared.onAdd = { [weak self] host in self?.notifier?.add(host) }
         RemoteHosts.shared.start(local: model!)
+        if let launchGoal {
+            self.launchGoal = nil
+            DispatchQueue.main.async { GoalMentionHosts.shared.open(launchGoal) }
+        }
         GlobalHotkeyController.shared.onPress = { [weak self] in self?.toggleFromHotkey() }
         GlobalHotkeyController.shared.apply(model!.state.settings.hotkey)
         Task { await model?.discoverProjectsAsync(); model?.startMaintenance() }

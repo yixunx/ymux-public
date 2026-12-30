@@ -44,10 +44,14 @@ final class PullRequestWatchGoalTests: XCTestCase {
         c.applyPullRequestPoll(goal.checks[0].prWatch!.key, pr: pr, result: .success(snapshot()), login: "me", startedAt: start, now: start)
         XCTAssertEqual(c.state.goals![0].checks[0].prWatch?.watch.baseline?.first, "pr github.com/o/r#7")
         // The lead's update result shows the id to pass back.
-        let info = c.goalUpdateInfo(c.state.goals![0])
+        let checks: [Object] = [["id": checkID, "condition": "Reviewer answers", "check_method": "Read the PR",
+                                 "next_check_at": later(), "pr_watch": ["url": url]]]
+        let info = object(try c.goalTool("ymux_update_goal", managerID: owner, args: [
+            "goal_id": id, "expected_revision": c.state.goals![0].revision, "external_checks": checks
+        ]))
         let shown = try XCTUnwrap((info["external_checks"] as? [Object])?.first)
         XCTAssertEqual(shown["id"] as? String, checkID)
-        XCTAssertEqual((shown["pr_watch"] as? Object)?["status"] as? String, "unchanged")
+        XCTAssertEqual((shown["trigger"] as? Object)?["status"] as? String, "unchanged")
         // A new time, by id, keeps the baseline; so does the same url without an id.
         goal = try update(c, id, owner, [["id": checkID, "condition": "Reviewer answers", "check_method": "Read the PR", "next_check_at": later(7200), "pr_watch": ["url": url, "every_seconds": 300]]])
         XCTAssertEqual(goal.checks[0].id, checkID); XCTAssertNotNil(goal.checks[0].prWatch?.watch.baseline); XCTAssertEqual(goal.checks[0].prWatch?.everySeconds, 300)
@@ -94,7 +98,8 @@ final class PullRequestWatchGoalTests: XCTestCase {
         c.applyPullRequestPoll(key, pr: pr, result: .success(newSnapshot), login: "me", startedAt: t + 120, now: t + 120)
         let info = try XCTUnwrap(c.goalTool("ymux_read_goal", managerID: owner, args: ["goal_id": id]) as? Object)
         let check = try XCTUnwrap((info["external_checks"] as? [Object])?.first)
-        let watch = try XCTUnwrap(check["pr_watch"] as? Object)
+        XCTAssertNil(check["pr_watch"])
+        let watch = try XCTUnwrap(check["trigger"] as? Object)
         let expected = Array((0..<12).map { "check-\($0)" }.sorted().prefix(10))
         XCTAssertEqual(watch["pending_checks"] as? [String], expected)
         XCTAssertEqual(watch["status"] as? String, "unchanged")
@@ -141,11 +146,11 @@ final class PullRequestWatchGoalTests: XCTestCase {
         func watchInfo(_ index: Int) throws -> Object {
             let info = try XCTUnwrap(c.goalTool("ymux_read_goal", managerID: owner, args: ["goal_id": id]) as? Object)
             let checks = try XCTUnwrap(info["external_checks"] as? [Object])
-            return try XCTUnwrap(checks[index]["pr_watch"] as? Object)
+            return try XCTUnwrap(checks[index]["trigger"] as? Object)
         }
         XCTAssertEqual(try watchInfo(0)["pending_checks"] as? [String], ["CircleCI/build", "CircleCI/test", "docs/changelog", "policy-bot: develop"])
         XCTAssertEqual(try watchInfo(1)["pending_checks"] as? [String], ["CircleCI/build", "CircleCI/test"])
-        XCTAssertEqual(try watchInfo(1)["ignore_checks"] as? [String], ignored)
+        XCTAssertEqual(object(try watchInfo(1)["args"])["ignore_checks"] as? [String], ignored)
         let built = manual + neutral + [PullRequestWatchTests.checkRun("CircleCI/build", conclusion: "SUCCESS")]
         try poll(built + [test], at: t + LineWatch.quietPeriod)
         XCTAssertEqual(try watchInfo(1)["pending_checks"] as? [String], ["CircleCI/test"])
@@ -258,6 +263,11 @@ final class PullRequestWatchGoalTests: XCTestCase {
         XCTAssertTrue(reason.hasPrefix("A watched PR can't be polled: “A”, “B”"), reason)
         XCTAssertTrue(reason.contains("Bad credentials"))
         XCTAssertEqual(c.state.goals![0].checks[0].prWatch?.watch.status, .error("gh: HTTP 401 Bad credentials"))
+        let wait = object(c.checkInfo(c.state.goals![0].checks[0])["trigger"])
+        XCTAssertEqual(wait["status"] as? String, "error")
+        XCTAssertEqual(wait["last_error"] as? String, "gh: HTTP 401 Bad credentials")
+        XCTAssertNotNil(wait["last_poll_at"])
+        XCTAssertNotNil(wait["baseline_at"])
         c.applyPullRequestPoll(key, pr: pr, result: .success(snapshot()), login: "me", startedAt: t + 10, now: t + 10)
         XCTAssertEqual(c.state.goals![0].checks[0].prWatch?.watch.status, .unchanged)
         for n in 0..<3 { c.applyPullRequestPoll(key, pr: pr, result: .failure(YmuxError.message("timeout")), login: nil, startedAt: t + 20 + Double(n), now: t + 20 + Double(n)) }

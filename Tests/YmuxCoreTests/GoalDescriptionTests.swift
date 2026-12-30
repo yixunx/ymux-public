@@ -41,7 +41,7 @@ import XCTest
         XCTAssertEqual(entry["kind"] as? String, "description")
         XCTAssertEqual(entry["markdown"] as? String, detail)
         XCTAssertEqual(entry["edited_at"] as? String, timestamp)
-        XCTAssertTrue(entry["modified_by"] is NSNull)
+        XCTAssertNil(entry["modified_by"])
 
         c.flushLedgerExports()
         let archive = try String(contentsOf: archiveURL, encoding: .utf8)

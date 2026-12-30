@@ -15,9 +15,9 @@ public struct GoalEvidence: Codable, Identifiable, Equatable {
 
 @MainActor extension Coordinator {
     nonisolated static let goalEvidenceLimit = 40
-    nonisolated static let goalEvidencePreview = 3000
-    nonisolated static let goalEvidenceIndexPreview = 240
-    nonisolated static let goalEvidenceFull = 3
+    nonisolated static let goalEvidencePreview = 800
+    nonisolated static let goalEvidenceIndexPreview = 100
+    nonisolated static let goalEvidenceRecent = 3
 
     /// Records a finished turn of a session working on a goal, not the owner's own turns.
     func recordGoalEvidence(sessionID: String, turnID: String) {
@@ -30,11 +30,8 @@ public struct GoalEvidence: Codable, Identifiable, Equatable {
         state.goals?[i].workerEvidence = Array(evidence.suffix(Self.goalEvidenceLimit))
     }
 
-    /// Newest first. Without a cursor this is an index of every retained result:
-    /// the newest few in full, older ones as a short preview, so findings stay
-    /// visible behind many routine reports. A cursor pages older results in full.
-    /// Long results keep their beginning and end, where reports usually state
-    /// the task and the findings; `entryID` reads one result whole (#186).
+    /// Index every retained result, newest first. A cursor expands older
+    /// previews and an entry ID retrieves the full report and timestamp.
     func goalEvidencePage(_ goal: Goal, beforeID: String, limit: Int, sessionID: String = "", entryID: String = "") -> Object {
         if !entryID.isEmpty {
             guard let entry = goal.workerEvidence?.first(where: { $0.id == entryID }) else { return ["entries": [Object](), "next_before_id": NSNull(), "total": 0, "note": "No retained worker result has this evidence_id"] }
@@ -44,18 +41,24 @@ public struct GoalEvidence: Codable, Identifiable, Equatable {
         }
         let all = Array((goal.workerEvidence ?? []).reversed()).filter { sessionID.isEmpty || $0.sessionID == sessionID }
         let start = beforeID.isEmpty ? 0 : (all.firstIndex { $0.id == beforeID }.map { $0 + 1 } ?? all.count)
-        let fullCount = beforeID.isEmpty ? Self.goalEvidenceFull : max(1, min(10, limit))
-        let page = beforeID.isEmpty ? all : Array(all.dropFirst(start).prefix(fullCount))
-        let half = Self.goalEvidencePreview / 2
+        let expandedCount = beforeID.isEmpty ? Self.goalEvidenceRecent : max(1, min(10, limit))
+        let page = beforeID.isEmpty ? all : Array(all.dropFirst(start).prefix(expandedCount))
         let entries = page.enumerated().map { index, entry -> Object in
-            let size = index < fullCount ? Self.goalEvidencePreview : Self.goalEvidenceIndexPreview
-            let text = entry.text.count <= size ? entry.text : size == Self.goalEvidencePreview ? String(entry.text.prefix(half)) + "\n…\n" + String(entry.text.suffix(half)) : String(entry.text.prefix(size)) + "…"
-            var item: Object = ["id": entry.id, "session_id": entry.sessionID, "session": entry.title, "text": text, "created_at": ISO8601DateFormatter().string(from: entry.createdAt)]
-            if entry.outcome != "completed" { item["outcome"] = entry.outcome }
-            if entry.text.count > size { item["truncated"] = true; item["full_text"] = "ymux_read_goal with evidence_id \(entry.id)" }
+            let expanded = index < expandedCount
+            let size = expanded ? Self.goalEvidencePreview : Self.goalEvidenceIndexPreview
+            var item: Object = ["id": entry.id, "session_id": entry.sessionID, "session": entry.title]
+            let abnormal = entry.outcome != "completed"
+            if abnormal { item["outcome"] = entry.outcome }
+            if entry.text.count <= size {
+                item["text"] = entry.text
+            } else {
+                item["truncated"] = true
+                let tail = expanded || abnormal ? size / 2 : 0
+                item["text"] = String(entry.text.prefix(size - tail)) + "…" + String(entry.text.suffix(tail))
+            }
             return item
         }
-        let lastFull = min(all.count, start + fullCount)
-        return ["entries": entries, "next_before_id": lastFull < all.count && lastFull > 0 ? all[lastFull - 1].id as Any : NSNull(), "total": all.count]
+        let lastExpanded = min(all.count, start + expandedCount)
+        return ["entries": entries, "next_before_id": lastExpanded < all.count && lastExpanded > 0 ? all[lastExpanded - 1].id as Any : NSNull(), "total": all.count]
     }
 }

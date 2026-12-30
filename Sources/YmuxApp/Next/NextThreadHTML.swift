@@ -170,7 +170,7 @@ import YmuxProtocol
         let time = LedgerMarkdown.escape(entry.createdAt.formatted(date: .abbreviated, time: .shortened))
         if entry.kind == "description" {
             let edited = entry.editedAt.map { " · Edited " + LedgerMarkdown.escape($0.formatted(date: .abbreviated, time: .shortened)) } ?? ""
-            return "<article id=\"\(id)\" class=\"brief\"><div class=\"label\">Goal · \(time)\(edited)</div><div class=\"body\">\(LedgerMarkdown.render(entry.body))</div></article>"
+            return "<article id=\"\(id)\" class=\"brief\"><header><div class=\"label\">Goal · \(time)\(edited)</div>\(tools(goal: goalID, entry: entry))</header><div class=\"body\">\(LedgerMarkdown.render(entry.body))</div></article>"
         }
         let human = entry.authorID == "human"
         let name = inputs.name, detail = inputs.detail
@@ -228,8 +228,8 @@ import YmuxProtocol
 
     private static func tools(goal: String, entry: GoalLedgerEntry) -> String {
         let icon = contextResendIcon(entry)
-        guard entry.canModify || entry.canDelete || !icon.isEmpty else { return "" }
         var html = "<span class=\"tools\">\(icon)"
+        html += "<a class=\"copy-link\" href=\"\(link("copy", goal: goal, value: entry.id))\">Copy link</a>"
         if entry.canModify { html += "<a href=\"\(link("edit", goal: goal, value: entry.id))\">Edit</a>" }
         if entry.canDelete { html += "<a href=\"\(link("delete", goal: goal, value: entry.id))\">Delete</a>" }
         return html + "</span>"
@@ -371,7 +371,9 @@ import YmuxProtocol
     header{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}header strong{font-weight:600}
     .model{font-size:0.846rem;color:var(--faint)}time{font-size:0.846rem;color:var(--faint)}
     .tools{position:relative;margin-left:auto;display:flex;align-items:baseline;gap:10px;font-size:0.846rem;font-weight:400}
-    .tools a{opacity:0;color:var(--muted)}.msg:hover .tools a,.event:hover .tools a,.tools:focus-within a{opacity:1}
+    .tools a{opacity:0;color:var(--muted);white-space:nowrap}.msg:hover .tools a,.event:hover .tools a,.brief:hover .tools a,.tools:focus-within a{opacity:1}
+    .tools .copy-link{display:inline-block;min-width:4.6em;text-align:center}
+    .tools .copied{opacity:1;color:var(--link)}
     .context-resend button{appearance:none;background:none;border:0;color:var(--muted);font:inherit;font-size:1rem;line-height:1;padding:0 2px;cursor:help}
     .context-resend button:focus-visible{outline:2px solid var(--link);border-radius:3px}
     .context-card{display:none;position:absolute;z-index:4;right:0;top:100%;width:min(19rem,calc(100vw - 60px));max-height:min(55vh,var(--context-card-height,55vh));overflow:auto;
@@ -392,6 +394,7 @@ import YmuxProtocol
     .asks .choice:hover,.asks .choice:has(input:checked){border-color:var(--link)}.asks .choice input{margin:0;accent-color:var(--accent)}
     .asks .choice:disabled{opacity:.5;cursor:default}.asks .choice:focus-visible{outline:2px solid var(--link);outline-offset:1px}
     .tag{font-size:0.808rem;font-weight:700;text-transform:uppercase;letter-spacing:.03em;margin-right:8px;color:var(--faint)}.open .tag{color:var(--ask)}
+    #thread>[id^="entry-"]{scroll-margin-top:10px}
     .entry.target,.msg.target,.event.target,.brief.target{box-shadow:0 0 0 2px var(--accent);border-radius:8px}
     @media(prefers-reduced-motion:no-preference){
       .target.reveal-fading{box-shadow:0 0 0 2px transparent;transition:box-shadow .2s ease-out}

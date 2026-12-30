@@ -36,6 +36,30 @@ import YmuxProtocol
         return nil
     }
 
+    func testManagerRequestsBroadcastWhilePhaseStaysTheSame() async throws {
+        let (c, service, id) = try await fixture()
+        defer { c.client.disconnect() }
+        let client = try await connected(service)
+        let patterns = ["command(git log)", "command(tail)"]
+        let suggestion: Object = ["id": "missing_segments", "pattern": "command(=git log | tail)", "patterns": patterns]
+        c.attention.append(Attention(id: "a", wireID: 1, method: Attention.agyApproval,
+                                     params: ["suggestions": [suggestion], "command": "git log | tail"], sessionID: id, generation: 0))
+        try await until("first request") { await client.manager?.pendingRequests?.first?.suggestions?.first?.patterns == patterns }
+        let q: Object = ["id": "q", "question": "Use this?", "options": [["label": "OK", "preview": "sample"]]]
+        c.attention.append(Attention(id: "b", wireID: 2, method: "claude/requestUserInput",
+                                     params: ["toolTitle": "Question", "questions": [q]], sessionID: id, generation: 0))
+        try await until("second request") { await client.managers.first?.pendingRequests?.last?.questions?.first?.choices.first?.preview == "sample" }
+        let state = await client.manager
+        XCTAssertEqual(state?.pendingRequests?.map(\.id), ["a", "b"])
+        service.withheldFeatures = [HostAPI.Feature.nativeApprovals.rawValue]
+        XCTAssertNil(service.managerState()?.pendingRequests)
+        service.withheldFeatures = []
+        c.attention.removeFirst()
+        try await until("first removed") { await client.manager?.pendingRequests?.map(\.id) == ["b"] }
+        c.attention.removeAll()
+        try await until("last removed") { await client.manager?.pendingRequests == nil }
+    }
+
     func testTheClientReadsSendsAndClearsAndFollowsEvents() async throws {
         let (c, service, id) = try await fixture()
         defer { c.client.disconnect() }
@@ -103,6 +127,12 @@ import YmuxProtocol
         let created = await phone.manager
         let second = try XCTUnwrap(created?.sessionID)
         XCTAssertNotEqual(second, oldest)
+        c.attention.append(Attention(id: "other", wireID: 1, method: Attention.agyApproval, params: ["command": "ls"], sessionID: second, generation: 0))
+        try await until("inactive manager request") { await otherPhone.managers.last?.pendingRequests?.first?.id == "other" }
+        let original = await otherPhone.manager
+        XCTAssertNil(original?.pendingRequests)
+        c.attention.removeAll()
+        try await until("inactive manager request removed") { await otherPhone.managers.last?.pendingRequests == nil }
         XCTAssertEqual(created?.description, "New conversation")
         XCTAssertEqual(service.managerStates().map(\.sessionID), [oldest, second])
         try await phone.newManagerConversation()

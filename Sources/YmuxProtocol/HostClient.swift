@@ -356,6 +356,16 @@ public actor HostClient {
         changed()
     }
 
+    /// Fetch older pages only for an explicit link. Stop on deletion, disconnection or a stuck cursor.
+    public func loadThrough(_ entryID: String, in goalID: String) async -> Bool {
+        while !Task.isCancelled, let discussion = discussions[goalID] {
+            if discussion.entries.contains(where: { $0.id == entryID }) { return true }
+            guard let before = discussion.before, connected, (try? await loadOlder(goalID)) == true,
+                  discussions[goalID]?.before != before else { break }
+        }
+        return false
+    }
+
     /// Loads the next older page of a watched goal's discussion. False when there's none.
     @discardableResult public func loadOlder(_ goalID: String) async throws -> Bool {
         guard let current = discussions[goalID], let before = current.before else { return false }

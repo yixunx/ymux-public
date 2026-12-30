@@ -12,8 +12,20 @@ final class InboxTests: XCTestCase {
     }
     @MainActor func testReadRequiresExplicitRecipientScopedAckAndKeepsNewMessages() throws {
         let (c, root, m, w) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertEqual(Set(c.inboxResult(m.id).keys), ["messages", "has_more"])
         let first = try c.sendMessage(from: w.id, to: m.id, text: "one")
-        XCTAssertEqual((c.inboxResult(m.id)["messages"] as? [Object])?.count, 1)
+        XCTAssertTrue(string(c.inboxResult(m.id)["note"]).contains("execution permission"), "Unrefreshed Codex policy")
+        c.notePolicy(m, threadID: m.threadID)
+        let inbox = c.inboxResult(m.id)
+        XCTAssertEqual(Set(inbox.keys), ["messages", "has_more"])
+        let messages = try XCTUnwrap(inbox["messages"] as? [Object])
+        XCTAssertEqual(messages.count, 1)
+        let row = try XCTUnwrap(messages.first)
+        XCTAssertEqual(row["origin"] as? String, "agent")
+        XCTAssertEqual(row["id"] as? String, first["message_id"] as? String)
+        XCTAssertEqual(row["sender_id"] as? String, w.id)
+        XCTAssertEqual(row["text"] as? String, "one")
+        XCTAssertNotNil(row["previous_delivery"])
         _ = try c.sendMessage(from: w.id, to: m.id, text: "two")
         try c.acknowledgeInbox(w.id, ids: [string(first["message_id"])])
         XCTAssertEqual(c.pendingUpdateCount, 2)

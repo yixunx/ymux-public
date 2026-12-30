@@ -83,6 +83,24 @@ final class GoalGroupsTests: XCTestCase {
                                    lead: leadNeedsYou ? HostAPI.Lead(sessionID: "s", title: "Lead", phase: "needsYou", phaseTitle: "Needs you") : nil,
                                    order: order, updatedAt: Date(timeIntervalSince1970: Double(order)), finishedAt: status == "done" ? Date(timeIntervalSince1970: Double(order)) : nil)
     }
+    func testRequestsCountEveryCardAndOnlyUseLeadFallbackWithoutCards() {
+        var both = goal("a", "needsYou", order: 1, actions: ["Review"], leadNeedsYou: true)
+        let worker = HostAPI.PendingApproval(id: "w", sessionID: "worker", agentName: "Work", method: "agy/requestPermission", title: "Run", detail: "")
+        var question = worker
+        question.id = "q"
+        both.pendingApprovals = [worker]
+        both.pendingRequests = [question]
+        let requests = GoalGroups.requests([both])
+        XCTAssertEqual(requests.map(\.text), ["Review", "Run", "Run"])
+        XCTAssertEqual(Set(requests.map(\.id)).count, 3)
+        both.lead = nil
+        XCTAssertEqual(GoalGroups.requests(for: both).count, 3)
+        both.viewStatus = "snoozed"
+        XCTAssertTrue(GoalGroups.requests([both]).isEmpty)
+        both.viewStatus = "active"; both.status = "done"
+        XCTAssertTrue(GoalGroups.requests([both]).isEmpty)
+    }
+
     func testRequestsListActionsAndWaitingAgents() {
         let requests = GoalGroups.requests([goal("a", "needsYou", order: 2, actions: ["One", "Two"]), goal("b", "needsYou", order: 1, leadNeedsYou: true),
                                             goal("z", "snoozed", order: 0, actions: ["Later"])])

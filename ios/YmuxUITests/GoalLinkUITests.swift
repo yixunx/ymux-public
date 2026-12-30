@@ -20,6 +20,55 @@ final class GoalLinkUITests: FixtureUITestCase {
         """]), "posted")
     }
 
+    func testMessageLinkInAnotherGoalOpensAtThePost() {
+        let id = call("/goal-id", ["title": other])
+        let message = "The passport appointment is confirmed"
+        XCTAssertEqual(call("/post", ["goal": other, "text": message]), "posted")
+        let entry = call("/entry-id", ["title": other, "text": message])
+        XCTAssertEqual(entry.count, 36)
+        for index in 1...12 {
+            XCTAssertEqual(call("/post", ["goal": other, "text": "Newer passport post \(index)"]), "posted")
+        }
+        XCTAssertEqual(call("/post", ["goal": reading, "text": "[Passport](ymux://goal?id=\(id)&entry=\(entry))"]), "posted")
+        let goal = app.staticTexts[reading].firstMatch
+        XCTAssertTrue(goal.waitForExistence(timeout: 20))
+        goal.tap()
+        let reference = link(other + " · message")
+        XCTAssertTrue(reference.waitForExistence(timeout: 15))
+        reference.tap()
+        let post = app.staticTexts[message].firstMatch
+        XCTAssertTrue(post.waitForExistence(timeout: 15))
+        shot("message_cross_goal")
+        XCTAssertTrue(post.isHittable)
+        XCTAssertTrue(app.navigationBars[other].waitForExistence(timeout: 15))
+    }
+
+    func testMessageLinkShowsAnEarlierPostAndItsCopyMenu() {
+        let id = call("/goal-id", ["title": reading])
+        let message = "Confirm the release checklist"
+        XCTAssertEqual(call("/post", ["goal": reading, "text": message]), "posted")
+        let entry = call("/entry-id", ["title": reading, "text": message])
+        XCTAssertEqual(entry.count, 36)
+        for index in 1...34 {
+            XCTAssertEqual(call("/post", ["goal": reading, "text": "Later post \(index)"]), "posted")
+        }
+        XCTAssertEqual(call("/post", ["goal": reading, "text": "[Checklist](ymux://goal?id=\(id)&entry=\(entry))"]), "posted")
+        let goal = app.staticTexts[reading].firstMatch
+        XCTAssertTrue(goal.waitForExistence(timeout: 20))
+        goal.tap()
+        let reference = link(reading + " · message")
+        XCTAssertTrue(reference.waitForExistence(timeout: 15))
+        reference.tap()
+        let post = app.staticTexts[message].firstMatch
+        XCTAssertTrue(post.waitForExistence(timeout: 15))
+        XCTAssertTrue(post.isHittable)
+        shot("message_target")
+        post.press(forDuration: 0.8)
+        let copy = app.buttons["copyMessageLink"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        copy.tap()
+    }
+
     func testMoreMenuOffersCopyLink() {
         let goal = app.staticTexts[reading].firstMatch
         XCTAssertTrue(goal.waitForExistence(timeout: 20))

@@ -285,7 +285,8 @@ struct NextAgentInspector: View {
         HStack(spacing: 6) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 6) {
+                    // A lazy stack expands vertically in this bottom inset and takes space from the feed.
+                    HStack(spacing: 6) {
                         ForEach(all.filter { !$0.isSideChat }) { AgentTabButton(model: model, id: $0.id, selected: $0.id == current.id).id($0.id) }
                     }.padding(.leading, 14)
                 }

@@ -11,6 +11,7 @@ struct ReviewFileEditor: View {
     @State private var busy = false
     @State private var problem: String?
     @State private var confirmation: Confirmation?
+    let worktree: String?
     let saveFile: (ReviewFileEdit, String) async throws -> ReviewFileSaveResult
     let reloadFile: (ReviewFileEdit) async throws -> ReviewFileEdit
     let finish: (String?) -> Void
@@ -28,8 +29,9 @@ struct ReviewFileEditor: View {
         }
     }
 
-    init(edit: ReviewFileEdit, save: @escaping (ReviewFileEdit, String) async throws -> ReviewFileSaveResult,
+    init(edit: ReviewFileEdit, worktree: String?, save: @escaping (ReviewFileEdit, String) async throws -> ReviewFileSaveResult,
          reload: @escaping (ReviewFileEdit) async throws -> ReviewFileEdit, finish: @escaping (String?) -> Void, close: @escaping () -> Void) {
+        self.worktree = worktree
         _edit = State(initialValue: edit)
         _text = State(initialValue: edit.text)
         saveFile = save
@@ -41,6 +43,7 @@ struct ReviewFileEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(edit.path).font(.system(.headline, design: .monospaced)).textSelection(.enabled)
+                .contextMenu { FinderReveal.button(FinderReveal.reviewFile(edit.path, in: worktree)) }
             ReviewFileText(text: $text, openingLine: edit.line ?? 1, theme: theme, editable: !busy)
                 .id(editorID)
                 .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.quaternary) }

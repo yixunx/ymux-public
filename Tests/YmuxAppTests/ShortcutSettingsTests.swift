@@ -298,6 +298,9 @@ import YmuxMac
     func testSidebarSearchFindsPagesAndSettings() throws {
         XCTAssertEqual(pages("dictation").first, "Dictation/Dictation")
         XCTAssertTrue(pages("hibernate").contains("Advanced/Hibernate idle agents"))
+        XCTAssertTrue(pages("auto-approve").contains("Advanced/Auto-approve Antigravity tool calls"))
+        XCTAssertTrue(pages("unsandboxed").contains("Advanced/Auto-approve Antigravity tool calls"))
+        XCTAssertTrue(pages("approval rules").contains("Advanced/Antigravity approval rules"))
         XCTAssertEqual(pages("theme").prefix(2), ["Appearance/Theme", "Appearance/Theme files"])
         XCTAssertTrue(pages("font").contains("Appearance/Discussion font size"))
         XCTAssertTrue(pages("shortcut").contains("Keyboard Shortcuts/Keyboard Shortcuts"))
@@ -313,6 +316,12 @@ import YmuxMac
         let hibernate = try XCTUnwrap(SettingsSearch.results("hibernate", settings: YmuxCore.Settings()).first)
         selection.open(hibernate.page.tab, anchor: hibernate.anchor, shortcuts: hibernate.shortcuts)
         XCTAssertEqual(selection.tab, .advanced); XCTAssertEqual(selection.jump?.anchor, "memory"); XCTAssertNil(selection.shortcutSearch)
+        let agyAuto = try XCTUnwrap(SettingsSearch.results("auto approve agy", settings: YmuxCore.Settings()).first)
+        XCTAssertEqual(agyAuto.title, "Auto-approve Antigravity tool calls")
+        selection.open(agyAuto.page.tab, anchor: agyAuto.anchor, shortcuts: agyAuto.shortcuts)
+        XCTAssertEqual(selection.tab, .advanced); XCTAssertEqual(selection.jump?.anchor, "agyApprovalRules")
+        let agyRules = try XCTUnwrap(SettingsSearch.results("Antigravity approval rules", settings: YmuxCore.Settings()).first)
+        XCTAssertEqual(agyRules.anchor, "agyApprovalRules")
         let first = selection.jump
         selection.open(.advanced, anchor: "memory")
         XCTAssertNotEqual(selection.jump, first, "Clicking the result again scrolls again")

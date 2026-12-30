@@ -188,7 +188,8 @@ struct AdvancedSettings: View {
     }
 }
 
-/// Persistent Antigravity auto-approval rules saved in ymux and mirrored to `~/.gemini/antigravity-cli/settings.json`.
+/// Antigravity ACP auto-approval toggle and persistent approval rules saved in ymux and mirrored
+/// to `~/.gemini/antigravity-cli/settings.json`.
 private struct AgyApprovalRulesSettings: View {
     let model: Coordinator
     @State private var newPattern = ""
@@ -198,6 +199,21 @@ private struct AgyApprovalRulesSettings: View {
 
     var body: some View {
         Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Auto-approve Antigravity tool calls", isOn: Binding(
+                    get: { model.view.state.settings.autoApprovesAgy },
+                    set: { enabled in
+                        do { try model.setAgyAutoApprove(enabled); errorMessage = nil }
+                        catch { errorMessage = error.localizedDescription }
+                    }
+                ))
+                .accessibilityIdentifier("agyAutoApprove")
+                Text("Automatically approves ACP tool calls (including unsandboxed commands) in non-read-only Antigravity sessions. Read-only sessions and explicit permissions.deny rules in ~/.gemini/antigravity-cli/settings.json are still enforced.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if rules.isEmpty {
                 Text("No saved approval rules yet. Use “Allow similar → Forever” on any Antigravity approval card, or add one below.")
                     .font(.callout)
@@ -247,9 +263,9 @@ private struct AgyApprovalRulesSettings: View {
                 Text(errorMessage).font(.caption).foregroundStyle(.red)
             }
         } header: {
-            Text("Antigravity approval rules").id("agyApprovalRules")
+            Text("Antigravity approvals").id("agyApprovalRules")
         } footer: {
-            SettingsNote("Rules apply immediately to running Antigravity sessions and mirror verified syntax to ~/.gemini/antigravity-cli/settings.json.")
+            SettingsNote("When auto-approve is off, saved rules apply immediately to running Antigravity sessions and mirror verified syntax to ~/.gemini/antigravity-cli/settings.json.")
         }
     }
 

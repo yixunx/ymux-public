@@ -35,8 +35,9 @@ import YmuxProtocol
         GoalMentions.resolve(references, page: (model as? RemoteHost)?.config.id, sources: sources)
     }
     /// Opens a goal link's goal, on whichever host has it. The link's ID may be shortened.
-    func open(_ reference: String) {
-        NotificationCenter.default.post(name: .openGoalOnAnyHost, object: resolve([reference], on: nil)[reference]?.goalID ?? reference)
+    func open(_ target: GoalReference.Target) {
+        let id = resolve([target.id], on: nil)[target.id]?.goalID ?? target.id
+        NotificationCenter.default.post(name: .openGoalOnAnyHost, object: id, userInfo: target.entryID.map { ["entry": $0] })
     }
     /// Text shown as written, not as Markdown, with each goal link in it as the goal's title.
     func titles(in text: String, on model: (any WorkspaceHost)?) -> String {
@@ -50,7 +51,7 @@ import YmuxProtocol
         guard !spans.isEmpty else { return String(text.characters) }
         let mentions = resolve(spans.map(\.id), on: model)
         for span in spans.reversed() {
-            if let mention = mentions[span.id] { text.characters.replaceSubrange(span.range, with: mention.plain) }
+            if let mention = mentions[span.id] { text.characters.replaceSubrange(span.range, with: GoalReference.label(mention.plain, entryID: span.entryID)) }
         }
         return String(text.characters)
     }
@@ -149,14 +150,14 @@ struct GoalMentionText: View {
         var result = Text(verbatim: ""), end = text.startIndex
         for span in spans {
             guard let mention = goals[span.id] ?? (span.label == nil ? nil : .notFound(span.id, note: missing)) else { continue }
-            result = result + Text(AttributedString(text[end..<span.range.lowerBound])) + chip(mention, id: span.id)
+            result = result + Text(AttributedString(text[end..<span.range.lowerBound])) + chip(mention, id: span.id, entryID: span.entryID)
             end = span.range.upperBound
         }
         return result + Text(AttributedString(text[end...]))
     }
-    private func chip(_ mention: GoalMention, id: String) -> Text {
-        var title = AttributedString(mention.shownTitle), suffix = AttributedString(mention.suffix)
-        title.link = GoalReference.url(mention.goalID ?? id)
+    private func chip(_ mention: GoalMention, id: String, entryID: String?) -> Text {
+        var title = AttributedString(GoalReference.label(mention.shownTitle, entryID: entryID)), suffix = AttributedString(mention.suffix)
+        title.link = GoalReference.url(mention.goalID ?? id, entryID: entryID)
         suffix.foregroundColor = theme.secondaryTextColor
         if mention.status == .notFound || mention.offline { title.foregroundColor = theme.secondaryTextColor }
         guard let mark = mention.status.symbol else { return Text(title + suffix) }
