@@ -93,7 +93,10 @@ struct ApprovalCardView: View {
         .onKeyPress(.leftArrow) { move(-1) }
         .onKeyPress(.rightArrow) { move(1) }
         .onKeyPress(.return) { activate() }
-        .onAppear { takePendingFocus() }
+        .onAppear {
+            takePendingFocus()
+            for question in card.questions where typed[question.id] == nil { typed[question.id] = question.prefill }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .focusAttention)) { note in if note.object as? String == request.id { takePendingFocus() } }
         .onChange(of: focused) { _, value in keyboard?.noteSoftFocus(region, value) }
         .accessibilityElement(children: .contain)
@@ -214,7 +217,7 @@ struct ApprovalCardView: View {
                         ForEach(Array(question.choices.enumerated()), id: \.offset) { choice, _ in choiceRow(index, choice) }
                     }
                     if let shown = preview(of: question) { RequestText(text: shown, mono: true) }
-                    if !card.inTerminal { ownAnswer(question) }
+                    if !card.inTerminal, !question.onlyChoices { ownAnswer(question) }
                 }
             }
             if !card.inTerminal, !answersAtOnce || !card.options.isEmpty {
@@ -259,10 +262,10 @@ struct ApprovalCardView: View {
     }
     private func ownAnswer(_ question: AgentRequestCard.Question) -> some View {
         let text = Binding(get: { typed[question.id] ?? "" }, set: { typed[question.id] = $0 })
-        let prompt = question.choices.isEmpty ? "Your answer" : "Another answer"
+        let prompt = question.placeholder ?? (question.choices.isEmpty ? "Your answer" : "Another answer")
         return HStack(spacing: 6) {
             Group {
-                if question.secret { SecureField(prompt, text: text) } else { TextField(prompt, text: text, axis: .vertical).lineLimit(1...4) }
+                if question.secret { SecureField(prompt, text: text) } else { TextField(prompt, text: text, axis: .vertical).lineLimit(1...(question.prefill == nil ? 4 : 12)) }
             }
             .textFieldStyle(.roundedBorder).font(.callout).disabled(busy)
             .onSubmit { sendAnswers() }
@@ -506,7 +509,7 @@ struct AgentRequestsBar: View {
         let what = goesOn ? "Question for you" : questions ? "Waiting for your answer" : "Waiting for approval"
         return HStack(spacing: 6) {
             Image(systemName: questions ? "questionmark.bubble" : "checkmark.shield").font(.caption.weight(.semibold)).foregroundStyle(theme.attentionColor)
-            Text(what + " in " + place + (goesOn || session.provider.usesNativeFeed ? "" : " or here")).font(.callout.weight(.medium)).foregroundStyle(theme.textColor).lineLimit(1)
+            Text(what + " in " + place + (goesOn || session.usesNativeFeed ? "" : " or here")).font(.callout.weight(.medium)).foregroundStyle(theme.textColor).lineLimit(1)
             if requests.count > 1 { Text("(\(requests.count))").font(.callout).foregroundStyle(theme.secondaryTextColor) }
             Spacer(minLength: 0)
         }

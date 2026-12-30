@@ -23,6 +23,8 @@ extension HostAPI {
         public var hibernated: Bool?
         /// Why it can't be sent a prompt now, in the Mac's words; nil when it can.
         public var promptBlocker: String?
+        /// It shows in the panel, so `session.timeline` has its conversation (feature `session.timeline`).
+        public var panel: Bool?
 
         public init(id: String, title: String, role: String, isLead: Bool, provider: String, model: String? = nil, phase: String, phaseTitle: String, detail: String? = nil, hibernated: Bool? = nil, promptBlocker: String? = nil) {
             self.id = id; self.title = title; self.role = role; self.isLead = isLead; self.provider = provider; self.model = model

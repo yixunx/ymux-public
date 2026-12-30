@@ -137,6 +137,8 @@ extension HostAPI {
         /// Present with harness.agy. An empty list turns off every Antigravity choice.
         public var enabledAgy: [ModelRef]?
         public var defaultModel: ModelRef?
+        /// Feature `session.panel`: the providers whose new agents run without a terminal, in the panel.
+        public var panelProviders: [String]?
         public init(disabled: [ModelRef], defaultModel: ModelRef?, enabledPi: [ModelRef]? = nil, enabledAgy: [ModelRef]? = nil) { self.disabled = disabled; self.defaultModel = defaultModel; self.enabledPi = enabledPi; self.enabledAgy = enabledAgy }
     }
 
@@ -318,6 +320,8 @@ extension HostAPI {
         /// model call (nil until measured), and why ymux replaced this lead, if it did.
         public var contextTokens: Int? = nil
         public var replacedReason: String? = nil
+        /// Feature `session.panel`: it runs without a terminal and shows as `session.feed`.
+        public var panel: Bool? = nil
         /// Feature `goal.deniedCalls` (#477): the calls its permission system denied.
         public var deniedCalls: [DeniedCall]? = nil
         public init(id: String, projectID: String, title: String, threadID: String, model: ModelRef?, lastModelUsed: String?, manager: Bool, standalone: Bool, quickChat: Bool, sideChatGoalID: String?, goalID: String?, coordinatorGoalID: String?, coordinatorGeneration: Int?, parentID: String?, workspace: String, readOnly: Bool, intent: String, revision: Int, activeTurn: String?, activity: String, lastOutcome: String, archived: Bool, retired: Bool, unread: Bool, handoff: Bool, x: Double, y: Double, updatedAt: Date) {

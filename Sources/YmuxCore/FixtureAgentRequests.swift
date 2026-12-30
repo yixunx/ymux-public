@@ -2,9 +2,9 @@ import Foundation
 
 /// What agents ask the user, for fixtures and Dev captures: Claude Code's go through the plugin's own
 /// `dialog` request, held until they're answered as the real plugin holds them, and Codex's are the
-/// app-server's params. No process and no model.
+/// app-server's params and Pi's its RPC dialogs. No process and no model.
 public enum FixtureAgentRequest: String, CaseIterable, Sendable {
-    case command, edit, question, questions, terminal, codexCommand, codexEdit, codexAsked
+    case command, edit, question, questions, terminal, codexCommand, codexEdit, codexAsked, piSelect, piEditor
 
     var claude: Object? {
         switch self {
@@ -22,16 +22,18 @@ public enum FixtureAgentRequest: String, CaseIterable, Sendable {
                 ["label": "Road", "description": ""], ["label": "Neighbour", "description": ""], ["label": "Orchard", "description": ""]]]] as [Object]] as Object]
         case .terminal: return ["tool": "Bash", "answerable": false, "reason": "Your organization asks before commands that delete files.",
             "input": ["command": "rm -rf old-fence/photos", "description": "Delete the old photos"] as Object]
-        case .codexCommand, .codexEdit, .codexAsked: return nil
+        case .codexCommand, .codexEdit, .codexAsked, .piSelect, .piEditor: return nil
         }
     }
-    var codex: (method: String, params: Object)? {
+    var shown: (method: String, params: Object)? {
         switch self {
         case .codexCommand: return ("item/commandExecution/requestApproval", ["command": "/bin/zsh -lc 'npm publish --tag next'", "reason": "Publishing needs network access.",
             "availableDecisions": ["accept", ["acceptWithExecpolicyAmendment": ["execpolicy_amendment": ["npm", "publish"]] as Object] as Object, "cancel"] as [Any]])
         case .codexEdit: return ("item/fileChange/requestApproval", [AgentRequestCard.codexChanges: [
             ["path": "/Garden/fence/materials.csv", "kind": "add", "diff": (1...20).map { "+panel \($0),larch,1.8 m" }.joined(separator: "\n")],
             ["path": "/Garden/fence/budget.md", "kind": "update", "diff": "@@ -3,2 +3,2 @@\n Posts: 180\n-Panels: 640\n+Panels: 790"]] as [Object]])
+        case .piSelect: return (Attention.piDialog, ["method": "select", "title": "Which saw should I use?", "options": ["Table saw", "Hand saw"]])
+        case .piEditor: return (Attention.piDialog, ["method": "editor", "title": "Edit the note for the timber yard", "prefill": "12 slats, 1800 mm, larch.\nPlease deliver before noon."])
         default: return nil
         }
     }
@@ -45,12 +47,12 @@ public enum FixtureAgentRequest: String, CaseIterable, Sendable {
 }
 
 @MainActor extension Coordinator {
-    /// The agent asks this. `answered` gets the answer as the plugin would, in JSON; nothing answers Codex's.
+    /// The agent asks this. `answered` gets the answer as the plugin would, in JSON; nothing answers Codex's and Pi's.
     public func askFixtureUser(_ id: String, _ request: FixtureAgentRequest, answered: @escaping @MainActor (String) -> Void = { _ in }) {
         let dialogID = "fixture-" + request.rawValue
         if let item = request.codexItem { _ = noteAskedQuestions(id, item: item); return }
-        if let codex = request.codex {
-            attention.append(Attention(id: "\(id):\(dialogID)", wireID: 0, method: codex.method, params: codex.params, sessionID: id, generation: 0))
+        if let shown = request.shown {
+            attention.append(Attention(id: "\(id):\(dialogID)", wireID: 0, method: shown.method, params: shown.params, sessionID: id, generation: 0))
             return
         }
         guard let fields = request.claude else { return }

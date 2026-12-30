@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.382.0
+
+- **Claude Code, Codex and Pi agents can use the panel instead of a terminal.** They show in the native panel that Antigravity agents already use, and the terminal stays the default. ymux doesn't read a hidden terminal: Claude Code runs as `claude -p` with stream-json in both directions, Pi as `pi --mode rpc`, and Codex stays on the app server ymux already talks to.
+  - **Switching:** choose **••• → Switch to Panel** (or **Switch to Claude Code Terminal**) for one agent, in the same conversation. Claude Code and Pi start again for it, so they must be idle; Codex can switch any time. **Settings → Models → New … agents open in: Terminal / Panel** sets the default for new agents of each provider. A goal's fresh lead takes over the mode of the one it replaces.
+  - **In the panel:** streamed text, tool calls folded with their diffs and output, the agent's steps, approvals and questions as cards, messages into a running turn, Stop, model changes, `/clear`, and hibernation for Claude Code, which reports its own schedules. If the CLI ends by itself, the panel says why, and your next message continues the conversation.
+  - **Questions that needed a terminal:** dialogs of Pi's extensions are cards on the Mac and the iPhone. In a folder Claude Code doesn't trust yet, a card lists the commands the project's settings allow and offers **Trust folder** or **Continue without**.
+  - **Limits:** Pi can't ask about a project's `.pi` folder without its terminal, and leaves its extensions and settings out until you've answered that there once. The panel was tested with Claude Code 2.1.358.
+- **The panel on remote hosts.** Agents on a remote host switch and follow the Mac's default in the same way, once `ymuxd` there is updated. A feed, Antigravity's included, now sends only what changed instead of the whole conversation each time.
+- **An agent's conversation on the iPhone.** Opening an agent that's in the panel, Antigravity's included, shows its conversation, with tool calls folded as on the Mac, its open requests, and a box to write to it. Agents in a terminal keep the prompt page. This needs the new iPhone app.
+- **Tables in the panel.** Markdown tables in an agent's answer are drawn as tables, with columns sized to their content.
+
 ## 0.381.0
 
 - **One-click approval of missing segments in chained Antigravity commands and stat-cached `permissions.allow` matching.**

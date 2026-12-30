@@ -16,8 +16,10 @@ enum HostWorkspaceMapping {
 
     /// A Mac's model settings as it sends them to a remote host (#273).
     static func modelSettings(_ m: ClientModelSettings) -> HostAPI.ModelSettings {
-        HostAPI.ModelSettings(disabled: m.disabled.compactMap { ref($0) }, defaultModel: ref(m.defaultModel), enabledPi: m.enabledPi.map { $0.compactMap { ref($0) } },
-                              enabledAgy: m.enabledAgy.map { $0.compactMap { ref($0) } })
+        var settings = HostAPI.ModelSettings(disabled: m.disabled.compactMap { ref($0) }, defaultModel: ref(m.defaultModel), enabledPi: m.enabledPi.map { $0.compactMap { ref($0) } },
+                                             enabledAgy: m.enabledAgy.map { $0.compactMap { ref($0) } })
+        settings.panelProviders = m.panelProviders?.map(\.rawValue)
+        return settings
     }
 
     static func goal(_ g: Goal) -> HostAPI.WorkspaceGoal {
@@ -69,6 +71,7 @@ enum HostWorkspaceMapping {
             archived: s.archived, retired: s.isHistoryOnly, unread: s.unread, handoff: s.handoffContext != nil, x: s.x, y: s.y, updatedAt: s.updatedAt)
         session.selfStartedTurnID = s.selfStartedTurnID
         session.reportedTurnID = s.reportedTurnID; session.reportedTurnStatus = s.reportedTurnStatus
+        session.panel = s.headless
         session.contextTokens = s.contextTokens; session.replacedReason = s.replacedReason
         session.deniedCalls = s.deniedCalls?.map { HostAPI.DeniedCall(id: $0.id, threadID: $0.threadID, call: $0.call, deniedAt: $0.deniedAt, allowedAt: $0.allowedAt, deniedAgain: $0.deniedAgain) }
         return session
@@ -97,8 +100,10 @@ enum HostWorkspaceMapping {
     }
     /// What a host keeps of a client's model settings: choices of a provider it doesn't know are dropped.
     static func modelSettings(_ m: HostAPI.ModelSettings) -> ClientModelSettings {
-        ClientModelSettings(disabled: m.disabled.compactMap { choice($0) }, defaultModel: choice(m.defaultModel), enabledPi: m.enabledPi.map { $0.compactMap { choice($0) }.filter { $0.provider == .pi } },
-                            enabledAgy: m.enabledAgy.map { $0.compactMap { choice($0) }.filter { $0.provider == .agy } })
+        var settings = ClientModelSettings(disabled: m.disabled.compactMap { choice($0) }, defaultModel: choice(m.defaultModel), enabledPi: m.enabledPi.map { $0.compactMap { choice($0) }.filter { $0.provider == .pi } },
+                                           enabledAgy: m.enabledAgy.map { $0.compactMap { choice($0) }.filter { $0.provider == .agy } })
+        settings.panelProviders = m.panelProviders?.compactMap(AgentProvider.init)
+        return settings
     }
     static func ledgerEntry(_ e: HostAPI.Entry) -> GoalLedgerEntry {
         var entry = GoalLedgerEntry(id: e.id, author: e.author, authorID: e.authorID, kind: e.kind, body: e.markdown, actions: e.actions, quotedAction: e.quotedAction,
@@ -164,7 +169,7 @@ enum HostWorkspaceMapping {
         s.standalone = d.standalone; s.quickChat = d.quickChat ? true : nil; s.sideChatGoalID = d.sideChatGoalID; s.goalID = d.goalID
         s.coordinatorGoalID = d.coordinatorGoalID; s.coordinatorGeneration = d.coordinatorGeneration; s.parentID = d.parentID
         s.intent = d.intent; s.revision = d.revision; s.activeTurn = d.activeTurn; s.activity = d.activity; s.lastOutcome = d.lastOutcome
-        s.selfStartedTurnID = d.selfStartedTurnID
+        s.selfStartedTurnID = d.selfStartedTurnID; s.headless = d.panel
         s.reportedTurnID = d.reportedTurnID; s.reportedTurnStatus = d.reportedTurnStatus
         s.archived = d.archived; s.retiredAt = d.retired ? d.updatedAt : nil; s.unread = d.unread; s.handoffContext = d.handoff ? "" : nil
         s.x = d.x; s.y = d.y; s.updatedAt = d.updatedAt

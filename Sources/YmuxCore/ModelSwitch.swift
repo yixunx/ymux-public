@@ -124,6 +124,7 @@ extension Coordinator {
                 candidate.previousThreadIDs = (current.previousThreadIDs ?? []) + [current.threadID]
                 candidate.threadID = threadID; candidate.threadStartedAt = Date(); candidate.reportedTurnID = nil; candidate.activeTurn = nil
                 candidate.reviewToolRevision = Self.reviewToolRevision
+                candidate.headless = state.settings.opensInPanel(choice.provider) ? true : nil
                 candidate.hibernatedAt = nil; candidate.activity = "Idle"; candidate.revision += 1; candidate.updatedAt = Date()
                 state.sessions[i] = candidate
                 do { try persist("session.provider_changed") } catch { state.sessions[i] = current; throw error }

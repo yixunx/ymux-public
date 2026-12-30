@@ -30,7 +30,7 @@ import Foundation
 extension Coordinator {
     /// The coordinator's fake terminal backend, installed on first use.
     var fakeTerminals: FakeTerminals {
-        if let fake = terminals as? FakeTerminals { return fake }
+        if let fake = hostTerminals as? FakeTerminals { return fake }
         let fake = FakeTerminals(); terminals = fake; return fake
     }
 }

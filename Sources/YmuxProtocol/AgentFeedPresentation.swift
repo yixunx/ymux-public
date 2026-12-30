@@ -1,5 +1,4 @@
 import Foundation
-import YmuxProtocol
 
 // MARK: - Formatting Helpers
 
@@ -314,7 +313,7 @@ public struct UserMessagePresentation: Equatable, Sendable {
 
     /// Safely strips ymux-generated attachment path footers and matching `assets/…` links while
     /// preserving fenced/inline code, hand-written paths, and ambiguous/missing targets.
-    /// Local file resolution is strictly bounded to `attachmentDirectories` via `LedgerMarkdown.attachmentFile`.
+    /// Local file resolution is strictly bounded to `attachmentDirectories` via `DiscussionAssets.attachmentFile`.
     public static func parse(
         _ rawText: String,
         attachmentDirectories: [URL] = [],
@@ -370,7 +369,7 @@ public struct UserMessagePresentation: Equatable, Sendable {
                         .trimmingCharacters(in: .whitespaces)
                     let path = String(trimmedLine[sep.upperBound...]).trimmingCharacters(in: .whitespaces)
                     guard !path.isEmpty,
-                          LedgerMarkdown.attachmentURL(target) != nil else {
+                          DiscussionAssets.attachmentURL(target) != nil else {
                         valid = false
                         break
                     }
@@ -414,7 +413,7 @@ public struct UserMessagePresentation: Equatable, Sendable {
             .compactMap { m in
                 guard !overlaps(m.range, with: codeRanges) else { return nil }
                 let target = bodyNS.substring(with: m.range(at: 3))
-                guard LedgerMarkdown.attachmentURL(target) != nil else { return nil }
+                guard DiscussionAssets.attachmentURL(target) != nil else { return nil }
                 let isBang = bodyNS.substring(with: m.range(at: 1)) == "!"
                 let label = bodyNS.substring(with: m.range(at: 2))
                 return LinkMatch(range: m.range, isBang: isBang, label: label, target: target)
@@ -438,9 +437,9 @@ public struct UserMessagePresentation: Equatable, Sendable {
             var map: [String: URL] = [:]
             for match in bodyMatches {
                 guard map[match.target] == nil,
-                      let assetURL = LedgerMarkdown.attachmentURL(match.target) else { continue }
+                      let assetURL = DiscussionAssets.attachmentURL(match.target) else { continue }
                 for dir in attachmentDirectories {
-                    if let file = LedgerMarkdown.attachmentFile(assetURL, directory: dir) {
+                    if let file = DiscussionAssets.attachmentFile(assetURL, directory: dir) {
                         map[match.target] = file
                         break
                     }

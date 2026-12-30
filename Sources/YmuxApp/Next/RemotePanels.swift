@@ -23,7 +23,7 @@ struct RemoteAgentPanel: View {
             if let goalID, let session = host.ui.shownAgent(inGoal: goalID) {
                 header(session, goalID: goalID)
                 Divider()
-                if !(session.provider.usesNativeFeed && host.hello?.supports(.agyACP) == true) {
+                if !(session.usesNativeFeed && host.hello?.supports(.agyACP) == true) {
                     AgentRequestsBar(model: host, session: session)
                 }
                 terminalArea(session)
@@ -46,9 +46,13 @@ struct RemoteAgentPanel: View {
                     }
                 }
                 Spacer(minLength: 4)
-                if s.activeTurn != nil, s.provider.usesNativeFeed, host.hello?.supports(.agyACP) == true {
+                if s.activeTurn != nil, s.usesNativeFeed, host.hello?.supports(.agyACP) == true {
                     Button { AgentActions.interrupt(host, s) } label: { Image(systemName: "stop.fill") }
                         .help("Interrupt the current turn").accessibilityLabel("Interrupt")
+                }
+                if s.provider.canUsePanel {
+                    Menu { PanelSwitch(model: host, session: s) } label: { Image(systemName: "ellipsis.circle") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("More").accessibilityLabel("Agent options")
                 }
             }
             let tabs = AgentActions.tabs(host, goalID: goalID)
@@ -82,11 +86,11 @@ struct RemoteAgentPanel: View {
     /// The agent's terminal, attached while it shows; switching goals or agents detaches it.
     /// A finished goal's agents stay detached until it's reopened or you press Attach (#277).
     @ViewBuilder private func terminalArea(_ session: Session) -> some View {
-        if session.provider.usesNativeFeed {
+        if session.usesNativeFeed {
             if host.hello?.supports(.agyACP) == true {
                 AgentSessionFeedView(model: host, session: session)
             } else {
-                note(host.isConnected ? "Update ymuxd on \(host.config.name) to view Antigravity sessions." : "The session shows once \(host.config.name) is connected.")
+                note(host.isConnected ? "Update ymuxd on \(host.config.name) to view this agent." : "The session shows once \(host.config.name) is connected.")
             }
         } else {
             ptyTerminalArea(session)

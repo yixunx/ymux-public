@@ -6,12 +6,26 @@ import Foundation
 /// time they run in a folder, and on a server nobody is at the terminal to answer. So
 /// `ymuxd`, and only `ymuxd`, marks a folder trusted right before it starts an agent
 /// there, and only a folder ymux created (under its projects folder) or registered (a
-/// project's code workspace). The Mac app never does this.
+/// project's code workspace). The Mac app never does this by itself: for Claude Code in
+/// the panel it does it when the user chooses "Trust folder" (`ClaudeFolderTrust`).
 public enum FolderTrust {
     /// Claude Code's `~/.claude.json`: `projects[folder].hasTrustDialogAccepted = true`,
     /// keeping everything else in the file. No write when it's already set.
-    public static func trustForClaude(_ folder: String, home: URL) throws {
-        let file = home.appendingPathComponent(".claude.json")
+    public static func trustForClaude(_ folder: String, home: URL) throws { try trustForClaude(folder, file: home.appendingPathComponent(".claude.json")) }
+    public static func trustForClaude(_ folder: String, file: URL) throws {
+        // Running Claude Code sessions change this file too, each holding this lock.
+        let lock = file.path + ".lock", deadline = Date().addingTimeInterval(3)
+        while mkdir(lock, 0o700) != 0 {
+            guard errno == EEXIST else { break }
+            let since = (try? FileManager.default.attributesOfItem(atPath: lock))?[.modificationDate] as? Date
+            guard Date() < deadline else {
+                // Left behind by a process that ended.
+                if let since, Date().timeIntervalSince(since) > 10 { rmdir(lock); break }
+                throw YmuxError.message("Claude Code is changing its settings; try again in a moment")
+            }
+            usleep(50_000)
+        }
+        defer { rmdir(lock) }
         var root: [String: Any] = [:]
         if let data = try? Data(contentsOf: file) {
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -96,5 +110,35 @@ public enum FolderTrust {
             case .codex: try FolderTrust.trustForCodex(folder, home: trustHome)
             }
         } catch { errorMessage = "Folder trust for \(folder): \(error.localizedDescription)" }
+    }
+}
+
+/// What Claude Code says at its start in a folder it doesn't trust: which folder, and the file that keeps the answer.
+struct ClaudeFolderTrust: Equatable, Sendable {
+    var folder: String, file: URL
+    init?(_ errors: String) {
+        // Ignoring 2 permissions.allow entries from .claude/settings.json: this workspace has not been trusted. …
+        // or set projects["/folder"].hasTrustDialogAccepted: true in /Users/me/.claude.json.
+        for line in errors.components(separatedBy: "\n") where line.contains("permissions.allow") && line.contains("has not been trusted") {
+            guard let start = line.range(of: "projects["), let end = line.range(of: "].hasTrustDialogAccepted: true in ", range: start.upperBound..<line.endIndex),
+                  let name = (try? JSONSerialization.jsonObject(with: Data(line[start.upperBound..<end.lowerBound].utf8), options: .fragmentsAllowed)) as? String else { continue }
+            var path = line[end.upperBound...].trimmingCharacters(in: .whitespaces)
+            if path.hasSuffix(".") { path.removeLast() }
+            guard name.hasPrefix("/"), path.hasPrefix("/"), path.hasSuffix(".json") else { continue }
+            folder = name; file = URL(fileURLWithPath: path)
+            return
+        }
+        return nil
+    }
+    /// The rules that count once the folder is trusted.
+    var rules: [String] {
+        let settings = (try? Data(contentsOf: URL(fileURLWithPath: folder).appendingPathComponent(".claude/settings.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+        return object(object(settings)["permissions"])["allow"] as? [String] ?? []
+    }
+    var params: Object {
+        let options: [Object] = [["id": "trust", "label": "Trust folder", "style": "primary", "note": "Saved in Claude Code's own settings, so its terminal doesn't ask either. The agent restarts when it's idle."],
+                                 ["id": "continue", "label": "Continue without", "style": "secondary", "note": "The agent asks you each time."]]
+        return ["toolTitle": "Trust this folder?", "path": folder, "detail": AgentRequestCard.clip(rules.joined(separator: "\n"), 4000),
+                "reason": "The project's settings let Claude Code do this without asking, once you trust the folder. The agent goes on meanwhile.", "options": options]
     }
 }

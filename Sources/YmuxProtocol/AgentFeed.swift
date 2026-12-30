@@ -104,7 +104,23 @@ public extension HostAPI {
     /// Request for a session's native structured timeline (`session.feed`).
     struct SessionFeedRequest: Codable, Equatable, Sendable {
         public var sessionID: String
-        public init(sessionID: String) { self.sessionID = sessionID }
+        /// The client takes `session.feed.changed` for this agent from now on, instead of the whole feed at every change
+        /// (feature `session.panel`).
+        public var changes: Bool?
+        public init(sessionID: String, changes: Bool? = nil) { self.sessionID = sessionID; self.changes = changes }
+    }
+
+    /// `session.timeline` (feature `session.timeline`): the end of a goal's agent's conversation, for the phone. With what
+    /// it already has, it gets what changed, and with `wait` the answer comes once there is something new, or after 25 s.
+    struct SessionTimelineRequest: Codable, Equatable, Sendable {
+        public var goalID: String
+        public var sessionID: String
+        public var stream: String?
+        public var after: Int?
+        public var wait: Bool?
+        public init(goalID: String, sessionID: String, stream: String? = nil, after: Int? = nil, wait: Bool? = nil) {
+            self.goalID = goalID; self.sessionID = sessionID; self.stream = stream; self.after = after; self.wait = wait
+        }
     }
 
     /// Snapshot or pushed update of a session's native structured timeline.
@@ -114,6 +130,15 @@ public extension HostAPI {
         public var items: [AgentFeedItem]
         public var steps: [AgentFeedStep]?
         public var activeStatus: String?
+        /// Set when `items` has only what's new or different since this revision: a client that has it puts them in with
+        /// `items(changing:)`, any other asks for the feed again.
+        public var base: Int?
+        /// The oldest item that's still there; a client drops those before it.
+        public var first: String?
+        /// Names the sequence `revision` counts in; it's another one after the feed or the host started over.
+        public var stream: String?
+        /// How many older items there are that `session.timeline` leaves out.
+        public var earlier: Int?
         public init(sessionID: String, revision: Int, items: [AgentFeedItem], steps: [AgentFeedStep]? = nil, activeStatus: String? = nil) {
             self.sessionID = sessionID
             self.revision = revision
@@ -131,6 +156,14 @@ public extension HostAPI {
             self.sessionID = sessionID
             self.requestID = requestID
         }
+    }
+
+    /// `session.setPanel`: `panel` true runs the agent without a terminal and shows its conversation, false opens its terminal.
+    struct SessionPanel: Codable, Equatable, Sendable {
+        public var sessionID: String
+        public var panel: Bool
+        public var requestID: String
+        public init(sessionID: String, panel: Bool, requestID: String) { self.sessionID = sessionID; self.panel = panel; self.requestID = requestID }
     }
 
     /// Provider-agnostic native approval request surfaced on goals (v1 iPhone & v2 Mac).
@@ -171,6 +204,11 @@ public extension HostAPI {
             public var multiple: Bool
             /// The answer is a secret, typed unseen.
             public var secret: Bool
+            /// Only one of `choices` can be the answer; nil from a host that doesn't say.
+            public var onlyChoices: Bool?
+            /// What the answer field says while it's empty, and what it starts with.
+            public var placeholder: String?
+            public var prefill: String?
             public init(id: String, text: String, choices: [Choice], multiple: Bool, secret: Bool) {
                 self.id = id; self.text = text; self.choices = choices; self.multiple = multiple; self.secret = secret
             }
@@ -264,5 +302,20 @@ public enum AgyRuleSyntax {
         let target = String(trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)])
         guard !action.isEmpty, !target.isEmpty else { return nil }
         return (action, target)
+    }
+}
+
+public extension HostAPI.SessionFeedSnapshot {
+    /// The items after this change of `old`; nil when they don't fit together.
+    func items(changing old: [AgentFeedItem]) -> [AgentFeedItem]? {
+        guard base != nil else { return items }
+        guard let first else { return items.isEmpty ? old : nil }
+        guard let start = old.firstIndex(where: { $0.id == first }) else { return items.first?.id == first ? items : nil }
+        var next = Array(old[start...])
+        var places = Dictionary(next.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for item in items {
+            if let at = places[item.id] { next[at] = item } else { places[item.id] = next.count; next.append(item) }
+        }
+        return next
     }
 }

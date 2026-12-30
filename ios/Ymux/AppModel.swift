@@ -504,6 +504,12 @@ import YmuxProtocol
         catch { return .noAnswer }
     }
 
+    func agent(_ id: String, goalID: String) -> HostAPI.AgentStatus? { goals.first { $0.id == goalID }?.agents?.first { $0.id == id } }
+    /// The end of an agent's conversation, or with `known` what's new since, once there is something (feature `session.timeline`).
+    func agentTimeline(goalID: String, sessionID: String, known: HostAPI.SessionFeedSnapshot?) async throws -> HostAPI.SessionFeedSnapshot {
+        try await client.sessionTimeline(goalID: goalID, sessionID: sessionID, known: known)
+    }
+
     /// Answers an agent's approval on a goal (`attention.answer`). Returns why it couldn't.
     func answerApproval(attentionID: String, decision: String, rule: String? = nil, rules: [String]? = nil) async -> String? {
         var body: [String: HostAPI.JSONValue] = ["decision": .string(decision)]

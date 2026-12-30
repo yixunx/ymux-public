@@ -300,16 +300,21 @@ struct CannotWake: LocalizedError, NothingDelivered {
         let row = s.claudeTurnPrompt.flatMap { $0.turnID == s.reportedTurnID ? $0.row : nil }
         // What the history must show: the answer of a completed turn, the error of a failed one.
         let failed = s.reportedTurnStatus == "failed"
+        // Without a terminal, Claude Code writes no `turn_duration`: its protocol says when a turn ends, and
+        // the history must have the last message that came over it.
+        let said = s.headless == true ? claudeWorkReports[s.id]?.row ?? "" : nil
         return await Task.detached(priority: .utility) {
             let pending = (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.contains { !$0.hasPrefix(".") } ?? FileManager.default.fileExists(atPath: folder.path) // unreadable
             let history = Self.claudeTranscriptURL(threadID: thread, workspace: workspace, projects: projects)
             // Before it's read: a write while it's read shows as a change.
             let stamp = history.flatMap(HistoryStamp.init)
             let recorded: Bool
-            switch row.flatMap({ row in history.flatMap { ClaudeTurnHistory.ending(of: row, in: $0) } }) {
-            case .answer?: recorded = !failed
-            case .apiError?: recorded = failed
-            case nil: recorded = false
+            if let said { recorded = !said.isEmpty && history.map(SessionFeed.lastClaudeRow) == said } else {
+                switch row.flatMap({ row in history.flatMap { ClaudeTurnHistory.ending(of: row, in: $0) } }) {
+                case .answer?: recorded = !failed
+                case .apiError?: recorded = failed
+                case nil: recorded = false
+                }
             }
             return (HibernationPolicy.blockers(turnEndsPending: pending, turnInHistory: recorded).first, history.flatMap { ClaudeModeHistory.last(in: $0, thread: thread) }, stamp)
         }.value

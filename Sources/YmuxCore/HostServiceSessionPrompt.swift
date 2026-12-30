@@ -39,10 +39,12 @@ import YmuxProtocol
             // Mark as Done's words (`runningAgentRole`), with the goal looked up once.
             var role = s.coordinatorGoalID != nil ? "Lead" : "Worker"
             if let own = view.goalID(of: s), own != goal.id, let title = context.titles[own] { role += " of " + title }
-            return HostAPI.AgentStatus(id: s.id, title: s.title, role: role, isLead: s.id == goal.managerID && s.coordinatorGoalID == goal.id,
+            var status = HostAPI.AgentStatus(id: s.id, title: s.title, role: role, isLead: s.id == goal.managerID && s.coordinatorGoalID == goal.id,
                                        provider: s.provider.rawValue, model: s.modelChoice?.model, phase: Self.name(phase),
                                        phaseTitle: hibernated ? "Hibernated" : phase.title, detail: detail, hibernated: hibernated ? true : nil,
                                        promptBlocker: model.sessionPromptBlocker(s, canStart: context.canStart[s.provider] ?? false))
+            status.panel = s.usesNativeFeed ? true : nil
+            return status
         }
     }
 

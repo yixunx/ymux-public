@@ -766,8 +766,8 @@ extension Coordinator {
     /// Handles MCP JSON-RPC requests from `agy acp`'s per-session HTTP MCP client.
     /// Returns `nil` for JSON-RPC notifications (HTTP `202 Accepted`).
     func agyMCPRequest(sessionID id: String, body: Object) async throws -> Object? {
-        guard let session = state.sessions.first(where: { $0.id == id && !$0.archived && $0.provider == .agy }) else {
-            throw YmuxError.message("This Antigravity MCP session is no longer active.")
+        guard let session = state.sessions.first(where: { $0.id == id && !$0.archived && ($0.provider == .agy || $0.headless == true) }) else {
+            throw YmuxError.message("This MCP session is no longer active.")
         }
         // JSON-RPC notifications carry no `id` and expect HTTP 202 Accepted with empty body.
         guard let reqID = body["id"], !(reqID is NSNull) else {
@@ -801,6 +801,8 @@ extension Coordinator {
                     "inputSchema": tool["inputSchema"] ?? ["type": "object", "properties": Object()]
                 ]
                 if let annotations = tool["annotations"] { entry["annotations"] = annotations }
+                // Claude Code otherwise looks tools up only when it searches for them.
+                if session.provider == .claude { entry["_meta"] = ["anthropic/alwaysLoad": true] }
                 return entry
             }
             return ["jsonrpc": "2.0", "id": reqID, "result": ["tools": mcpTools]]
@@ -813,12 +815,12 @@ extension Coordinator {
                     "jsonrpc": "2.0",
                     "id": reqID,
                     "result": [
-                        "content": [["type": "text", "text": "Tool '\(toolName)' is not available to this Antigravity session."]],
+                        "content": [["type": "text", "text": "Tool '\(toolName)' is not available to this session."]],
                         "isError": true
                     ]
                 ]
             }
-            let callID = "agy:\(session.threadID):\(UUID().uuidString)"
+            let callID = "\(session.provider.rawValue):\(session.threadID):\(UUID().uuidString)"
             let toolParams: Object = [
                 "threadId": session.threadID,
                 "callId": callID,

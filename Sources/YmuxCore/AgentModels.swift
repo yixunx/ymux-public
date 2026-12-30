@@ -17,6 +17,8 @@ public enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable
     public var terminalHosted: Bool { switch self { case .codex, .agy: false; case .claude, .pi: true } }
     /// Protocol-driven native session timeline (no embedded Ghostty terminal during runs).
     public var usesNativeFeed: Bool { self == .agy }
+    /// Runs in its terminal or in the panel, as the user chooses for each agent. Antigravity always uses the panel.
+    public var canUsePanel: Bool { self != .agy }
     /// Direct ACP stdio JSON-RPC client owned by `YmuxCore`.
     public var usesACP: Bool { self == .agy }
     public var supportsNativeApprovals: Bool { self == .codex || self == .agy }
@@ -99,6 +101,8 @@ public struct ClientModelSettings: Codable, Equatable {
     public var enabledPi: [ModelChoice]?
     public var enabledAgy: [ModelChoice]?
     public var defaultModel: ModelChoice?
+    /// `Settings.panelProviders` on the Mac.
+    public var panelProviders: [AgentProvider]?
     public init(disabled: [ModelChoice], defaultModel: ModelChoice?, enabledPi: [ModelChoice]? = nil, enabledAgy: [ModelChoice]? = nil) { self.disabled = disabled; self.defaultModel = defaultModel; self.enabledPi = enabledPi; self.enabledAgy = enabledAgy }
 }
 extension Settings {
@@ -107,9 +111,19 @@ extension Settings {
     public var modelsForRemoteHosts: ClientModelSettings {
         let choices = (modelCatalog ?? []).flatMap(\.choices)
         let allowed = Set(allowedModels ?? choices.filter { $0.provider != .pi && $0.provider != .agy })
-        return ClientModelSettings(disabled: choices.filter { !allowed.contains($0) }, defaultModel: defaultModel,
-                                   enabledPi: choices.filter { $0.provider == .pi && allowed.contains($0) },
-                                   enabledAgy: choices.filter { $0.provider == .agy && allowed.contains($0) })
+        var models = ClientModelSettings(disabled: choices.filter { !allowed.contains($0) }, defaultModel: defaultModel,
+                                         enabledPi: choices.filter { $0.provider == .pi && allowed.contains($0) },
+                                         enabledAgy: choices.filter { $0.provider == .agy && allowed.contains($0) })
+        models.panelProviders = panelProviders
+        return models
+    }
+    /// Whether this provider's new agents open in the panel. A remote host follows the Mac's choice.
+    public func opensInPanel(_ provider: AgentProvider) -> Bool {
+        provider.canUsePanel && (clientModels.map(\.panelProviders) ?? panelProviders)?.contains(provider) == true
+    }
+    public mutating func setOpensInPanel(_ provider: AgentProvider, _ panel: Bool) {
+        let chosen = AgentProvider.allCases.filter { $0.canUsePanel && ($0 == provider ? panel : panelProviders?.contains($0) == true) }
+        panelProviders = chosen.isEmpty ? nil : chosen
     }
 }
 extension Settings {

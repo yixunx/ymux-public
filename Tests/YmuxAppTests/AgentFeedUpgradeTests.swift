@@ -204,6 +204,27 @@ final class AgentFeedUpgradeTests: XCTestCase {
         XCTAssertGreaterThan(large.height, wide.height)
     }
 
+    /// Set YMUX_TABLE_SHOTS to a folder to look at it.
+    @MainActor
+    func testTablesFitThePanel() throws {
+        let md = "All four runs did what was asked:\n\n| Command | Output | Exit |\n|---|---|---:|\n| `python3 greet.py Alice` | `Hello, Alice!` | 0 |\n| `python3 greet.py Alice --lang fr` | `Bonjour, Alice !` | 0 |\n| `python3 greet.py Alice --lang de` | stderr: `error: unsupported language 'de'. Supported languages: en, fr, ja.` | 2 |\n\nThe script defaults to `en`.\n\n| 命令 | 说明 | A | B | [Link](https://example.com) |\n|---|---|:-:|---:|---|\n| 运行 | 第一版用字典直接取值，未知语言会抛出 traceback | ✓ | 1,024 | |"
+        for width in [260.0, 384, 680] {
+            guard case .prose(let text) = FeedMarkdownCache.shared.segments(for: md, fontSize: 14, theme: .graphite, highlightQuery: "")[0] else { return XCTFail("Expected prose") }
+            XCTAssertFalse(text.string.contains("|"))
+            let view = FeedProseTextView.SizedProseTextView(usingTextLayoutManager: false)
+            view.textContainerInset = .zero; view.textContainer?.lineFragmentPadding = 0
+            view.textStorage?.setAttributedString(text)
+            let size = view.measuredSize(forWidth: width)
+            let used = try XCTUnwrap(view.layoutManager).usedRect(for: try XCTUnwrap(view.textContainer))
+            XCTAssertLessThanOrEqual(used.maxX, width + 1)
+            guard let folder = ProcessInfo.processInfo.environment["YMUX_TABLE_SHOTS"] else { continue }
+            view.frame = NSRect(origin: .zero, size: size); view.backgroundColor = NSColor(themeHex: WorkspaceTheme.graphite.background); view.drawsBackground = true
+            let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent("table-\(Int(width)).png"))
+        }
+    }
+
     // MARK: - Action Router Completeness Guard
 
     @MainActor

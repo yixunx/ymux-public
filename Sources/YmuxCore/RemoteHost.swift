@@ -103,6 +103,7 @@ public struct RemoteLink: Sendable {
     public let liveOutput = LiveOutput()
     private var feedEpoch = 0
     private var inFlightFeedLoads: [String: Task<Void, Never>] = [:]
+    private var heldFeedChanges: [String: [HostAPI.SessionFeedSnapshot]] = [:]
     public let modelCatalogChanges = ObservableObjectPublisher()
     public var agyModelCatalog: [HostAPI.Model] { hello?.supports(.agyHarness) == true ? lastSnapshot?.workspace?.agyCatalog ?? [] : [] }
     public var piModelCatalog: [HostAPI.Model] { hello?.supports(.piHarness) == true ? lastSnapshot?.workspace?.piCatalog ?? [] : [] }
@@ -251,7 +252,7 @@ public struct RemoteLink: Sendable {
         Task {
             await client.setOnChange { Task { @MainActor in host.clientChanged() } }
             await client.setOnSessionFeed { snapshot in
-                Task { @MainActor in host.liveOutput.applyRemoteFeed(snapshot, epoch: host.feedEpoch) }
+                Task { @MainActor in host.feedChanged(snapshot) }
             }
         }
     }
@@ -277,7 +278,7 @@ public struct RemoteLink: Sendable {
         for answer in answers { answer.resume(throwing: YmuxError.message("The agent's host was removed")) }
         current?.stop(); current = nil
         for task in inFlightFeedLoads.values { task.cancel() }
-        inFlightFeedLoads.removeAll()
+        inFlightFeedLoads.removeAll(); heldFeedChanges = [:]
         feedEpoch += 1
         wake?.resume(); wake = nil
         disconnected?.resume(); disconnected = nil
@@ -1014,6 +1015,12 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         let res = try await client.promptSession(goalID: goalID, sessionID: id, text: text, requestID: UUID().uuidString)
         return HostAPI.SessionPromptOutcome(rawValue: res.outcome) ?? .started
     }
+    /// A change that comes while the whole feed is on its way waits for it.
+    private func feedChanged(_ change: HostAPI.SessionFeedSnapshot) {
+        let id = change.sessionID
+        if inFlightFeedLoads[id] != nil, change.base != nil { heldFeedChanges[id, default: []].append(change); return }
+        if !liveOutput.applyRemoteFeed(change, epoch: feedEpoch) { Task { await loadSessionFeed(id) } }
+    }
     public func loadSessionFeed(_ id: String) async {
         guard link == .connected, hello?.supports(.agyACP) == true else { return }
         if let existing = inFlightFeedLoads[id] {
@@ -1024,12 +1031,29 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.inFlightFeedLoads.removeValue(forKey: id) }
-            guard let snapshot = try? await self.client.sessionFeed(id) else { return }
-            guard self.feedEpoch == requestEpoch else { return }
+            let answer = try? await self.client.sessionFeed(id)
+            let held = self.heldFeedChanges.removeValue(forKey: id) ?? []
+            guard let snapshot = answer, self.feedEpoch == requestEpoch else { return }
             self.liveOutput.applyRemoteFeed(snapshot, epoch: requestEpoch)
+            for change in held { self.liveOutput.applyRemoteFeed(change, epoch: requestEpoch) }
         }
         inFlightFeedLoads[id] = task
         await task.value
+    }
+    public func setHeadless(_ id: String, _ headless: Bool) async throws {
+        guard hello?.supports(.sessionPanel) == true else { throw Self.unavailable("The panel") }
+        _ = try await client.setSessionPanel(id, headless)
+        // What it held before isn't in the order of what comes next.
+        liveOutput.clearFeed(for: id)
+        if headless { await loadSessionFeed(id) }
+    }
+    /// What this Mac can tell; the host checks the rest.
+    public func headlessBlocker(_ id: String) -> String? {
+        guard link == .connected else { return "\(config.name) isn't connected." }
+        guard hello?.supports(.sessionPanel) == true else { return "Update ymux on \(config.name) to use the panel for this agent." }
+        guard let s = view.session(id), s.provider.canUsePanel, !s.archived, !s.isHistoryOnly else { return "Choose an active Claude Code, Codex or Pi agent." }
+        if s.provider == .codex { return nil }
+        return s.activeTurn != nil ? "It's working; wait for it to finish." : view.isHeldUp(id) ? "Answer its open request first." : nil
     }
     public func openInNativeTUI(_ id: String) async throws { throw Self.unavailable("Opening Antigravity TUI") }
     public func wake(_ id: String, for reason: WakeReason) async throws { throw Self.unavailable("Resuming an agent") }

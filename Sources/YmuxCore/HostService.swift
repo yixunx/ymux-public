@@ -56,10 +56,12 @@ public struct HostCaller: Sendable, Equatable {
     nonisolated let terminals = HostTerminals()
     /// Codex TUIs started for a remote viewer stop this long after the last one detaches.
     public var codexTerminalGrace: TimeInterval = 30
+    /// How long `session.timeline` waits for something new.
+    var timelineWait: TimeInterval = 25
     private var codexTerminalStops: [String: Task<Void, Never>] = [:]
     /// The terminals this host can show: only a headless host's agents run on its own
     /// pseudo-terminals; the Mac's are in Ghostty surfaces.
-    var ptyBackend: PTYTerminalBackend? { model.terminals as? PTYTerminalBackend }
+    var ptyBackend: PTYTerminalBackend? { model.hostTerminals as? PTYTerminalBackend }
     /// The features this host lists in `hello`.
     var features: [String] {
         HostAPI.features.filter { (![HostAPI.Feature.terminals.rawValue, HostAPI.Feature.terminalAppearance.rawValue].contains($0) || ptyBackend != nil) && ($0 != HostAPI.Feature.hostRestart.rawValue || restarter != nil)
@@ -122,8 +124,15 @@ public struct HostCaller: Sendable, Equatable {
                     outbox.enqueue(ok ? HostResponse(id: id, result: AnyHostEncodable(value: HostAPI.TerminalRef(terminalID: ""))) : HostResponse(id: id, error: .init(.notFound, "No such terminal")))
                     continue
                 }
+                // Waits for something new, so the requests after it go ahead. A phone shows one conversation at a time.
+                if case .request(_, .sessionTimeline(let p), _) = request, p.wait == true {
+                    state.timeline?.cancel()
+                    state.timeline = Task { await self.handle(request, caller: caller, state: state, outbox: outbox) }
+                    continue
+                }
                 await self.handle(request, caller: caller, state: state, outbox: outbox)
             }
+            state.timeline?.cancel()
             if let self { await self.terminalsClosed(self.terminals.detachAll(outbox)) }
             await self?.clearReviewPresence(state.reviewClientID)
             await self?.unsubscribe(outbox)
@@ -137,6 +146,8 @@ public struct HostCaller: Sendable, Equatable {
         var subscribed = false
         let reviewClientID = UUID().uuidString
         var reviewPresenceSequence = -1
+        /// The `session.timeline` request that's waiting.
+        var timeline: Task<Void, Never>?
     }
 
     private func clearReviewPresence(_ id: String) {
@@ -159,7 +170,7 @@ public struct HostCaller: Sendable, Equatable {
         case appState(HostAPI.AppRef), appSetState(HostAPI.AppSetState), appReload(HostAPI.AppReload)
         case restartInfo, restart(HostAPI.Restart)
         case sessionPrompt(HostAPI.SessionPrompt)
-        case sessionFeed(HostAPI.SessionFeedRequest), sessionInterrupt(HostAPI.SessionInterruptRequest)
+        case sessionFeed(HostAPI.SessionFeedRequest), sessionInterrupt(HostAPI.SessionInterruptRequest), sessionSetPanel(HostAPI.SessionPanel), sessionTimeline(HostAPI.SessionTimelineRequest)
         case triggers, decideTrigger(HostAPI.TriggerDecision), runTriggerOnce(HostAPI.TriggerRunOnce)
         // Version 2.
         case workspace, answer(HostAPI.AttentionAnswer), setStarred(HostAPI.GoalStar)
@@ -180,7 +191,7 @@ public struct HostCaller: Sendable, Equatable {
         var onlyReads: Bool {
             switch self {
             case .hello, .subscribe, .goalsList, .goalGet, .discussion, .projects, .models, .attachment, .scheduledGoals, .runningAgents, .triggers,
-                 .manager, .managerList, .managerDiscussion, .managerAttachment, .appState, .restartInfo, .workspace, .reviewAvailability, .sessionFeed: true
+                 .manager, .managerList, .managerDiscussion, .managerAttachment, .appState, .restartInfo, .workspace, .reviewAvailability, .sessionFeed, .sessionTimeline: true
             default: false
             }
         }
@@ -256,6 +267,8 @@ public struct HostCaller: Sendable, Equatable {
             case .sessionPrompt: request = .sessionPrompt(try params(HostAPI.SessionPrompt.self))
             case .sessionFeed: request = .sessionFeed(try params(HostAPI.SessionFeedRequest.self))
             case .sessionInterrupt: request = .sessionInterrupt(try params(HostAPI.SessionInterruptRequest.self))
+            case .sessionSetPanel: request = .sessionSetPanel(try params(HostAPI.SessionPanel.self))
+            case .sessionTimeline: request = .sessionTimeline(try params(HostAPI.SessionTimelineRequest.self))
             case .triggerList: request = .triggers
             case .triggerDecide: request = .decideTrigger(try params(HostAPI.TriggerDecision.self))
             case .triggerRunOnce: request = .runTriggerOnce(try params(HostAPI.TriggerRunOnce.self))
@@ -325,8 +338,10 @@ public struct HostCaller: Sendable, Equatable {
         case .reviewAvailability(let query):
             return HostAPI.ReviewAvailability(available: model.reviewGuide(query.guideID) != nil)
         case .workspace: return workspaceFeed.workspace()
-        case .sessionFeed(let p): return try await sessionFeed(p)
+        case .sessionFeed(let p): return try await sessionFeed(p, outbox: outbox)
+        case .sessionTimeline(let p): return try await sessionTimeline(p)
         case .sessionInterrupt(let p): return try await sessionInterrupt(p)
+        case .sessionSetPanel(let p): return try await sessionSetPanel(p)
         case .answer(let p): return try await workspaceFeed.answer(p)
         case .setStarred(let p): return try workspaceFeed.setStarred(p)
         case .goalsList: return goalsList()
@@ -452,6 +467,7 @@ public struct HostCaller: Sendable, Equatable {
         guard let backend = ptyBackend else { throw HostAPI.Failure(.rejected, "This host shows its agents' terminals in its own window") }
         guard let session = model.state.sessions.first(where: { $0.id == p.sessionID && !$0.archived }) else { throw HostAPI.Failure(.notFound, "No such agent") }
         if session.provider == .agy { throw HostAPI.Failure(.rejected, "Antigravity uses the native session feed instead of a remote PTY terminal.") }
+        if session.usesNativeFeed { throw HostAPI.Failure(.rejected, "This agent runs without a terminal. Update ymux on your Mac to see its conversation.") }
         if session.provider == .pi, !features.contains(HostAPI.Feature.piHarness.rawValue) { throw HostAPI.Failure(.rejected, "Update this host to attach Pi terminals.") }
         guard (2...1000).contains(p.columns), (2...1000).contains(p.rows) else { throw HostAPI.Failure(.badRequest, "A terminal is 2 to 1000 columns and rows") }
         if backend.process(session.id) == nil {
@@ -1063,22 +1079,45 @@ public struct HostCaller: Sendable, Equatable {
     }
 
     /// Returns the current native timeline snapshot for a protocol-driven session (`session.feed`).
-    private func sessionFeed(_ p: HostAPI.SessionFeedRequest) async throws -> HostAPI.SessionFeedSnapshot {
+    private func sessionFeed(_ p: HostAPI.SessionFeedRequest, outbox: HostOutbox) async throws -> HostAPI.SessionFeedSnapshot {
         guard let session = model.state.sessions.first(where: { $0.id == p.sessionID }) else {
             throw HostAPI.Failure(.notFound, "No such agent")
         }
+        workspaceFeed.followFeeds()
+        await loadFeed(session)
+        if p.changes == true { workspaceFeed.readsChanges(outbox, of: session.id) }
+        return workspaceFeed.feedLog.whole(session.id, model.liveOutput.feedState(for: session.id))
+    }
+    private func loadFeed(_ session: Session) async {
         if session.provider == .agy, model.view.attachesTerminalWhenShown(session), model.canStartWork(provider: .agy) {
             _ = try? await model.ensureAgyACP(session.id)
         }
-        let state = model.liveOutput.feedState(for: session.id)
-        return HostAPI.SessionFeedSnapshot(
-            sessionID: session.id,
-            revision: state.revision,
-            items: state.items,
-            steps: state.steps.isEmpty ? nil : state.steps,
-            activeStatus: state.activeStatus
-        )
+        // Its history is read once; from then on the feed follows the agent.
+        if session.provider != .agy, session.usesNativeFeed { await model.loadSessionFeed(session.id) }
     }
+    /// The phone's view of an agent in the panel (`session.timeline`). It asks again as soon as it has an answer, so a
+    /// slow connection gets fewer, larger steps instead of a queue.
+    private func sessionTimeline(_ p: HostAPI.SessionTimelineRequest) async throws -> HostAPI.SessionFeedSnapshot {
+        guard let goal = model.state.goals?.first(where: { $0.id == p.goalID }) else { throw HostAPI.Failure(.notFound, "No goal \(p.goalID)") }
+        func current() -> Session? { model.goalCanvasSessions(goal.id).first { $0.id == p.sessionID && !$0.isHistoryOnly } }
+        guard let session = current() else { throw HostAPI.Failure(.notFound, "That agent isn't one of this goal's") }
+        guard session.usesNativeFeed else { throw HostAPI.Failure(.rejected, "This agent runs in its terminal") }
+        workspaceFeed.followFeeds()
+        await loadFeed(session)
+        func state() -> AgentFeedState { model.liveOutput.feedState(for: session.id) }
+        func answer() -> HostAPI.SessionFeedSnapshot {
+            var snapshot = workspaceFeed.feedLog.recent(session.id, state(), window: Self.timelineWindow, stream: p.stream, after: p.after)
+            snapshot.items = snapshot.items.map { $0.compacted() }
+            return snapshot
+        }
+        guard p.wait == true, p.stream != nil, answer().base == state().revision else { return answer() }
+        let end = Date().addingTimeInterval(timelineWait)
+        while Date() < end, !Task.isCancelled, answer().base == state().revision, current()?.usesNativeFeed == true { try? await Task.sleep(nanoseconds: 200_000_000) }
+        // What comes with it, for example the rest of a sentence.
+        if answer().base != state().revision { try? await Task.sleep(nanoseconds: 250_000_000) }
+        return answer()
+    }
+    static let timelineWindow = 80
 
     /// Interrupts a running agent turn (`session.interrupt`).
     private func sessionInterrupt(_ p: HostAPI.SessionInterruptRequest) async throws -> HostAPI.CommandResult {
@@ -1088,6 +1127,16 @@ public struct HostCaller: Sendable, Equatable {
         }
         try await model.interrupt(p.sessionID)
         return HostAPI.CommandResult(outcome: "interrupted", duplicate: false)
+    }
+
+    /// The Mac's switch between an agent's terminal and the panel (`session.setPanel`).
+    private func sessionSetPanel(_ p: HostAPI.SessionPanel) async throws -> HostAPI.CommandResult {
+        _ = try requestID(p.requestID)
+        guard let session = model.state.sessions.first(where: { $0.id == p.sessionID && !$0.archived }) else { throw HostAPI.Failure(.notFound, "No such agent") }
+        guard (session.headless == true) != p.panel else { return HostAPI.CommandResult(outcome: "updated", duplicate: true) }
+        if let blocker = model.headlessBlocker(session.id) { throw HostAPI.Failure(.rejected, blocker) }
+        try await model.setHeadless(session.id, p.panel)
+        return HostAPI.CommandResult(outcome: "updated", duplicate: false)
     }
 
     /// The goal's agents' open requests as cards, for the iPhone. One without a card stays a status only.
@@ -1136,7 +1185,9 @@ public struct HostCaller: Sendable, Equatable {
         wire.folder = card.folder == workspace ? nil : card.folder
         wire.changes = changes.isEmpty ? nil : changes
         wire.questions = card.questions.isEmpty ? nil : card.questions.map { question in
-            .init(id: question.id, text: question.text, choices: question.choices.map { .init(label: $0.label, detail: $0.detail.isEmpty ? nil : $0.detail, preview: $0.preview) }, multiple: question.multiple, secret: question.secret)
+            var row = HostAPI.PendingApproval.Question(id: question.id, text: question.text, choices: question.choices.map { .init(label: $0.label, detail: $0.detail.isEmpty ? nil : $0.detail, preview: $0.preview) }, multiple: question.multiple, secret: question.secret)
+            row.onlyChoices = question.onlyChoices ? true : nil; row.placeholder = question.placeholder; row.prefill = question.prefill
+            return row
         }
         wire.inTerminal = card.inTerminal ? true : nil
         return wire

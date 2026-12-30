@@ -9,6 +9,7 @@ extension Coordinator {
         guard let choice = session.modelChoice, choice.provider == .pi, !session.archived else { throw YmuxError.message("Prepare an active pi session before attaching") }
         var args = [executable, "--session-id", session.threadID, "--model", choice.model, "--thinking", choice.effort, "-e", extensionFile.path]
         if session.readOnly { args += ["--tools", "read,grep,find,ls"] }
+        if session.headless == true { args += ["--mode", "rpc"] }
         return args
     }
     func terminalCLIArguments(_ session: Session, history: ClaudeModeHistory.Reading? = nil, environment: [String: String]? = nil) throws -> [String] {

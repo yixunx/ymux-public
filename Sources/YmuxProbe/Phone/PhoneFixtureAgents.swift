@@ -1,5 +1,6 @@
 import Foundation
 import YmuxCore
+import YmuxProtocol
 
 /// #396: a goal whose agents show each state the phone's goal page lists, and that take the
 /// phone's prompts through stand-in plugins (`connectFixtureTerminalAgent`). The fixture's
@@ -7,7 +8,10 @@ import YmuxCore
 /// `/prompts?session=…` says what that agent received: `count=N last=<base64 of the last text>`.
 @MainActor enum PhoneFixtureAgents {
     static let goalTitle = "Paint the shed"
-    static let titles: Set<String> = ["Shed lead", "Primer buyer", "Brush washer", "Colour picker", "Old helper", "Sander"]
+    static let titles: Set<String> = ["Shed lead", "Primer buyer", "Brush washer", "Colour picker", "Old helper", "Sander", trellis]
+    /// Claude Code in the panel, so the phone shows its conversation. `/agent-says?text=…&id=…` adds to it (`tool=1`: a command),
+    /// and `/agent-asks?request=piEditor` makes it ask (`FixtureAgentRequest`).
+    static let trellis = "Trellis builder"
     /// What each agent received, by its title.
     static var received: [String: [String]] = [:]
 
@@ -48,7 +52,49 @@ import YmuxCore
             c.connectFixtureTerminalAgent(s.id, verbatim: title != "Old helper") { text in received[title, default: []].append(text) }
         }
         c.askFixtureUser(brush.id, .command)
+        let builder = agent(trellis); c.state.sessions.append(builder); c.state.sessions[c.state.sessions.count - 1].parentID = lead.id
+        c.addToFixtureConversation(builder.id, conversation(), steps: [
+            AgentFeedStep(id: "1", title: "Measure the wall", status: .done), AgentFeedStep(id: "2", title: "Cut the slats", status: .inProgress), AgentFeedStep(id: "3", title: "Paint it", status: .pending)])
+        var messages = 0
+        c.connectFixtureTerminalAgent(builder.id, turnSeconds: 20) { [weak c] text in
+            received[trellis, default: []].append(text); messages += 1
+            c?.addToFixtureConversation(builder.id, [AgentFeedItem(id: "sent-\(messages)", kind: .user, text: text)], status: "Thinking…")
+        }
         try c.persist()
+    }
+
+    /// Two turns: enough tool calls to group, an edit, a failure and a table.
+    private static func conversation() -> [AgentFeedItem] {
+        func tool(_ id: String, _ kind: String, _ title: String, _ subtitle: String? = nil, _ status: AgentFeedItem.ToolStatus = .completed, output: String? = nil) -> AgentFeedItem {
+            AgentFeedItem(id: id, kind: .tool, text: kind, title: title, subtitle: subtitle, toolStatus: status, output: output)
+        }
+        var edit = tool("t4", "edit_file", "Edit trellis.scad", "trellis.scad")
+        edit.diffPath = "trellis.scad"; edit.diffOld = "slats = 9;\ngap = 40;\n"; edit.diffNew = "slats = 12;\ngap = 40;\nwood = \"larch\";\n"
+        return [
+            AgentFeedItem(id: "u1", kind: .user, text: "Design a trellis for the shed's south wall. It's 2.4 m wide."),
+            AgentFeedItem(id: "th", kind: .thought, text: "The wall is 2400 mm. Twelve slats leave even gaps, and larch lasts outdoors without paint.", title: "Thinking"),
+            tool("t1", "read_file", "Read wall.md", "wall.md", output: "width: 2400\nheight: 1800"), tool("t2", "run_command", "ls plans", output: "wall.md\ntrellis.scad"),
+            tool("t3", "run_command", "openscad --check trellis.scad", nil, .failed, output: "ERROR: slats don't cover the wall\nline 1"), edit,
+            tool("t5", "run_command", "openscad --check trellis.scad", output: "OK, 12 slats"),
+            AgentFeedItem(id: "a1", kind: .assistant, text: "The trellis has **12 slats** of larch, 160 mm apart.\n\n| Part | Number | Length |\n|---|---|---|\n| Slat | 12 | 1800 mm |\n| Rail | 3 | 2400 mm |\n\nThe first version, with 9 slats, didn't cover the wall."),
+            AgentFeedItem(id: "u2", kind: .user, text: "Order the wood too."),
+            tool("t6", "run_command", "python3 order.py --wood larch --slats 12 --rails 3", output: (1...60).map { "line \($0): 1800 x 44 x 20 mm" }.joined(separator: "\n")),
+            AgentFeedItem(id: "a2", kind: .assistant, text: "Ordered. It arrives on Thursday, and I'll cut the slats then."),
+        ]
+    }
+    static func says(_ c: Coordinator, id: String, text: String, tool: Bool) -> String {
+        guard let session = c.state.sessions.first(where: { $0.title == trellis }) else { return "missing" }
+        let item = tool ? AgentFeedItem(id: id, kind: .tool, text: "run_command", title: text, toolStatus: .inProgress) : AgentFeedItem(id: id, kind: .assistant, text: text)
+        c.addToFixtureConversation(session.id, [item], status: tool ? "Running command…" : nil)
+        return "said"
+    }
+
+    /// The agent in the panel asks this, in place of what it asked before.
+    static func asks(_ c: Coordinator, _ request: String) -> String {
+        guard let session = c.state.sessions.first(where: { $0.title == trellis }), let request = FixtureAgentRequest(rawValue: request) else { return "missing" }
+        c.attention.removeAll { $0.sessionID == session.id }
+        c.askFixtureUser(session.id, request)
+        return "asked"
     }
 
     static func prompts(_ title: String) -> String {

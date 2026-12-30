@@ -20,6 +20,15 @@ public enum FeedMarkdown {
         case listItem(ordered: Bool, ordinal: Int, depth: Int, inlines: [Inline])
         case blockquote([Inline])
         case thematicBreak
+        case table(Table)
+    }
+
+    public struct Table: Equatable, Sendable {
+        public enum Alignment: Equatable, Sendable { case leading, center, trailing }
+        /// One for each column; every row has as many cells.
+        public var alignments: [Alignment]
+        public var header: [[Inline]]
+        public var rows: [[[Inline]]]
     }
 
     public enum Segment: Equatable, Sendable {
@@ -143,7 +152,23 @@ public enum FeedMarkdown {
                 continue
             }
 
-            // 7. Regular paragraph line
+            // 7. Table: a header row and, right under it, the row of dashes
+            if i + 1 < lines.count, let alignments = tableAlignments(lines[i + 1]), line.contains("|"), tableCells(line).count == alignments.count {
+                flushParagraph()
+                func row(_ line: String) -> [[Inline]] {
+                    let cells = tableCells(line)
+                    return alignments.indices.map { $0 < cells.count ? parseInlines(cells[$0]) : [] }
+                }
+                var table = Table(alignments: alignments, header: row(line), rows: [])
+                i += 2
+                while i < lines.count, lines[i].contains("|"), parseOpeningFence(lines[i]) == nil {
+                    table.rows.append(row(lines[i])); i += 1
+                }
+                currentBlocks.append(.table(table))
+                continue
+            }
+
+            // 8. Regular paragraph line
             paragraphBuffer.append(line)
             i += 1
         }
@@ -188,6 +213,28 @@ public enum FeedMarkdown {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.count >= minLength else { return false }
         return trimmed.allSatisfy { $0 == char }
+    }
+
+    /// The cells of a table's row. As in GitHub's Markdown, `|` separates cells also inside code, unless escaped.
+    private static func tableCells(_ line: String) -> [String] {
+        var cells = [""], escaped = false
+        for ch in line.trimmingCharacters(in: .whitespaces) {
+            if escaped { cells[cells.count - 1] += ch == "|" ? "|" : "\\" + String(ch); escaped = false }
+            else if ch == "\\" { escaped = true }
+            else if ch == "|" { cells.append("") }
+            else { cells[cells.count - 1].append(ch) }
+        }
+        if escaped { cells[cells.count - 1] += "\\" }
+        if cells.count > 1, cells[0].allSatisfy(\.isWhitespace) { cells.removeFirst() }
+        if cells.count > 1, cells[cells.count - 1].allSatisfy(\.isWhitespace) { cells.removeLast() }
+        return cells.map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "<br ?/?>", with: "\u{2028}", options: [.regularExpression, .caseInsensitive]) }
+    }
+    /// The columns, when this is the row of dashes under a table's header.
+    private static func tableAlignments(_ line: String) -> [Table.Alignment]? {
+        guard line.contains("-"), line.allSatisfy({ "|:- \t".contains($0) }), line.contains("|") else { return nil }
+        let cells = tableCells(line)
+        guard cells.allSatisfy({ $0.range(of: "^:?-+:?$", options: .regularExpression) != nil }) else { return nil }
+        return cells.map { $0.hasSuffix(":") ? ($0.hasPrefix(":") ? .center : .trailing) : .leading }
     }
 
     private static func isThematicBreak(_ trimmed: String) -> Bool {

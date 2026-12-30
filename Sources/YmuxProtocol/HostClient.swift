@@ -261,7 +261,15 @@ public actor HostClient {
     public func setOnSessionFeed(_ handler: (@Sendable (HostAPI.SessionFeedSnapshot) -> Void)?) { onSessionFeed = handler }
     /// Fetches a session's current structured native timeline (`session.feed`).
     public func sessionFeed(_ sessionID: String) async throws -> HostAPI.SessionFeedSnapshot {
-        try await call(.sessionFeed, HostAPI.SessionFeedRequest(sessionID: sessionID))
+        try await call(.sessionFeed, HostAPI.SessionFeedRequest(sessionID: sessionID, changes: supports(.sessionPanel) ? true : nil))
+    }
+    /// The end of an agent's conversation (`session.timeline`), or with `known` what changed since, once something does.
+    public func sessionTimeline(goalID: String, sessionID: String, known: HostAPI.SessionFeedSnapshot? = nil) async throws -> HostAPI.SessionFeedSnapshot {
+        try await call(.sessionTimeline, HostAPI.SessionTimelineRequest(goalID: goalID, sessionID: sessionID, stream: known?.stream, after: known?.revision, wait: known == nil ? nil : true), timeout: 40)
+    }
+    /// Moves an idle agent between its terminal and the panel (`session.setPanel`). Its program starts again on the way.
+    public func setSessionPanel(_ sessionID: String, _ panel: Bool, requestID: String = UUID().uuidString) async throws -> HostAPI.CommandResult {
+        try await call(.sessionSetPanel, HostAPI.SessionPanel(sessionID: sessionID, panel: panel, requestID: requestID), timeout: 90)
     }
     /// Interrupts a running session turn (`session.interrupt`).
     public func interruptSession(_ sessionID: String, requestID: String = UUID().uuidString) async throws -> HostAPI.CommandResult {
@@ -622,7 +630,7 @@ public actor HostClient {
         if let id = header.id { pending.removeValue(forKey: id)?.resume(returning: data); return }
         guard let event = header.event else { return }
         if terminalEvent(event, data) { return }
-        if event == HostAPI.Event.sessionFeed.rawValue {
+        if event == HostAPI.Event.sessionFeed.rawValue || event == HostAPI.Event.sessionFeedChanged.rawValue {
             if let snapshot = try? decoder.decode(HostEventEnvelope<HostAPI.SessionFeedSnapshot>.self, from: data).params {
                 onSessionFeed?(snapshot)
             }
@@ -715,7 +723,7 @@ public actor HostClient {
                 // Not the discussion the cache holds (the cleared event was missed): start from these.
                 managerThread = ManagerThread(sessionID: appended.sessionID, clears: appended.clears, entries: appended.entries.reversed(), before: nil, total: appended.entries.count)
             }
-        case .terminalOutput, .terminalEnded, .sessionFeed, nil: break  // out-of-band events never get here
+        case .terminalOutput, .terminalEnded, .sessionFeed, .sessionFeedChanged, nil: break  // out-of-band events never get here
         }
         revision = next; updatedAt = Date()
         changed()

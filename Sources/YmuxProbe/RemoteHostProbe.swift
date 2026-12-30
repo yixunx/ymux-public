@@ -160,15 +160,17 @@ extension Probe {
 final class EventTap: HostConnection, @unchecked Sendable {
     private let base: HostConnection
     private let lock = NSLock()
-    private var byName: [String: Int] = [:]
+    private var byName: [String: Int] = [:], sizes: [String: Int] = [:]
     init(_ base: HostConnection) { self.base = base }
     var counts: [String: Int] { lock.withLock { byName } }
+    /// What came of each event, in bytes.
+    var bytes: [String: Int] { lock.withLock { sizes } }
     var total: Int { lock.withLock { byName.values.reduce(0, +) } }
     func send(_ line: String) { base.send(line) }
     func receive() async -> String? {
         guard let line = await base.receive() else { return nil }
         if let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let name = object["event"] as? String {
-            lock.withLock { byName[name, default: 0] += 1 }
+            lock.withLock { byName[name, default: 0] += 1; sizes[name, default: 0] += line.utf8.count }
         }
         return line
     }

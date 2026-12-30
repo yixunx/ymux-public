@@ -55,6 +55,7 @@ struct PhoneApprovalCard: View {
         .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("phone-approval-" + approval.id)
+        .onAppear { for question in questions where typed[question.id] == nil { typed[question.id] = question.prefill } }
     }
 
     private var icon: String {
@@ -205,11 +206,11 @@ struct PhoneApprovalCard: View {
                let preview = question.choices[index].preview {
                 RequestText(preview, mono: true)
             }
-            if approval.inTerminal != true {
+            if approval.inTerminal != true, question.onlyChoices != true {
                 let text = Binding(get: { typed[question.id] ?? "" }, set: { typed[question.id] = $0 })
-                let prompt = question.choices.isEmpty ? "Your answer" : "Another answer"
+                let prompt = question.placeholder ?? (question.choices.isEmpty ? "Your answer" : "Another answer")
                 Group {
-                    if question.secret { SecureField(prompt, text: text) } else { TextField(prompt, text: text, axis: .vertical).lineLimit(1...4) }
+                    if question.secret { SecureField(prompt, text: text) } else { TextField(prompt, text: text, axis: .vertical).lineLimit(1...(question.prefill == nil ? 4 : 12)) }
                 }
                 .textFieldStyle(.roundedBorder).disabled(busy).accessibilityIdentifier("phone-approval-own-answer")
             }

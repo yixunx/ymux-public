@@ -92,6 +92,15 @@ struct ModelSettings: View {
             } header: { Text("Default").id("defaultModel") }
             Section {
                 ProviderSwitcher(selection: $selection.modelProvider, count: { all[$0]?.count ?? 0 })
+                if provider.canUsePanel {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Picker("New \(provider.title) agents open in", selection: Binding(get: { model.view.state.settings.opensInPanel(provider) }, set: { model.state.settings.setOpensInPanel(provider, $0); model.saveUI() })) {
+                            Text("Terminal").tag(false); Text("Panel").tag(true)
+                        }.pickerStyle(.segmented).fixedSize().accessibilityIdentifier("panel-default-" + provider.rawValue)
+                        Text("The panel shows the conversation as it does for Antigravity\(provider == .codex ? "" : ", and \(provider.title) runs without its terminal"). Switch any agent from its ••• menu.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 HStack(spacing: 8) {
                     HStack(spacing: 5) {
                         Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary).accessibilityHidden(true)

@@ -147,7 +147,11 @@ import Combine
     /// Where sessions' terminal processes run: the Mac app's `TerminalPool`, or a
     /// headless host's `PTYTerminalBackend` (see `TerminalBackend`). Without one,
     /// Claude sessions can't start.
-    public var terminals: TerminalBackend?
+    public var terminals: TerminalBackend? {
+        get { agentRuns }
+        set { agentRuns = newValue.map { AgentRuns(terminals: $0, model: self) } }
+    }
+    private var agentRuns: AgentRuns?
     /// A server host (`ymuxd`) marks ymux-managed folders trusted for Claude and Codex
     /// right before it starts an agent there (FolderTrust, docs/ymuxd.md). The Mac never does.
     public var trustsManagedFolders = false
@@ -193,6 +197,8 @@ import Combine
     public var cleansLegacyAgyConfig = false
     var agyLegacyCleaned = false
     var agyACPSessions: [String: AgyACPSession] = [:]
+    /// Timelines of Claude Code, Codex and Pi agents whose panel was opened (SessionFeed.swift).
+    var sessionFeeds: [String: SessionFeed] = [:]
     var agyConnecting: [String: Task<AgyACPSession, Error>] = [:]
     var agySessionRules: [String: [AgyApprovalRule]] = [:]
     var agyAllowRulesCache = AgyAllowRulesCache()
@@ -879,6 +885,9 @@ import Combine
             s.sideChatGoalID = sideChatGoalID; s.sideChatOrientation = sideChatOrientation(goal)
         }
         s.parentID = parent; s.coordinatorGoalID = coordinatorGoalID; s.coordinatorGeneration = coordinatorGeneration
+        // A lead that takes over shows as the one before it did.
+        let former = state.goals?.first { $0.id == coordinatorGoalID }.flatMap { goal in state.sessions.first { $0.id == goal.managerID && $0.coordinatorGoalID == goal.id && $0.provider == s.provider } }
+        s.headless = former.map { $0.headless } ?? (state.settings.opensInPanel(s.provider) ? true : nil)
         s.x = 200 + Double(state.sessions.count % 3) * 300; s.y = manager ? 120 : 340 + Double(state.sessions.count / 3) * 190
         s.activity = "Creating"; state.sessions.append(s); tellClients(.sessionCreated(s.id, select: select))
         try persist("session.requested")
@@ -1388,6 +1397,7 @@ import Combine
         }
         let tid = string(p["threadId"])
         guard let i = sessionIndex(thread: tid) else { return }
+        if state.sessions[i].provider == .codex { noteCodexFeed(state.sessions[i].id, method, p) }
         if ["turn/started", "turn/completed", "item/started", "item/completed"].contains(method) {
             startAskedCatchUp(state.sessions[i].id, again: method == "turn/started")
             if method.hasPrefix("turn/") { noteAskedProgress(i, turn: string(object(p["turn"])["id"]), complete: method == "turn/completed") }
@@ -1541,6 +1551,7 @@ import Combine
         }
     }
     public func answer(_ request: Attention, response: Object) async throws {
+        if request.method == Attention.piDialog || request.method == Attention.folderTrust { try await answerHeadless(request, response: response); return }
         guard !request.method.hasPrefix("pi/") else { throw YmuxError.message("Answer in the agent's terminal") }
         if request.method.hasPrefix("claude/") { try await answerClaudeDialog(request, response: response); return }
         if request.method == Attention.agyApproval {

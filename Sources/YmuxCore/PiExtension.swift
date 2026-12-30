@@ -196,7 +196,8 @@ extension TerminalCLITransport {
       pi.on('session_compact', async () => { await request('context', {threadId: threadId(), compacted: true}); });
       pi.on('tool_execution_start', async event => { runningTools.set(event.toolCallId, event.toolName); });
       pi.on('tool_execution_end', async (event, c) => { if (c.signal?.aborted) aborted = true; runningTools.delete(event.toolCallId); });
-      pi.on('ui_prompt_start', async event => { dialogs.push(await dialogStart(event.kind, event.title)); });
+      // Without a terminal ymux shows the dialog itself, from Pi's own request for it.
+      pi.on('ui_prompt_start', async event => { if (ctx?.mode !== 'rpc') dialogs.push(await dialogStart(event.kind, event.title)); });
       pi.on('ui_prompt_end', async () => { await dialogEnd(dialogs.pop()); });
       async function poll() {
         if (polling || !ctx) return;

@@ -1,0 +1,178 @@
+import XCTest
+import YmuxProtocol
+@testable import YmuxCore
+
+/// Agents in the panel on another host: what changed in a feed instead of all of it, the switch, the default, and the phone's view.
+@MainActor final class PanelFeedTests: XCTestCase {
+    private func item(_ id: Int, _ text: String = "") -> AgentFeedItem { AgentFeedItem(id: "i\(id)", kind: .assistant, text: text, timestamp: Date(timeIntervalSince1970: Double(id))) }
+    private func wait(_ what: String = "condition", _ condition: @escaping () async throws -> Bool) async throws {
+        for _ in 0..<500 { if try await condition() { return }; try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTFail("Timed out: " + what)
+    }
+
+    /// Whatever happens to a feed, a client that follows its changes has the same.
+    func testChangesAddUpToTheFeed() throws {
+        var random = SystemRandomNumberGenerator(), full = 0, changes = 0
+        for _ in 0..<60 {
+            let log = HostFeedLog(), mac = LiveOutput()
+            var state = AgentFeedState(), next = 0, phone: HostAPI.SessionFeedSnapshot?
+            _ = mac.applyRemoteFeed(log.whole("s", state), epoch: 1)
+            for step in 0..<80 {
+                switch Int.random(in: 0..<20, using: &random) {
+                case 0: state.items = []
+                case 1: state.items.shuffle(using: &random)
+                case 2...4: state.items.removeFirst(min(state.items.count, 2))
+                case 5...10 where !state.items.isEmpty: state.items[Int.random(in: 0..<state.items.count, using: &random)].text += "x"
+                case 11: state.activeStatus = "Step \(step)"
+                default: for _ in 0..<Int.random(in: 1...3, using: &random) { next += 1; state.items.append(item(next)) }
+                }
+                state.revision += 1
+                let change = log.note("s", state)
+                if change.base == nil { full += 1 } else { changes += 1 }
+                XCTAssertTrue(mac.applyRemoteFeed(change, epoch: 1))
+                XCTAssertEqual(mac.feedState(for: "s"), state)
+                // The phone asks now and then, and has the last few.
+                guard Bool.random(using: &random) else { continue }
+                var answer = log.recent("s", state, window: 6, stream: phone?.stream, after: phone?.revision)
+                answer.items = try XCTUnwrap(answer.items(changing: phone?.items ?? [])); answer.base = nil
+                XCTAssertEqual(answer.items, Array(state.items.suffix(6))); XCTAssertEqual(answer.earlier ?? 0, max(0, state.items.count - 6))
+                phone = answer
+            }
+        }
+        XCTAssertGreaterThan(changes, full * 3, "Most of it goes as changes")
+    }
+    func testAChangeOfSomethingElseIsRefused() {
+        let live = LiveOutput(), log = HostFeedLog()
+        var state = AgentFeedState(revision: 1, items: [item(1)]); live.applyRemoteFeed(log.whole("s", state), epoch: 1)
+        state.revision = 2; state.items.append(item(2)); let missed = log.note("s", state)
+        state.revision = 3; state.items.append(item(3)); let change = log.note("s", state)
+        XCTAssertFalse(live.applyRemoteFeed(change, epoch: 1), "It missed one"); XCTAssertEqual(live.feedState(for: "s").items.count, 1)
+        XCTAssertFalse(live.applyRemoteFeed(missed, epoch: 2), "Another connection")
+        XCTAssertTrue(live.applyRemoteFeed(missed, epoch: 1)); XCTAssertTrue(live.applyRemoteFeed(change, epoch: 1)); XCTAssertEqual(live.feedState(for: "s"), state)
+        XCTAssertTrue(live.applyRemoteFeed(missed, epoch: 1), "Old news"); XCTAssertEqual(live.feedState(for: "s"), state)
+    }
+
+    @MainActor private struct Hosted { let f: HibernationFixture, service: HostService, remote: RemoteHost; var c: Coordinator { f.c } }
+    private func hosted(withholding: Set<String> = []) async throws -> Hosted {
+        let f = try HibernationFixture(), service = HostService(model: f.c, hostName: "remote-box", ymuxVersion: "test")
+        service.withheldFeatures = withholding
+        let remote = RemoteHost(config: RemoteHostConfig(id: "r1", name: "remote-box", command: "fixture"), cacheDirectory: nil, baseSettings: { Settings() }, connector: { _ in
+            let pipe = MemoryPipe()
+            Task { @MainActor in service.serve(pipe.host, caller: .human(via: "test")) }
+            return RemoteLink(connection: pipe.client, stop: { pipe.client.close() })
+        })
+        addTeardownBlock { @MainActor in remote.stop(); f.c.claudeTransport?.stop(); f.tearDown() }
+        remote.start()
+        try await wait("connected") { remote.link == .connected && remote.view.session(f.worker) != nil }
+        return Hosted(f: f, service: service, remote: remote)
+    }
+    /// The worker in the panel, with a feed as its CLI's events would make it.
+    private func openPanel(_ h: Hosted) -> SessionFeed {
+        let id = h.f.worker, at = h.f.index(id)
+        h.c.state.sessions[at].headless = true
+        let feed = SessionFeed(sessionID: id, threadID: h.c.state.sessions[at].threadID); h.c.sessionFeeds[id] = feed
+        h.c.feed(id) { $0.upsert(AgentFeedItem(id: "u", kind: .user, text: "Build the fence")) }
+        return feed
+    }
+
+    /// Times lose their last digits on the way.
+    private func same(_ h: Hosted, _ id: String) -> Bool {
+        let there = h.remote.liveOutput.feedState(for: id), here = h.c.liveOutput.feedState(for: id)
+        return there.revision == here.revision && there.activeStatus == here.activeStatus && there.items.map(\.id) == here.items.map(\.id) && there.items.map(\.text) == here.items.map(\.text)
+    }
+    func testAMacFollowsARemoteAgentInThePanel() async throws {
+        let h = try await hosted(), id = h.f.worker; _ = openPanel(h)
+        // Usually read before the host published its first item, which then comes as a change.
+        await h.remote.loadSessionFeed(id)
+        try await wait("the first item") { h.remote.liveOutput.feed(for: id).map(\.text) == ["Build the fence"] }
+        try await wait("the mode") { h.remote.view.session(id)?.usesNativeFeed == true }
+        for word in 1...40 { h.c.feed(id) { $0.stream("word\(word) ", id: "a", kind: .assistant) }; try await Task.sleep(nanoseconds: 5_000_000) }
+        try await wait("streamed text") { h.remote.liveOutput.feed(for: id).last?.text.hasSuffix("word40 ") == true }
+        XCTAssertTrue(same(h, id))
+        // Asking again while text streams doesn't lose or repeat any.
+        for word in 41...80 {
+            h.c.feed(id) { $0.stream("word\(word) ", id: "a", kind: .assistant) }
+            if word % 4 == 0 { Task { await h.remote.loadSessionFeed(id) } }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        try await wait("all of it") { h.c.liveOutput.feed(for: id).last?.text.hasSuffix("word80 ") == true && self.same(h, id) }
+        XCTAssertEqual(h.remote.liveOutput.feed(for: id).last?.text, (1...80).map { "word\($0) " }.joined())
+    }
+    func testAnOlderHostKeepsItsTerminals() async throws {
+        let h = try await hosted(withholding: [HostAPI.Feature.sessionPanel.rawValue]), id = h.f.worker
+        XCTAssertEqual(h.remote.headlessBlocker(id), "Update ymux on remote-box to use the panel for this agent.")
+        do { try await h.remote.setHeadless(id, true); XCTFail() } catch {}
+        // Its feeds still come whole.
+        _ = openPanel(h); await h.remote.loadSessionFeed(id)
+        h.c.feed(id) { $0.stream("Hello", id: "a", kind: .assistant) }
+        try await wait("whole feed") { h.remote.liveOutput.feed(for: id).count == 2 }
+    }
+    func testSwitchingARemoteAgent() async throws {
+        let h = try await hosted(), id = h.f.worker, at = h.f.index(id)
+        h.c.state.sessions[at].modelChoice = ModelChoice(provider: .codex, model: "gpt", effort: "low")
+        try await wait("provider") { h.remote.view.session(id)?.provider == .codex }
+        XCTAssertNil(h.remote.headlessBlocker(id))
+        try await h.remote.setHeadless(id, true)
+        XCTAssertEqual(h.c.state.sessions[at].headless, true)
+        try await wait("shown") { h.remote.view.session(id)?.usesNativeFeed == true }
+        // Its terminal isn't attached any more.
+        XCTAssertFalse(h.c.state.sessions[at].canAttachTerminal)
+        try await h.remote.setHeadless(id, false)
+        try await wait("back") { h.remote.view.session(id)?.usesNativeFeed == false }
+        h.c.state.sessions[at].modelChoice = ModelChoice(provider: .claude, model: "opus", effort: "low"); h.c.state.sessions[at].activeTurn = "t"
+        do { try await h.remote.setHeadless(id, true); XCTFail("It works") } catch { XCTAssertTrue(error.localizedDescription.contains("wait for it to finish"), error.localizedDescription) }
+    }
+
+    func testTheDefaultForNewAgents() throws {
+        var settings = Settings(); XCTAssertFalse(AgentProvider.allCases.contains { settings.opensInPanel($0) })
+        settings.setOpensInPanel(.claude, true); settings.setOpensInPanel(.pi, true); settings.setOpensInPanel(.agy, true)
+        XCTAssertEqual(settings.panelProviders, [.claude, .pi]); XCTAssertTrue(settings.opensInPanel(.claude)); XCTAssertFalse(settings.opensInPanel(.codex))
+        // A remote host does as the Mac says, whatever it had itself.
+        let wire = HostWorkspaceMapping.modelSettings(settings.modelsForRemoteHosts)
+        let sent = try JSONDecoder().decode(HostAPI.ModelSettings.self, from: JSONEncoder().encode(wire))
+        var host = Settings(); host.panelProviders = [.codex]; host.clientModels = HostWorkspaceMapping.modelSettings(sent)
+        XCTAssertTrue(host.opensInPanel(.pi)); XCTAssertFalse(host.opensInPanel(.codex))
+        settings.setOpensInPanel(.claude, false); settings.setOpensInPanel(.pi, false); XCTAssertNil(settings.panelProviders)
+        host.clientModels = settings.modelsForRemoteHosts; XCTAssertFalse(host.opensInPanel(.codex))
+    }
+
+    /// A goal's new lead shows as the one before it did, whatever new agents do by default.
+    func testANewLeadShowsAsTheOneBefore() async throws {
+        for panel in [false, true] {
+            let f = try HibernationFixture(), c = f.c
+            defer { c.claudeTransport?.stop(); f.tearDown() }
+            c.state.settings.setOpensInPanel(.claude, !panel)
+            c.state.sessions[f.index(f.lead)].headless = panel ? true : nil
+            try c.startNewLead(insteadOf: f.lead)
+            await f.ticking("a new lead") { c.goalOwner(c.state.goals![0]).map { $0.id != f.lead } == true }
+            let lead = try XCTUnwrap(c.goalOwner(c.state.goals![0]))
+            XCTAssertEqual(lead.headless == true, panel); XCTAssertEqual(lead.usesNativeFeed, panel)
+        }
+    }
+
+    func testThePhoneFollowsTheConversation() async throws {
+        let h = try await hosted(), id = h.f.worker, goal = h.f.goal; h.service.timelineWait = 1
+        let pipe = MemoryPipe(); h.service.serve(pipe.host, caller: .human(via: "phone"))
+        let phone = HostClient(timeout: 10); try await phone.connect(pipe.client)
+        defer { pipe.client.close() }
+        do { _ = try await phone.sessionTimeline(goalID: goal, sessionID: id); XCTFail("It has a terminal") } catch { XCTAssertTrue("\(error)".contains("terminal"), "\(error)") }
+        _ = openPanel(h)
+        for n in 0..<100 { h.c.feed(id) { $0.upsert(AgentFeedItem(id: "t\(n)", kind: .tool, text: "run_command", title: "ls", output: String(repeating: "x", count: 5000))) } }
+        try await wait("feed") { h.c.liveOutput.feed(for: id).count == 101 }
+        var known = try await phone.sessionTimeline(goalID: goal, sessionID: id)
+        XCTAssertEqual(known.items.count, HostService.timelineWindow); XCTAssertEqual(known.earlier, 21); XCTAssertNil(known.base)
+        XCTAssertEqual(known.items.last?.output?.count, 1501); XCTAssertEqual(known.items.last?.outputTruncated, true)
+        // Nothing new: it waits, then says so. Other requests don't wait for it.
+        let start = Date(); async let quiet = phone.sessionTimeline(goalID: goal, sessionID: id, known: known)
+        try await phone.loadChoices(); XCTAssertLessThan(Date().timeIntervalSince(start), 0.8)
+        let same = try await quiet; XCTAssertEqual(same.items, []); XCTAssertEqual(same.base, known.revision); XCTAssertGreaterThan(Date().timeIntervalSince(start), 0.9)
+        // Something new comes at once, and only that.
+        h.service.timelineWait = 20
+        async let news = phone.sessionTimeline(goalID: goal, sessionID: id, known: known)
+        try await Task.sleep(nanoseconds: 200_000_000); h.c.feed(id) { $0.stream("Done.", id: "a", kind: .assistant) }
+        let change = try await news; XCTAssertEqual(change.items.map(\.text), ["Done."]); XCTAssertEqual(change.activeStatus, "Responding…")
+        known.items = try XCTUnwrap(change.items(changing: known.items)); XCTAssertEqual(known.items.count, HostService.timelineWindow); XCTAssertEqual(known.items.last?.text, "Done.")
+        let agents = try XCTUnwrap(h.service.goalsList().goals.first { $0.id == goal }?.agents)
+        XCTAssertEqual(agents.first { $0.id == id }?.panel, true)
+    }
+}

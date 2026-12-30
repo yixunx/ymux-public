@@ -31,6 +31,11 @@ public struct AgentRequestCard {
         public var choices: [Choice]
         public var multiple: Bool
         public var secret: Bool
+        /// Only one of `choices` can be the answer.
+        public var onlyChoices = false
+        /// What the answer field says while it's empty, and what it starts with.
+        public var placeholder: String?
+        public var prefill: String?
     }
     /// A file the agent wants to change. `diff` has a `+`, `-` or space before each line.
     public struct Change {
@@ -84,15 +89,20 @@ public extension Attention {
     static let agyApproval = "agy/requestPermission"
     /// Questions Codex asked without waiting (`AskedQuestions`).
     static let codexAsked = "codex/askedQuestions"
+    /// A dialog of a Pi extension, asked over Pi's own protocol (`HeadlessPi`).
+    static let piDialog = "pi/dialog"
+    /// Claude Code ignores what the folder's settings allow until the user trusts it (`HeadlessClaude`).
+    static let folderTrust = "claude/folderTrust"
 
     /// Whether the agent stands still until it's answered. What ymux does with an idle agent (hands it messages, archives
     /// it, replaces it) waits only for these; the user sees both kinds in the same places.
-    var holdsAgent: Bool { method != Self.codexAsked }
+    var holdsAgent: Bool { method != Self.codexAsked && method != Self.folderTrust }
 
     /// The request as a card; nil when ymux knows too little to show one, or the agent's terminal is the only place for it.
     var card: AgentRequestCard? {
         switch method {
-        case Self.agyApproval: return AgentRequestCard(normalized: params, title: title)
+        case Self.agyApproval, Self.folderTrust: return AgentRequestCard(normalized: params, title: title)
+        case Self.piDialog: return AgentRequestCard(piDialog: params)
         case "claude/requestApproval", "claude/requestUserInput":
             guard params["toolTitle"] is String else { return nil }
             return AgentRequestCard(normalized: params, title: title)
@@ -145,6 +155,42 @@ extension AgentRequestCard {
             return id.isEmpty || label.isEmpty ? nil : Option(id: id, label: label, style: style.isEmpty ? "secondary" : style, note: row["note"] as? String)
         }
         if options.isEmpty { options = [Option(id: "allow_once", label: "Allow once", style: "primary"), Option(id: "deny", label: "Deny", style: "destructive")] }
+    }
+}
+
+// MARK: - Pi: `extension_ui_request`s of its RPC mode
+
+extension AgentRequestCard {
+    private static let piAnswer = "answer"
+    init?(piDialog p: Object) {
+        let method = string(p["method"]), title = string(p["title"])
+        func question(_ choices: [String], onlyChoices: Bool) -> Question {
+            Question(id: Self.piAnswer, header: "", text: title, choices: choices.map { .init(label: $0, detail: "", preview: nil) }, multiple: false, secret: false,
+                     onlyChoices: onlyChoices, placeholder: p["placeholder"] as? String, prefill: p["prefill"] as? String)
+        }
+        switch method {
+        case "confirm":
+            self.init(title: title.isEmpty ? "Confirm" : title)
+            detail = (p["message"] as? String).flatMap { $0.isEmpty ? nil : Self.clip($0, 8000) }
+            options = [Option(id: "yes", label: "Yes", style: "primary"), Option(id: "no", label: "No", style: "destructive")]
+            return
+        case "select": self.init(title: "Question", kind: "question"); questions = [question(p["options"] as? [String] ?? [], onlyChoices: true)]
+        case "input", "editor": self.init(title: "Question", kind: "question"); questions = [question([], onlyChoices: false)]
+        default: return nil
+        }
+        options = [Option(id: Self.dismiss, label: "Dismiss", note: "Closes this without an answer.")]
+    }
+    /// The user's answer as Pi takes it.
+    static func piResponse(_ response: Object, to p: Object) throws -> Object {
+        switch string(response["decision"]) {
+        case "yes", "no": return ["confirmed": string(response["decision"]) == "yes"]
+        case Self.dismiss: return ["cancelled": true]
+        case "": break
+        default: throw YmuxError.message("Unknown answer")
+        }
+        guard let value = (object(object(response["answers"])[Self.piAnswer])["answers"] as? [String])?.first, !value.isEmpty else { throw YmuxError.message("Answer the question first") }
+        if let choices = p["options"] as? [String], !choices.contains(value) { throw YmuxError.message("Choose one of the listed answers") }
+        return ["value": value]
     }
 }
 

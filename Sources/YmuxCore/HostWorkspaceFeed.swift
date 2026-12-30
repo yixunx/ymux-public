@@ -15,6 +15,9 @@ import Combine
     private var subscribers: [ObjectIdentifier: HostOutbox] = [:]
     var subscriberCount: Int { subscribers.count }
     private var observation: AnyCancellable?
+    let feedLog = HostFeedLog()
+    /// Clients that take changes of a feed, and of which agents; the others get every feed whole.
+    private var feedReaders: [ObjectIdentifier: Set<String>] = [:]
     // What the last batch (or the baseline) sent.
     private var goals: [String: Goal] = [:]
     private var sessions: [String: HostAPI.WorkspaceSession] = [:]
@@ -105,8 +108,9 @@ import Combine
         subscribers[key] = outbox
     }
     func unsubscribe(_ outbox: HostOutbox) {
+        feedReaders[ObjectIdentifier(outbox)] = nil
         guard subscribers.removeValue(forKey: ObjectIdentifier(outbox)) != nil, subscribers.isEmpty else { return }
-        observation = nil; model.liveOutput.onFeedChange = nil; goals = [:]; sessions = [:]; ledgerMarks = [:]; editedEntries = [:]
+        observation = nil; goals = [:]; sessions = [:]; ledgerMarks = [:]; editedEntries = [:]
     }
     /// The coordinator's hook for in-place discussion edits, while a v2 client listens.
     var observing: Bool { observation != nil }
@@ -115,13 +119,25 @@ import Combine
     private func startObserving() {
         record(current())
         observation = model.objectWillChange.sink { [weak self] _ in self?.changed() }
+        followFeeds()
+    }
+    /// Keeps `feedLog` current from the first client that reads a feed on.
+    func followFeeds() {
+        guard model.liveOutput.onFeedChange == nil else { return }
         model.liveOutput.onFeedChange = { [weak self] sessionID, state in
-            self?.send(HostEventMessage(
-                event: HostAPI.Event.sessionFeed.rawValue,
-                params: HostAPI.SessionFeedSnapshot(sessionID: sessionID, revision: state.revision, items: state.items, steps: state.steps.isEmpty ? nil : state.steps, activeStatus: state.activeStatus)
-            ))
+            guard let self else { return }
+            let change = self.feedLog.note(sessionID, state)
+            for (key, outbox) in self.subscribers {
+                guard let asked = self.feedReaders[key] else {
+                    outbox.enqueue(HostEventMessage(event: HostAPI.Event.sessionFeed.rawValue, params: HostAPI.SessionFeedSnapshot(
+                        sessionID: sessionID, revision: state.revision, items: state.items, steps: state.steps.isEmpty ? nil : state.steps, activeStatus: state.activeStatus)))
+                    continue
+                }
+                if asked.contains(sessionID) { outbox.enqueue(HostEventMessage(event: HostAPI.Event.sessionFeedChanged.rawValue, params: change)) }
+            }
         }
     }
+    func readsChanges(_ outbox: HostOutbox, of sessionID: String) { feedReaders[ObjectIdentifier(outbox), default: []].insert(sessionID) }
 
     private struct Current {
         var goals: [Goal]; var sessions: [HostAPI.WorkspaceSession]; var host: HostAPI.HostStatus; var settings: HostAPI.WorkspaceSettings

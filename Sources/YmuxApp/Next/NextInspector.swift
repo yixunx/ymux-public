@@ -93,7 +93,7 @@ struct NextAgentInspector: View {
     private func showsNativeFeed(_ s: Session) -> Bool {
         !s.isNewManagerConversation
             && !s.isHistoryOnly
-            && s.provider.usesNativeFeed
+            && s.usesNativeFeed
             && !(s.isHibernated && !workspaceView.isOnFinishedGoal(s))
     }
     /// Reopening only restarts the terminal's client: the conversation and a running turn
@@ -117,7 +117,7 @@ struct NextAgentInspector: View {
             placeholder("Saved history", "This conversation is kept for reference and can't be resumed.") {
                 Button("Open saved history") { do { NSWorkspace.shared.open(try model.savedHistoryDirectory(s.id)) } catch { model.ui.errorMessage = error.localizedDescription } }
             }
-        } else if s.provider.usesNativeFeed {
+        } else if s.usesNativeFeed {
             if s.isHibernated, !workspaceView.isOnFinishedGoal(s) {
                 hibernated(s)
             } else {
@@ -371,6 +371,7 @@ struct NextAgentInspector: View {
                 model.ui.perform { try await model.openInNativeTUI(s.id) }
             }.disabled(busy)
         }
+        PanelSwitch(model: model, session: s)
         if terminals.views[s.id] != nil {
             Button("Detach terminal") { terminals.detach(s.id) }.disabled(!AgentActions.canDetach(terminals, s))
         }

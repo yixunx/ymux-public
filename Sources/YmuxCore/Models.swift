@@ -102,6 +102,10 @@ public struct Session: Codable, Identifiable, Equatable {
     var claudeInputOffer: ClaudeInputOffer?
     public var manager = false
     public var standalone: Bool? = false
+    /// Runs without a terminal: its CLI talks to ymux over its own protocol and the panel shows it (HeadlessAgents.swift).
+    public var headless: Bool?
+    /// Shown in the panel instead of a terminal.
+    public var usesNativeFeed: Bool { provider.usesNativeFeed || headless == true }
     public var isStandalone: Bool { standalone == true }
     /// The sidebar's goal-free quick chat: a standalone session that can hand off to the goal manager.
     public var quickChat: Bool?
@@ -120,7 +124,7 @@ public struct Session: Codable, Identifiable, Equatable {
     public var sideChatOrientation: String?
     /// A discussion note the side chat drafted, waiting for the user to post or discard.
     public var sideChatDraft: String?
-    public var canAttachTerminal: Bool { !isHistoryOnly && !threadID.isEmpty && !provider.usesNativeFeed && (provider.terminalHosted || isStandalone || handoffContext != nil || activeTurn != nil || !lastOutcome.isEmpty || !latestOutput.isEmpty) }
+    public var canAttachTerminal: Bool { !isHistoryOnly && !threadID.isEmpty && !usesNativeFeed && (provider.terminalHosted || isStandalone || handoffContext != nil || activeTurn != nil || !lastOutcome.isEmpty || !latestOutput.isEmpty) }
     public var goalID: String?
     public var coordinatorGoalID: String?
     public var coordinatorGeneration: Int?
@@ -206,6 +210,10 @@ public struct Settings: Codable, Equatable {
     public var piExecutable: String?
     public var agyExecutable: String?
     public var claudeExecutable: String?
+    /// The providers whose new agents open in the panel instead of their terminal (Settings → Models). Read `opensInPanel`.
+    public var panelProviders: [AgentProvider]?
+    /// Folders the user chose not to trust for Claude Code in the panel, so it isn't asked at each start.
+    public var declinedFolderTrust: [String]?
     /// Persistent Antigravity ACP auto-approval rules (instant hot-apply + optional settings.json sync).
     public var agyApprovalRules: [AgyApprovalRule]?
     /// Automatically approve Antigravity ACP tool calls in non-read-only sessions

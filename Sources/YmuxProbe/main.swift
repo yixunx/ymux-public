@@ -34,6 +34,11 @@ import YmuxCore
             if CommandLine.arguments.contains("--manager-inbox-live") { try await managerInboxProbe(live: true); return }
             if CommandLine.arguments.contains("--manager-discussion") { try await managerDiscussionProbe(); return }
             if CommandLine.arguments.contains("--headless-codex") { try await headlessCodexProbe(); return }
+            if CommandLine.arguments.contains("--headless-requests") { try await headlessRequestsProbe(); return }
+            if CommandLine.arguments.contains("--panel-host") { try await panelHost(); return }
+            if CommandLine.arguments.contains("--remote-panel") { try await remotePanelProbe(); return }
+            if CommandLine.arguments.contains("--session-feed") { try await sessionFeedProbe(); return }
+            if CommandLine.arguments.contains("--session-feed-fixture") { try await sessionFeedFixture(); return }
             if CommandLine.arguments.contains("--native-approvals") { try await nativeApprovalsProbe(); return }
             if CommandLine.arguments.contains("--remote-host") { try await remoteHostProbe(); return }
             if CommandLine.arguments.contains("--goal-move-fixture") { try goalMoveFixture(); return }

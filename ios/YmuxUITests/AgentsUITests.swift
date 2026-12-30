@@ -100,6 +100,98 @@ final class AgentsUITests: FixtureUITestCase {
         shot("a08_hibernated_" + look)
     }
 
+    /// An agent in the Mac's panel has its conversation on the phone: what it did, folded as on the Mac, and what's new as it comes.
+    func testAnAgentsConversation() throws {
+        openGoal()
+        element("goalAgents").tap()
+        XCTAssertTrue(agent("Trellis builder").waitForExistence(timeout: 10))
+        XCTAssertTrue(agent("Trellis builder").label.contains("Conversation"), agent("Trellis builder").label)
+        shot("c01_list_" + look)
+        agent("Trellis builder").tap()
+        XCTAssertTrue(says("It arrives on Thursday"))
+        XCTAssertTrue(element("agentSteps").exists)
+        XCTAssertFalse(element("agentNote").exists)
+        shot("c02_conversation_" + look)
+        app.swipeDown()
+        let group = app.buttons["agentWorkGroup"].firstMatch
+        for _ in 0..<4 where !group.isHittable { app.swipeDown() }
+        XCTAssertTrue(app.descendants(matching: .any)["markdownTable"].exists)
+        shot("c03_earlier_turn_" + look)
+        let header = group.frame.minY
+        group.tap()
+        XCTAssertEqual(group.frame.minY, header, accuracy: 2, "what's tapped stays in place")
+        let failed = app.buttons.matching(identifier: "agentWork").matching(NSPredicate(format: "label CONTAINS 'Failed'")).firstMatch
+        XCTAssertTrue(failed.waitForExistence(timeout: 5))
+        failed.tap()
+        XCTAssertTrue(says("line 1"), "its output")
+        shot("c04_opened_" + look)
+
+        // Scrolled up, what's new doesn't move the page.
+        let place = failed.frame.minY
+        XCTAssertEqual(call("/agent-says", ["id": "n1", "text": "The saw is ready."]), "said")
+        XCTAssertTrue(app.staticTexts["The saw is ready."].waitForExistence(timeout: 10))
+        XCTAssertEqual(failed.frame.minY, place, accuracy: 2)
+        for _ in 0..<6 where !app.staticTexts["The saw is ready."].isHittable { app.swipeUp() }
+        // At the end, it follows.
+        app.swipeUp()
+        for n in 1...8 { call("/agent-says", ["id": "m\(n)", "text": "Slat \(n) of 12 is cut.\n\nIt fits the frame."]) }
+        until(10) { self.app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Slat 8 of 12'")).firstMatch.isHittable }
+        shot("c05_follows_" + look)
+    }
+
+    func testWritingToAnAgentInItsConversation() throws {
+        openGoal()
+        element("goalAgents").tap()
+        agent("Trellis builder").tap()
+        XCTAssertTrue(says("It arrives on Thursday"))
+        let field = element("agentPrompt")
+        field.tap(); field.typeText("Cut them today")
+        XCTAssertFalse(element("agentNote").exists, "it's idle")
+        shot("c06_typing_" + look)
+        app.buttons["agentSend"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "agentUser").matching(NSPredicate(format: "label CONTAINS 'Cut them today'")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(received("Trellis builder").last, "Cut them today")
+        XCTAssertTrue(element("agentWorking").waitForExistence(timeout: 5))
+        shot("c07_working_" + look)
+        field.tap(); field.typeText("and sand them")
+        XCTAssertTrue(element("agentNote").waitForExistence(timeout: 5))
+        XCTAssertTrue(element("agentNote").label.contains("during this turn"), element("agentNote").label)
+    }
+
+    /// What it asks is above the box, with only the ways to answer that it takes.
+    func testAnAgentAsksInItsConversation() throws {
+        openGoal()
+        element("goalAgents").tap()
+        agent("Trellis builder").tap()
+        XCTAssertTrue(says("It arrives on Thursday"))
+        XCTAssertEqual(call("/agent-asks", ["request": "piSelect"]), "asked")
+        XCTAssertTrue(app.staticTexts["Which saw should I use?"].waitForExistence(timeout: 10))
+        let own = element("phone-approval-own-answer")
+        XCTAssertTrue(says("Hand saw"))
+        XCTAssertFalse(own.exists, "it takes only what it listed")
+        shot("c08_choice_" + look)
+        XCTAssertEqual(call("/agent-asks", ["request": "piEditor"]), "asked")
+        XCTAssertTrue(app.staticTexts["Edit the note for the timber yard"].waitForExistence(timeout: 10))
+        XCTAssertTrue(own.waitForExistence(timeout: 5))
+        XCTAssertEqual(own.value as? String, "12 slats, 1800 mm, larch.\nPlease deliver before noon.")
+        XCTAssertTrue(app.buttons["Dismiss"].exists)
+        shot("c09_prefilled_" + look)
+    }
+
+    /// The Mac stops answering and comes back: the conversation stays, and goes on.
+    func testTheConversationGoesOnAfterAReconnect() throws {
+        openGoal()
+        element("goalAgents").tap()
+        agent("Trellis builder").tap()
+        XCTAssertTrue(says("It arrives on Thursday"))
+        call("/stop")
+        XCTAssertTrue(element("agentBlocker").waitForExistence(timeout: 30))
+        XCTAssertTrue(says("It arrives on Thursday"))
+        XCTAssertEqual(call("/agent-says", ["id": "n2", "text": "Back at work."]), "said")
+        call("/start")
+        XCTAssertTrue(app.staticTexts["Back at work."].waitForExistence(timeout: 40))
+    }
+
     /// #397: the More menu opens the list from anywhere in the discussion.
     func testTheMoreMenuOpensTheAgents() throws {
         openGoal()
@@ -127,5 +219,14 @@ final class AgentsUITests: FixtureUITestCase {
             element("goalMore").tap()
             XCTAssertFalse(app.buttons["menuAgents"].waitForExistence(timeout: 2))
         }
+    }
+    func testAMacWithoutConversationsSendsPromptsAsBefore() throws {
+        XCTAssertEqual(call("/withhold", ["features": "session.timeline"]), "withheld session.timeline")
+        call("/stop"); call("/start")
+        openGoal()
+        element("goalAgents").tap()
+        agent("Trellis builder").tap()
+        XCTAssertTrue(app.navigationBars["Send to Agent"].waitForExistence(timeout: 10))
+        XCTAssertTrue(element("agentPrompt").exists)
     }
 }

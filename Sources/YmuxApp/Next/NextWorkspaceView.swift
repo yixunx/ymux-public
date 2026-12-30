@@ -2941,6 +2941,11 @@ extension NextWorkspaceView {
         if PastSessionsCapture.enabled {
             await PastSessionsCapture.run(out: out) { command, value in
                 let past = pastSessions(on: destination)
+                var hosts: [any WorkspaceHost] { [model] + RemoteHosts.shared.hosts }
+                @MainActor func agent(_ title: String) -> (any WorkspaceHost, Session)? {
+                    for host in hosts { if let session = host.view.state.sessions.first(where: { $0.title == title }) { return (host, session) } }
+                    return nil
+                }
                 switch command {
                 case "manager":
                     let managers = model.view.goalManagers
@@ -3004,11 +3009,47 @@ extension NextWorkspaceView {
                     }
                 case "clear-requests": model.clearFixtureRequests()
                 case "goal":
-                    guard let goal = model.view.state.goals?.first(where: { $0.title == value }) else { return false }
+                    guard let goal = hosts.lazy.compactMap({ $0.view.state.goals?.first { $0.title == value } }).first else { return false }
                     destination = .goal(goal.id); tab = .discussion
                 case "agent":
-                    guard let session = model.state.sessions.first(where: { $0.title == value }) else { return false }
-                    model.ui.openConversation(session.id)
+                    guard let (host, session) = agent(value) else { return false }
+                    host.ui.openConversation(session.id)
+                case "settings":
+                    guard let tab = ["models": SettingsTab.models, "remote": .remoteHosts, "advanced": .advanced][value] else { return false }
+                    NextSettingsWindow.shared.show(model: model, tab: tab)
+                case "shot-settings": return await H.settingsShot(value) == nil
+                // Real agents, here or on a remote host: `prompt <title>|<text>`, `allow <title>`, `until idle|done|card|tool <title>`, `mode panel|terminal <title>`.
+                case "prompt":
+                    let parts = value.split(separator: "|", maxSplits: 1).map(String.init)
+                    guard parts.count == 2, let (host, session) = agent(parts[0]) else { return false }
+                    do { _ = try await host.promptSession(session.id, text: parts[1], steers: true) } catch { try? error.localizedDescription.write(to: out.appendingPathComponent("error.txt"), atomically: true, encoding: .utf8); return false }
+                    return true
+                case "allow":
+                    guard let (host, session) = agent(value), let request = host.view.attention.first(where: { $0.sessionID == session.id }) else { return false }
+                    do { try await host.answer(request, response: ["decision": "allow_once"]) } catch { return false }
+                    return true
+                case "until", "mode":
+                    let parts = value.split(separator: " ", maxSplits: 1).map(String.init)
+                    guard parts.count == 2, let (host, found) = agent(parts[1]) else { return false }
+                    let id = found.id
+                    if command == "mode" {
+                        do { try await host.setHeadless(id, parts[0] == "panel") } catch { try? error.localizedDescription.write(to: out.appendingPathComponent("error.txt"), atomically: true, encoding: .utf8); return false }
+                    } else {
+                        for _ in 0..<1200 {
+                            let items = host.liveOutput.feedState(for: id).items
+                            switch parts[0] {
+                            case "card": if host.view.attention.contains(where: { $0.sessionID == id }) { await H.wait(1); return true }
+                            case "tool": if items.contains(where: { $0.toolStatus == .inProgress }) { return true }
+                            // Allows what it asks on the way.
+                            case "done":
+                                if let request = host.view.attention.first(where: { $0.sessionID == id }) { try? await host.answer(request, response: ["decision": "allow_once"]); await H.wait(1) }
+                                else if let s = host.view.session(id), s.activeTurn == nil, s.activity == "Idle" { await H.wait(1); return true }
+                            default: if let s = host.view.session(id), s.activeTurn == nil, s.activity == "Idle" { await H.wait(1); return true }
+                            }
+                            await H.wait(0.1)
+                        }
+                        return false
+                    }
                 case "inbox": commands.send(.inboxToggle)
                 case "inbox-choose":
                     guard let number = Int(value), inbox.rows.indices.contains(number - 1) else { return false }

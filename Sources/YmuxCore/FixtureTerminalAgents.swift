@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 /// A stand-in for a Claude Code agent's ymux plugin in disposable fixtures (`ymux-probe
 /// --phone-fixture`, #396): the agent counts as connected, and the phone's prompts are answered
@@ -43,5 +44,16 @@ import Foundation
     public func markFixtureHibernated(_ id: String) {
         guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { return }
         state.sessions[i].hibernatedAt = Date()
+    }
+    /// Shows the agent in the panel with these items added to its conversation, as its CLI's events would.
+    public func addToFixtureConversation(_ id: String, _ items: [AgentFeedItem], steps: [AgentFeedStep]? = nil, status: String? = nil) {
+        guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { return }
+        state.sessions[i].headless = true
+        if sessionFeeds[id] == nil { sessionFeeds[id] = SessionFeed(sessionID: id, threadID: state.sessions[i].threadID) }
+        feed(id) { feed in
+            for item in items { feed.upsert(item) }
+            if let steps { feed.steps = steps }
+            feed.activeStatus = status
+        }
     }
 }

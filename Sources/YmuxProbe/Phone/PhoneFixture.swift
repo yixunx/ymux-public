@@ -154,6 +154,8 @@ extension Probe {
                     // #396's goal of agents in every state, added for the test that needs it and removed after it.
                     if query["on"] == "1" { return (try? PhoneFixtureAgents.add(c, frontID: first.managerID, project: project)) != nil ? "added" : "failed" }
                     PhoneFixtureAgents.remove(c); try? c.persist(); return "removed"
+                case "/agent-says": return PhoneFixtureAgents.says(c, id: query["id"] ?? UUID().uuidString, text: query["text"] ?? "", tool: query["tool"] == "1")
+                case "/agent-asks": return PhoneFixtureAgents.asks(c, query["request"] ?? "")
                 case "/prompts": return PhoneFixtureAgents.prompts(query["session"] ?? "")
                 case "/approval-inbox":
                     return (try? PhoneFixtureRequests.addInbox(c, project: project)) != nil ? "added" : "failed"

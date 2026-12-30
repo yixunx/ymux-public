@@ -151,7 +151,11 @@ extension Coordinator {
                 try persist("claude.thread_replaced")
             }
         }
-        var args = [claudeExecutable, "--plugin-dir", plugin.path, persisted ? "--resume" : "--session-id", session.threadID, "--model", choice.model]
+        // Without a terminal, ymux speaks Claude Code's own protocol and needs no plugin (HeadlessClaude.swift).
+        let interface = session.headless == true
+            ? ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"]
+            : ["--plugin-dir", plugin.path]
+        var args = [claudeExecutable] + interface + [persisted ? "--resume" : "--session-id", session.threadID, "--model", choice.model]
         if !choice.effort.isEmpty { args += ["--effort", choice.effort] }
         // A resumed conversation keeps the permission mode it had; a new one starts in the settings' (#390).
         if persisted, let mode = claudePermissionModeToRestore(session, history: history) { args += ["--permission-mode", mode] }
@@ -899,6 +903,7 @@ extension Coordinator {
         var command = fields; command["id"] = key; command["operation"] = operation
         if command["threadId"] == nil { command["threadId"] = state.sessions.first { $0.id == id }?.threadID ?? "" }
         claudeCommands[id, default: []].append(command)
+        (terminals as? AgentRuns)?.headless[id]?.wake()
         let deadline = Date().addingTimeInterval(timeout)
         defer {
             claudeAcknowledgements[key] = nil

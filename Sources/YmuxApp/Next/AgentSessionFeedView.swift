@@ -3,7 +3,7 @@ import AppKit
 import YmuxCore
 import YmuxProtocol
 
-typealias ToolOutputPresentation = YmuxCore.ToolOutputPresentation
+typealias ToolOutputPresentation = YmuxProtocol.ToolOutputPresentation
 
 /// Tracks which native feed sessions are currently shown in open windows so idle
 /// hibernation treats a visible `AgentSessionFeedView` the same as a visible terminal.
@@ -15,7 +15,7 @@ typealias ToolOutputPresentation = YmuxCore.ToolOutputPresentation
     func hide(token: UUID) { shown.removeValue(forKey: token) }
 }
 
-/// Native timeline panel for protocol-driven agents (Antigravity ACP).
+/// Native timeline panel for agents without a terminal: Antigravity's, and Claude Code, Codex and Pi set to it.
 /// Reuses its view hierarchy across session switches (no `.id(s.id)`), subscribes only to
 /// the active session's `SessionFeedChannel`, and renders assistant prose with TextKit 1.
 struct AgentSessionFeedView: View {
@@ -430,12 +430,12 @@ private struct AgentSessionFeedContent: View {
             } else if isLoading || session.activeTurn != nil {
                 HStack(spacing: 8) {
                     FeedActivityIndicator(reduceMotion: isReduceMotion, color: theme.secondaryTextColor)
-                    Text(session.activeTurn != nil ? "Connecting to Antigravity…" : "Loading session…")
+                    Text(session.activeTurn != nil ? "Connecting to \(session.provider.title)…" : "Loading session…")
                         .font(.system(size: fontSize))
                         .foregroundStyle(theme.secondaryTextColor)
                 }
             } else {
-                Text("Send a message below to start or continue this Antigravity session.")
+                Text("Send a message below to start or continue this \(session.provider.title) session.")
                     .font(.system(size: fontSize))
                     .foregroundStyle(theme.secondaryTextColor)
             }
@@ -533,7 +533,7 @@ private struct AgentSessionFeedContent: View {
             get: { uiState.draft },
             set: { newValue in store.update(sessionKey) { $0.draft = newValue } }
         )
-        let placeholder = session.activeTurn != nil ? "Steer the current turn…" : "Message Antigravity…"
+        let placeholder = session.activeTurn != nil ? "Steer the current turn…" : "Message \(session.provider.title)…"
         let isDisabled = uiState.sending || session.archived || session.isHistoryOnly
         let minEditorHeight = ceil(fontSize * 1.35 + 4)
 
@@ -571,9 +571,11 @@ private struct AgentSessionFeedContent: View {
                 }
 
                 HStack(spacing: 12) {
-                    Text(session.readOnly ? "Read-only" : "Auto")
-                        .font(.system(size: metaFontSize))
-                        .foregroundStyle(session.readOnly ? theme.attentionColor : theme.mutedTextColor)
+                    if session.readOnly || session.provider == .agy {
+                        Text(session.readOnly ? "Read-only" : "Auto")
+                            .font(.system(size: metaFontSize))
+                            .foregroundStyle(session.readOnly ? theme.attentionColor : theme.mutedTextColor)
+                    }
 
                     if let tokens = session.contextTokens, tokens > 0 {
                         Text(ContextUsage.label(tokens) + " tokens")

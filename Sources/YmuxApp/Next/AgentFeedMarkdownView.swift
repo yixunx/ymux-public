@@ -98,7 +98,12 @@ import YmuxCore
                 return false
             }()
 
-            if !isFirst {
+            if index > 0, case .table = blocks[index - 1] {
+                // Its last cell ended the line; this is only the space below it.
+                let gap = NSMutableParagraphStyle()
+                gap.maximumLineHeight = (fontSize * 0.6).rounded()
+                result.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 4), .paragraphStyle: gap]))
+            } else if !isFirst {
                 result.append(NSAttributedString(string: "\n"))
             }
 
@@ -180,6 +185,12 @@ import YmuxCore
                     inlineCodeBg: inlineCodeBg
                 )
 
+            case .table(let table):
+                // Cells bring their own paragraph styles.
+                appendTable(table, to: result, endsText: isLast, bodyFont: bodyFont, headingFont: headingFont, codeFont: inlineCodeFont, lineHeight: (fontSize * 1.4).rounded(),
+                            textColor: textColor, linkColor: linkColor, inlineCodeBg: inlineCodeBg, border: mutedColor.withAlphaComponent(0.35), headerBg: inlineCodeBg)
+                continue
+
             case .thematicBreak:
                 style.paragraphSpacing = isLast ? 0 : (fontSize * 0.55).rounded()
                 result.append(NSAttributedString(
@@ -201,6 +212,69 @@ import YmuxCore
             applyHighlight(highlightQuery, to: result, color: highlightBg)
         }
         return result
+    }
+
+    /// A table TextKit lays out itself: columns share the panel's width by their content, and cells wrap.
+    private static func appendTable(
+        _ table: FeedMarkdown.Table, to out: NSMutableAttributedString, endsText: Bool,
+        bodyFont: NSFont, headingFont: NSFont, codeFont: NSFont, lineHeight: CGFloat,
+        textColor: NSColor, linkColor: NSColor, inlineCodeBg: NSColor, border: NSColor, headerBg: NSColor
+    ) {
+        let grid = NSTextTable()
+        grid.numberOfColumns = table.alignments.count
+        grid.layoutAlgorithm = .automaticLayoutAlgorithm
+        grid.collapsesBorders = true
+        grid.hidesEmptyCells = false
+        let texts = ([table.header] + table.rows).enumerated().map { y, cells in
+            cells.map { cell in
+                let text = NSMutableAttributedString()
+                appendInlines(cell, to: text, baseFont: y == 0 ? headingFont : bodyFont, codeFont: codeFont, textColor: textColor, linkColor: linkColor, inlineCodeBg: y == 0 ? .clear : inlineCodeBg)
+                return text
+            }
+        }
+        let widths = columnShares(texts, columns: table.alignments.count, room: bodyFont.pointSize * 27)
+        for (y, cells) in texts.enumerated() {
+            for (x, cell) in cells.enumerated() {
+                let block = NSTextTableBlock(table: grid, startingRow: y, rowSpan: 1, startingColumn: x, columnSpan: 1)
+                block.setContentWidth(widths[x] * 100, type: .percentageValueType)
+                block.setBorderColor(border)
+                block.setWidth(1, type: .absoluteValueType, for: .border)
+                block.setWidth(6, type: .absoluteValueType, for: .padding, edge: .minX)
+                block.setWidth(6, type: .absoluteValueType, for: .padding, edge: .maxX)
+                block.setWidth(3, type: .absoluteValueType, for: .padding, edge: .minY)
+                block.setWidth(3, type: .absoluteValueType, for: .padding, edge: .maxY)
+                if y == 0 { block.backgroundColor = headerBg }
+                let style = NSMutableParagraphStyle()
+                style.minimumLineHeight = lineHeight
+                style.textBlocks = [block]
+                style.alignment = switch table.alignments[x] { case .leading: .left; case .center: .center; case .trailing: .right }
+                let start = out.length
+                out.append(cell)
+                // A cell is a paragraph. One that ends the text has no line break, which would show as an empty line.
+                let last = endsText && y == table.rows.count && x == cells.count - 1
+                if !last || out.length == start { out.append(NSAttributedString(string: last ? "\u{200B}" : "\n", attributes: [.font: bodyFont])) }
+                out.addAttribute(.paragraphStyle, value: style, range: NSRange(location: start, length: out.length - start))
+            }
+        }
+    }
+
+    /// Each column's part of the width, as browsers share it: what its longest word needs, then what's left of
+    /// `room`, a usual panel's width, by how much more its text would take on one line.
+    private static func columnShares(_ rows: [[NSAttributedString]], columns: Int, room: CGFloat) -> [CGFloat] {
+        var least = [CGFloat](repeating: 0, count: columns), most = least
+        for (x, cell) in rows.flatMap({ $0.enumerated() }) {
+            most[x] = max(most[x], cell.size().width)
+            let text = cell.string as NSString
+            // Chinese and Japanese can break after any character.
+            text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: [.byWords, .substringNotRequired]) { _, word, _, _ in
+                least[x] = max(least[x], min(cell.attributedSubstring(from: word).size().width + 8, room / 3))
+            }
+        }
+        for x in 0..<columns { least[x] = max(least[x], 12) + 14; most[x] = max(most[x] + 16, least[x]) }
+        let least0 = least.reduce(0, +), most0 = most.reduce(0, +)
+        let stretch = most0 <= room ? 1 : max(0, room - least0) / max(1, most0 - least0)
+        let widths = zip(least, most).map { $0 + ($1 - $0) * stretch }, all = widths.reduce(0, +)
+        return widths.map { $0 / all }
     }
 
     private static func appendInlines(

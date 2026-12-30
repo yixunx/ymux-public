@@ -199,6 +199,9 @@ public extension WorkspaceDiscussionActions {
     func fullToolOutput(sessionID: String, itemID: String) -> String?
     func fullToolOutputEntry(sessionID: String, itemID: String) -> (text: String, isComplete: Bool)?
     func openInNativeTUI(_ id: String) async throws
+    /// Moves an idle agent between its terminal and the panel, and why it can't now.
+    func setHeadless(_ id: String, _ headless: Bool) async throws
+    func headlessBlocker(_ id: String) -> String?
     func canArchiveSettledSession(_ s: Session) -> Bool
     func changeModel(_ id: String, to choice: ModelChoice) async throws
     func createStandaloneSession(projectID: String, readOnly: Bool, modelChoice: ModelChoice?) async throws -> String
@@ -371,15 +374,16 @@ extension Coordinator: WorkspaceHost, WorkspaceClientHints, WorkspaceFeedback, W
     public var changes: ObservableObjectPublisher { objectWillChange }
     public var deniedCallBlocker: String? { nil }
     public func loadSessionFeed(_ id: String) async {
+        if let s = state.sessions.first(where: { $0.id == id }), s.headless == true, s.provider != .agy { await openSessionFeed(s); return }
         guard let s = state.sessions.first(where: { $0.id == id }), s.provider == .agy,
               view.attachesTerminalWhenShown(s), canStartWork(provider: .agy) else { return }
         _ = try? await ensureAgyACP(id)
     }
     public func fullToolOutput(sessionID: String, itemID: String) -> String? {
-        agyFullToolOutput(sessionID: sessionID, itemID: itemID)
+        sessionFeeds[sessionID]?.outputs.text(for: itemID) ?? agyFullToolOutput(sessionID: sessionID, itemID: itemID)
     }
     public func fullToolOutputEntry(sessionID: String, itemID: String) -> (text: String, isComplete: Bool)? {
-        agyFullToolOutputEntry(sessionID: sessionID, itemID: itemID)
+        sessionFeeds[sessionID]?.outputs.entry(for: itemID).map { ($0.text, $0.isComplete) } ?? agyFullToolOutputEntry(sessionID: sessionID, itemID: itemID)
     }
     public func openInNativeTUI(_ id: String) async throws { try await openAgyInNativeTUI(id) }
 }

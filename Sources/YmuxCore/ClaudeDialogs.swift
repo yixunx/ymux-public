@@ -77,7 +77,8 @@ extension Coordinator {
         let kept = Set(claudeDialogs.filter { $0.key.hasPrefix(prefix) && $0.value.isSubagents }.keys)
         for key in claudeDialogs.keys where key.hasPrefix(prefix) && !kept.contains(key) { claudeDialogs[key] = nil; claudeClosedDialogs.insert(key) }
         claudeTakenAnswers = claudeTakenAnswers.filter { !$0.key.hasPrefix(prefix) || $0.value.isSubagents }
-        attention.removeAll { $0.sessionID == id && !kept.contains($0.id) }
+        // These end when Pi, or the user, says so.
+        attention.removeAll { $0.sessionID == id && !kept.contains($0.id) && ![Attention.piDialog, Attention.folderTrust].contains($0.method) }
     }
     /// The process that asked is gone, or its plugin started anew: nobody waits for an answer any more.
     func forgetClaudeDialogs(_ id: String) {
@@ -85,8 +86,10 @@ extension Coordinator {
         for key in claudeDialogs.keys where key.hasPrefix(prefix) { claudeDialogs[key] = nil }
         claudeClosedDialogs = claudeClosedDialogs.filter { !$0.hasPrefix(prefix) }
         claudeTakenAnswers = claudeTakenAnswers.filter { !$0.key.hasPrefix(prefix) }
-        guard attention.contains(where: { $0.sessionID == id && $0.method.hasPrefix("claude/") }) else { return }
-        attention.removeAll { $0.sessionID == id && $0.method.hasPrefix("claude/") }
+        // The trust card comes before `ready` and goes with its process (`HeadlessClaude`).
+        func isOver(_ request: Attention) -> Bool { request.sessionID == id && request.method.hasPrefix("claude/") && request.method != Attention.folderTrust }
+        guard attention.contains(where: isOver) else { return }
+        attention.removeAll(where: isOver)
         settleHumanInputUpdate(id)
     }
     /// Drops the lead's undelivered "Needs human input" once nothing in the session waits for the user.

@@ -306,7 +306,7 @@ extension WorkspaceView {
         updateMove(moveID) { $0.stage = .committed; $0.error = nil }
         do { try persist("goal.move_committed") } catch { state = before; throw error }
         // The processes the stop ends, so the handover can wait until they're gone (`awaitMovedAgentsStopped`).
-        let pty = terminals as? PTYTerminalBackend
+        let pty = hostTerminals as? PTYTerminalBackend
         stoppingAfterMove[moveID] = ids.compactMap { id in pty?.process(id).map { process in { process.hasExited } } ?? state.sessions.first { $0.id == id }?.terminalPID.map { pid in { kill(pid, 0) != 0 } } }
         for id in ids {
             cancelInboxWaitIfAny(id)

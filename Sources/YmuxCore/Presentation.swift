@@ -155,21 +155,29 @@ public struct AgentFeedState: Equatable, Sendable {
         onFeedChange?(sessionID, current)
     }
 
-    public func applyRemoteFeed(_ snapshot: HostAPI.SessionFeedSnapshot, epoch: Int = 0) {
+    /// False when it's a change of a revision this client doesn't have: it needs the whole feed again.
+    @discardableResult public func applyRemoteFeed(_ snapshot: HostAPI.SessionFeedSnapshot, epoch: Int = 0) -> Bool {
         let sessionID = snapshot.sessionID
+        var items = snapshot.items
+        if let base = snapshot.base {
+            guard let current = feeds[sessionID], remoteFeedEpochs[sessionID] == epoch else { return false }
+            if snapshot.revision <= current.revision { return true }
+            guard base == current.revision, let changed = snapshot.items(changing: current.items) else { return false }
+            items = changed
+        }
         if let previousEpoch = remoteFeedEpochs[sessionID] {
-            if epoch < previousEpoch { return }
+            if epoch < previousEpoch { return true }
             if epoch == previousEpoch,
                let current = feeds[sessionID],
                snapshot.revision > 0,
                current.revision > snapshot.revision {
-                return
+                return true
             }
         }
         remoteFeedEpochs[sessionID] = epoch
         let next = AgentFeedState(
             revision: snapshot.revision,
-            items: snapshot.items,
+            items: items,
             steps: snapshot.steps ?? [],
             activeStatus: snapshot.activeStatus
         )
@@ -177,6 +185,7 @@ public struct AgentFeedState: Equatable, Sendable {
             feeds[sessionID] = next
         }
         channels[sessionID]?.update(next)
+        return true
     }
 
     public func clearFeed(for sessionID: String) {

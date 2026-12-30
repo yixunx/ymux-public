@@ -4,6 +4,21 @@ import YmuxCore
 
 #if DEBUG || YMUX_PROBE
 extension CaptureHarness {
+    /// The Settings window as a picture in the output folder; what went wrong, if anything did.
+    static func settingsShot(_ name: String) async -> String? {
+        guard let out, let window = NSApp.windows.first(where: { $0.title == "Settings" }) else { return "No Settings window" }
+        guard #available(macOS 14.4, *) else { return "Needs macOS 14.4" }
+        do {
+            let content = try await SCShareableContent.currentProcess
+            guard let target = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else { return "The window isn't shared" }
+            let config = SCStreamConfiguration()
+            config.width = Int(window.frame.width * 2); config.height = Int(window.frame.height * 2)
+            config.showsCursor = false; config.ignoreShadowsSingleWindow = true
+            let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: config)
+            try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent(name + ".png"))
+            return nil
+        } catch { return error.localizedDescription }
+    }
     /// Uses only --model-refresh-fixture data and native NSButton actions.
     static func modelRefresh(_ model: Coordinator, root: URL) async {
         guard let out else { return }
@@ -18,19 +33,7 @@ extension CaptureHarness {
         }
         func buttons(_ view: NSView) -> [NSButton] { (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons) }
         func controls() -> [NSButton] { NSApp.windows.first { $0.title == "Settings" }?.contentView.map(buttons) ?? [] }
-        func snapshot(_ name: String) async {
-            guard let window = NSApp.windows.first(where: { $0.title == "Settings" }) else { return }
-            guard #available(macOS 14.4, *) else { return }
-            do {
-                let content = try await SCShareableContent.currentProcess
-                guard let target = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else { return }
-                let config = SCStreamConfiguration()
-                config.width = Int(window.frame.width * 2); config.height = Int(window.frame.height * 2)
-                config.showsCursor = false; config.ignoreShadowsSingleWindow = true
-                let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: config)
-                try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent(name + ".png"))
-            } catch { check(false, "Screenshot: " + error.localizedDescription) }
-        }
+        func snapshot(_ name: String) async { if let problem = await settingsShot(name) { check(false, "Screenshot: " + problem) } }
         let hosts = RemoteHosts.shared.hosts
         guard hosts.count == 2, let host = hosts.first(where: { $0.config.id == "issue-347-fixture" }) else { check(false, "Requires isolated #347 fixture only"); return }
         await until { host.isConnected }

@@ -46,6 +46,10 @@ public enum HostAPI {
         case sessionPrompt = "session.prompt"
         /// Structured native session timeline (`session.feed`) and interruption (`session.interrupt`) for ACP agents.
         case sessionFeed = "session.feed", sessionInterrupt = "session.interrupt"
+        /// Moves an idle agent between its terminal and the panel (feature `session.panel`). Parameters: `SessionPanel`.
+        case sessionSetPanel = "session.setPanel"
+        /// The end of an agent's conversation, for the phone (feature `session.timeline`; AgentFeed.swift).
+        case sessionTimeline = "session.timeline"
         /// Triggers and their approval (feature `triggers`, HostTriggers.swift).
         case triggerList = "trigger.list", triggerDecide = "trigger.decide", triggerRunOnce = "trigger.runOnce"
         // Version 2.
@@ -80,7 +84,7 @@ public enum HostAPI {
         /// The protocol version a connection needs to call this method.
         public var version: Int {
             switch self {
-            case .workspaceGet, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach, .sessionFeed, .sessionInterrupt: 2
+            case .workspaceGet, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach, .sessionFeed, .sessionInterrupt, .sessionSetPanel: 2
             case .reviewSource, .reviewPullRequest, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit, .reviewReorder: 2
             case .reviewPostPlan, .reviewPost, .reviewProofread, .reviewPresence: 2
             case .settingsSetModels, .settingsSetFreshLeadThreshold, .terminalSetAppearance: 2
@@ -103,6 +107,11 @@ public enum HostAPI {
         case agyHarness = "harness.agy"
         /// Antigravity direct ACP with native structured feed (`session.feed`, `session.interrupt`) and native approvals.
         case agyACP = "harness.agy.acp"
+        /// Protocol 2: Claude Code, Codex and Pi without a terminal, with the same feed as Antigravity: `session.setPanel`,
+        /// `panel` on workspace sessions and `panelProviders` in the model settings.
+        case sessionPanel = "session.panel"
+        /// `session.timeline`, and `panel` on agent statuses: the conversation of an agent that shows in the panel (versions 1 and 2).
+        case sessionTimeline = "session.timeline"
         /// Structured native approval cards on goal summaries and `attention.answer` over protocol v1 & v2.
         case nativeApprovals = "attention.nativeApprovals"
         /// Run the host's capability discovery again after updating its agent CLIs (#346).
@@ -253,6 +262,8 @@ public enum HostAPI {
         case terminalOutput = "terminal.output", terminalEnded = "terminal.ended"
         /// Live native structured feed snapshot for protocol-driven agents; outside the revision order.
         case sessionFeed = "session.feed"
+        /// The same with only what changed, for a client that asked with `SessionFeedRequest.changes`.
+        case sessionFeedChanged = "session.feed.changed"
     }
 
     /// Error codes. `rejected` carries the coordinator's own validation message.

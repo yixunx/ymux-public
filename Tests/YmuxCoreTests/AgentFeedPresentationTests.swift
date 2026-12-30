@@ -713,6 +713,23 @@ final class AgentFeedPresentationTests: XCTestCase {
         XCTAssertEqual(tailBlocks.count, 1)
     }
 
+    func testFeedMarkdownParsesTables() throws {
+        func table(_ text: String) -> FeedMarkdown.Table? {
+            for case .prose(let blocks) in FeedMarkdown.parse(text) { for case .table(let table) in blocks { return table } }
+            return nil
+        }
+        let parsed = try XCTUnwrap(table("Results:\n| Command | Exit | Note |\n|:---|---:|:-:|\n| `a \\| b` | 0 | **ok** |\n| short |\n| 1 | 2 | 3 | 4 |\nAfter."))
+        XCTAssertEqual(parsed.alignments, [.leading, .trailing, .center])
+        XCTAssertEqual(parsed.header, [[.text("Command")], [.text("Exit")], [.text("Note")]])
+        // A cell too few is empty and one too many is dropped, as on GitHub; an escaped bar stays in its cell.
+        XCTAssertEqual(parsed.rows, [[[.code("a | b")], [.text("0")], [.strong([.text("ok")])]], [[.text("short")], [], []], [[.text("1")], [.text("2")], [.text("3")]]])
+        XCTAssertEqual(table("a | b\n--|--\n1<br>2 | 3")?.rows, [[[.text("1\u{2028}2")], [.text("3")]]])
+        // What isn't a table, or not yet while it streams in.
+        for text in ["| a | b |", "| a | b |\n|---|", "a | b\nc | d", "text\n---\nmore", "```\n| a |\n|---|\n```"] { XCTAssertNil(table(text), text) }
+        guard case .prose(let blocks) = FeedMarkdown.parse("Before\n| a |\n|---|\n| 1 |\n\nAfter")[0] else { return XCTFail("Expected prose") }
+        XCTAssertEqual(blocks.count, 3)
+    }
+
     func testFilterAutoExpandsFailedToolWhenCommandHiddenByErrorFirstLine() {
         let items: [AgentFeedItem] = [
             AgentFeedItem(id: "u1", kind: .user, text: "Check rg"),

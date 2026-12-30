@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import YmuxProtocol
 
@@ -6,6 +7,7 @@ import YmuxProtocol
 /// them, and one of them can be sent a prompt. It gets exactly what was typed, as if typed at its
 /// terminal on the Mac: nothing of ymux's goes with it, and its CLI does with it what it does
 /// with typed text (Claude Code holds it while it works; Codex and pi take it into the turn).
+/// An agent in the Mac's panel also has its conversation there (`AgentConversationView`).
 enum AgentList {
     /// The lead first, then working agents, those that need you, and the rest, in the Mac's order.
     static func ordered(_ agents: [HostAPI.AgentStatus]) -> [HostAPI.AgentStatus] {
@@ -36,6 +38,8 @@ enum AgentList {
     static func note(_ a: HostAPI.AgentStatus) -> String? {
         if a.hibernated == true { return "It's hibernated: sending resumes it first, then gives it your text." }
         guard a.phase == "running" || a.phase == "needsYou" || a.phase == "waiting" else { return nil }
+        // Without a terminal every one of them reads it at its next step.
+        if a.panel == true, a.provider != "agy" { return "It's working. It reads what you send during this turn." }
         switch a.provider {
         case "claude": return "It's working. Claude Code holds what you send for its next turn, as it does with text typed in its terminal."
         case "agy": return "It's working. Antigravity takes your text at its next model call in this turn."
@@ -56,11 +60,39 @@ enum AgentPromptResult: Equatable {
         default: return .sent("Sent. Its turn started.")
         }
     }
+    var isSent: Bool { if case .sent = self { true } else { false } }
     var text: String {
         switch self {
         case .sent(let text): text
         case .failed(let reason): "Not sent: " + reason
         case .noAnswer: "Your Mac didn't answer. Send again: if it got the first one, it won't type it twice."
+        }
+    }
+}
+
+/// What's typed for one agent, and what became of the last prompt.
+@MainActor @Observable final class AgentPromptDraft {
+    var text = "" { didSet { if pending?.text != text { pending = nil } } }
+    private(set) var sending = false
+    private(set) var result: AgentPromptResult?
+    private(set) var sentCount = 0
+    /// Kept until the Mac answers, so sending again after no answer can't type it twice.
+    @ObservationIgnored private var pending: (requestID: String, text: String)?
+
+    func blocker(_ model: AppModel, _ agent: HostAPI.AgentStatus?) -> String? { model.connection != .connected ? "Connect to your Mac to send." : agent?.promptBlocker }
+    func canSend(_ model: AppModel, _ agent: HostAPI.AgentStatus?) -> Bool {
+        !sending && agent != nil && blocker(model, agent) == nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    func send(_ model: AppModel, goalID: String, agentID: String) async {
+        let typed = text
+        let requestID = pending?.text == typed ? pending!.requestID : UUID().uuidString
+        pending = (requestID, typed); sending = true
+        let outcome = await model.promptAgent(goalID: goalID, sessionID: agentID, text: typed, requestID: requestID)
+        sending = false; result = outcome
+        switch outcome {
+        case .sent: pending = nil; sentCount += 1; if text == typed { text = "" }
+        case .failed: pending = nil
+        case .noAnswer: break
         }
     }
 }
@@ -110,15 +142,21 @@ struct AgentsView: View {
     let model: AppModel
     let goalID: String
     private var agents: [HostAPI.AgentStatus] { AgentList.ordered(model.goals.first { $0.id == goalID }?.agents ?? []) }
+    private var footer: String {
+        let panels = model.supports(.sessionTimeline) ? agents.filter { $0.panel == true }.count : 0
+        let terminal = "Send one a prompt: it gets exactly what you type, as if you typed it in its terminal on the Mac."
+        if panels == 0 { return terminal }
+        return panels == agents.count ? "Open one to read its conversation and write to it." : "Those marked with a speech bubble have their conversation here. The others run in a terminal on the Mac: they get exactly what you type, as if you typed it there."
+    }
     var body: some View {
         List {
             Section {
                 ForEach(agents) { agent in
-                    NavigationLink { AgentPromptView(model: model, goalID: goalID, agentID: agent.id) } label: { AgentRowView(agent: agent) }
+                    NavigationLink { AgentPage(model: model, goalID: goalID, agentID: agent.id) } label: { AgentRowView(agent: agent) }
                         .accessibilityIdentifier("agent-" + agent.title)
                 }
             } footer: {
-                Text("Send one a prompt: it gets exactly what you type, as if you typed it in its terminal on the Mac.")
+                Text(footer)
             }
         }
         .overlay { if agents.isEmpty { ContentUnavailableView("No agents", systemImage: "person.2", description: Text("This goal has no agents at work.")) } }
@@ -134,7 +172,10 @@ struct AgentRowView: View {
         HStack(alignment: .top, spacing: 10) {
             AgentDot(agent: agent).padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
-                Text(agent.title).font(.body.weight(.medium)).lineLimit(2)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(agent.title).font(.body.weight(.medium)).lineLimit(2)
+                    if agent.panel == true { Image(systemName: "bubble.left").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Conversation") }
+                }
                 Text([agent.role, AgentList.provider(agent), agent.phaseTitle].joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary)
                 if let detail = agent.detail { Text(detail).font(.caption).foregroundStyle(.orange) }
@@ -150,19 +191,11 @@ struct AgentPromptView: View {
     let model: AppModel
     let goalID: String
     let agentID: String
-    @State private var text = ""
-    @State private var sending = false
-    @State private var result: AgentPromptResult?
-    /// Kept until the Mac answers, so sending again after no answer can't type it twice.
-    @State private var pending: (requestID: String, text: String)?
+    @State private var draft = AgentPromptDraft()
     @FocusState private var focused: Bool
 
-    private var agent: HostAPI.AgentStatus? { model.goals.first { $0.id == goalID }?.agents?.first { $0.id == agentID } }
-    private var blocker: String? {
-        if model.connection != .connected { return "Connect to your Mac to send." }
-        return agent?.promptBlocker
-    }
-    private var canSend: Bool { !sending && blocker == nil && agent != nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var agent: HostAPI.AgentStatus? { model.agent(agentID, goalID: goalID) }
+    private var blocker: String? { draft.blocker(model, agent) }
 
     var body: some View {
         ScrollView {
@@ -186,10 +219,10 @@ struct AgentPromptView: View {
                     Label(note, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary).accessibilityIdentifier("agentNote")
                 }
                 ZStack(alignment: .topLeading) {
-                    if text.isEmpty {
+                    if draft.text.isEmpty {
                         Text("Your prompt, exactly as it should arrive").foregroundStyle(.tertiary).padding(.horizontal, 5).padding(.vertical, 8).allowsHitTesting(false)
                     }
-                    TextEditor(text: $text)
+                    TextEditor(text: $draft.text)
                         .focused($focused)
                         .scrollContentBackground(.hidden)
                         .frame(minHeight: 160)
@@ -199,10 +232,10 @@ struct AgentPromptView: View {
                 }
                 .padding(6)
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-                if let result {
-                    Label(result.text, systemImage: { if case .sent = result { return "checkmark.circle.fill" }; return "xmark.octagon.fill" }())
+                if let result = draft.result {
+                    Label(result.text, systemImage: result.isSent ? "checkmark.circle.fill" : "xmark.octagon.fill")
                         .font(.callout)
-                        .foregroundStyle({ if case .sent = result { return Color.green }; return Color.red }())
+                        .foregroundStyle(result.isSent ? Color.green : .red)
                         .accessibilityIdentifier("agentResult")
                 }
             }
@@ -213,23 +246,9 @@ struct AgentPromptView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button { Task { await send() } } label: { if sending { ProgressView() } else { Text("Send") } }
-                    .disabled(!canSend).accessibilityIdentifier("agentSend")
+                Button { focused = false; Task { await draft.send(model, goalID: goalID, agentID: agentID) } } label: { if draft.sending { ProgressView() } else { Text("Send") } }
+                    .disabled(!draft.canSend(model, agent)).accessibilityIdentifier("agentSend")
             }
-        }
-        .onChange(of: text) { if pending?.text != text { pending = nil } }
-    }
-
-    private func send() async {
-        let typed = text
-        let requestID = pending?.text == typed ? pending!.requestID : UUID().uuidString
-        pending = (requestID, typed); sending = true; focused = false
-        let outcome = await model.promptAgent(goalID: goalID, sessionID: agentID, text: typed, requestID: requestID)
-        sending = false; result = outcome
-        switch outcome {
-        case .sent: pending = nil; if text == typed { text = "" }
-        case .failed: pending = nil
-        case .noAnswer: break
         }
     }
 }
