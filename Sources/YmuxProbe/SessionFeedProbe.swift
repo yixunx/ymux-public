@@ -3,7 +3,7 @@ import YmuxCore
 import YmuxProtocol
 
 extension Probe {
-    /// `--session-feed codex|claude|pi OUT`: a real agent without a terminal, shown in the panel Antigravity uses.
+    /// `--session-feed codex|claude|pi OUT`: a real agent using Chat UI.
     /// Throwaway workspace, data and Codex host, cheapest model. OUT gets the timelines as JSON.
     @MainActor static func sessionFeedProbe() async throws {
         let args = CommandLine.arguments, at = args.firstIndex(of: "--session-feed")!
@@ -59,7 +59,7 @@ extension Probe {
                 print("FEED \(name): \(feed().items.count) items, \(feed().steps.count) steps, status=\(feed().activeStatus ?? "-")")
                 for item in feed().items { print("  - " + brief(item)) }
             }
-            /// Follows one turn: when each kind of thing was first shown, and how often the panel changed.
+            /// Follows one turn: when each kind of thing was first shown, and how often Chat UI changed.
             func follow(_ start: Date, _ what: String, timeout: Double = 180) async throws {
                 var first: [String: Double] = [:], statuses: [String] = [], revisions = 0, last = feed().revision, before = Set(feed().items.map(\.id)), grown = 0, length = 0, ran = false
                 let deadline = Date().addingTimeInterval(timeout)
@@ -74,7 +74,7 @@ extension Probe {
                     try await Task.sleep(nanoseconds: 30_000_000)
                 }
                 try await Task.sleep(nanoseconds: 700_000_000)
-                print("TURN \(what): \(String(format: "%.1f", Date().timeIntervalSince(start))) s, \(revisions) panel updates, text grew \(grown) times, first shown: " + first.sorted { $0.value < $1.value }.map { "\($0.key) \(String(format: "%.1f", $0.value))s" }.joined(separator: ", "))
+                print("TURN \(what): \(String(format: "%.1f", Date().timeIntervalSince(start))) s, \(revisions) Chat UI updates, text grew \(grown) times, first shown: " + first.sorted { $0.value < $1.value }.map { "\($0.key) \(String(format: "%.1f", $0.value))s" }.joined(separator: ", "))
                 print("  statuses: " + statuses.joined(separator: " → "))
             }
 
@@ -92,7 +92,7 @@ extension Probe {
             }
             defer { allowing.cancel() }
 
-            // 1. ymux hands it a message, as it does to a worker; the panel opens afterwards.
+            // 1. ymux hands it a message, as it does to a worker; Chat UI opens afterwards.
             try await c.send(id, text: "Read README.md and greet.py, then reply with one sentence about what they do.")
             try await awaitCondition("first turn", timeout: 60) { session().activeTurn != nil || session().reportedTurnID != nil }
             try await idle()
@@ -128,7 +128,7 @@ extension Probe {
             start = Date(); try await c.interrupt(id); try await idle(30)
             pass(session().reportedTurnStatus == "interrupted", "stop", String(format: "%.1f s, ", Date().timeIntervalSince(start)) + (session().reportedTurnStatus ?? "-"))
             try await Task.sleep(nanoseconds: 800_000_000)
-            pass(!feed().items.contains { $0.toolStatus == .inProgress } && feed().activeStatus == nil, "nothing left running in the panel")
+            pass(!feed().items.contains { $0.toolStatus == .inProgress } && feed().activeStatus == nil, "nothing left running in Chat UI")
 
             allowing.cancel(); print("  approved meanwhile: \(allowed)")
             if kind == "claude" {
@@ -162,7 +162,7 @@ extension Probe {
                 try await c.send(id, text: "Which color did I pick? One word."); try await awaitCondition("terminal turn", timeout: 60) { session().activeTurn != nil }; try await idle()
                 pass(session().latestOutput.lowercased().contains("green"), "the terminal has the conversation", String(session().latestOutput.prefix(60)))
                 try await c.setHeadless(id, true); await c.loadSessionFeed(id)
-                pass(backend.process(id) == nil && texts(feed().items).last?.lowercased().contains("green") == true, "back in the panel with the terminal's turn")
+                pass(backend.process(id) == nil && texts(feed().items).last?.lowercased().contains("green") == true, "back in Chat UI with the terminal's turn")
                 try await ask("/clear", "clear"); try await awaitCondition("new conversation", timeout: 20) { session().threadID != thread }
                 try await ask("Reply with exactly NEW_OK.", "after clear")
                 pass(texts(feed().items).last?.contains("NEW_OK") == true && feed().items.count < 8, "/clear", "\(feed().items.count) items")
@@ -194,7 +194,7 @@ extension Probe {
                 why = await hibernate(); pass(why == nil && session().isHibernated, "hibernates without one", why ?? "")
                 try await Task.sleep(nanoseconds: 4_000_000_000); pass(c.terminals?.isRunning(id) != true, "its process is gone")
                 try await c.send(id, text: "Which word did you reply right after the conversation started? One word."); try await awaitCondition("woken", timeout: 60) { session().activeTurn != nil }; try await idle()
-                pass(!session().isHibernated && session().latestOutput.contains("NEW_OK"), "a message wakes it, in the panel", String(session().latestOutput.prefix(60)))
+                pass(!session().isHibernated && session().latestOutput.contains("NEW_OK"), "a message wakes it in Chat UI", String(session().latestOutput.prefix(60)))
             }
             try dump("4-end")
             print("DONE")

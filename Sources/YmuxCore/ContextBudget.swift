@@ -23,6 +23,7 @@ import YmuxPrompts
     }
 
     func noteCodexCompaction(_ index: Int, threadID: String, turnID: String) {
+        callLedgers[state.sessions[index].id]?.resetSegment()
         compactionTurns[state.sessions[index].id] = turnID
         forgetDeliveredContext(threadID: threadID)
         forgetContext(index)
@@ -196,7 +197,15 @@ import YmuxPrompts
         if let note = managerInboxPrompt(session) { Self.addContext(note, prefix: "ymux.manager-inbox", to: &context) }
         if let note = otherManagerContext(session) { Self.addContext(note, prefix: "ymux.other-managers", to: &context) }
         if let routing = olderLeadRouting(session) { Self.addContext(routing, prefix: "ymux.routing", to: &context) }
-        if !context.isEmpty { params["additionalContext"] = context }
+        if !context.isEmpty {
+            params["additionalContext"] = context
+            let sent = context.filter { $0.key.hasPrefix("ymux.") }
+            if !sent.isEmpty {
+                let log = ledger(session.id)
+                log.interrupt()
+                log.document("Turn context", jsonText(sent), source: "ymux · additionalContext")
+            }
+        }
         return params
     }
     /// The user's routing instructions for a lead whose Codex thread started before the goal_routing

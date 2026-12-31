@@ -114,7 +114,7 @@ import XCTest
     func testPiReplacementFreshLeadBudgetAndSetupErrorsAreProviderAware() async throws {
         let r = root(); defer { try? FileManager.default.removeItem(at: r) }
         let (c, p) = try local(r); var (s, g) = owner(c, project: p.id)
-        s.reportedTurnID = "done"; s.reportedTurnStatus = "completed"; s.updatedAt = Date().addingTimeInterval(-30)
+        s.reportedTurnID = "done"; s.reportedTurnStatus = "completed"; s.updatedAt = Date().addingTimeInterval(-Coordinator.freshLeadQuietPeriod)
         s.context = ContextUsage(threadID: s.threadID, tokens: 300_000)
         g.workState = "human"; g.humanActions = ["Review"]; g.freshLead = true
         c.state.sessions = [s]; c.state.goals = [g]

@@ -113,6 +113,19 @@ public struct AgentFeedState: Equatable, Sendable {
     }
 }
 
+@MainActor public final class ContextMeterChannel: ObservableObject {
+    #if !canImport(Combine)
+    public let objectWillChange = ObservableObjectPublisher()
+    #endif
+    @Published public private(set) var value: ContextMeter?
+    var onUpdate: ((ContextMeter) -> Void)?
+    public func update(_ next: ContextMeter?) {
+        guard value != next else { return }
+        value = next
+        if let next { onUpdate?(next) }
+    }
+}
+
 /// Output of running turns, published apart from `Coordinator.state` so that
 /// streaming re-renders only the views that show it.
 @MainActor public final class LiveOutput: ObservableObject {
@@ -125,6 +138,15 @@ public struct AgentFeedState: Equatable, Sendable {
     /// Observed by remote host feed publishers (`HostWorkspaceFeed`) to push `session.feed` deltas.
     package var onFeedChange: ((String, AgentFeedState) -> Void)?
 
+    var onMeterChange: ((String, ContextMeter) -> Void)?
+    private var meters: [String: ContextMeterChannel] = [:]
+    public func meterChannel(for id: String) -> ContextMeterChannel {
+        if let channel = meters[id] { return channel }
+        let channel = ContextMeterChannel()
+        channel.onUpdate = { [weak self] sample in self?.onMeterChange?(id, sample) }
+        meters[id] = channel
+        return channel
+    }
     private var channels: [String: SessionFeedChannel] = [:]
     private var remoteFeedEpochs: [String: Int] = [:]
 
@@ -161,6 +183,7 @@ public struct AgentFeedState: Equatable, Sendable {
         var items = snapshot.items
         if let base = snapshot.base {
             guard let current = feeds[sessionID], remoteFeedEpochs[sessionID] == epoch else { return false }
+            if snapshot.revision == current.revision, let meter = snapshot.meter { meterChannel(for: sessionID).update(meter) }
             if snapshot.revision <= current.revision { return true }
             guard base == current.revision, let changed = snapshot.items(changing: current.items) else { return false }
             items = changed
@@ -174,6 +197,7 @@ public struct AgentFeedState: Equatable, Sendable {
                 return true
             }
         }
+        if let meter = snapshot.meter { meterChannel(for: sessionID).update(meter) }
         remoteFeedEpochs[sessionID] = epoch
         let next = AgentFeedState(
             revision: snapshot.revision,
@@ -189,6 +213,7 @@ public struct AgentFeedState: Equatable, Sendable {
     }
 
     public func clearFeed(for sessionID: String) {
+        meters[sessionID]?.update(nil)
         remoteFeedEpochs.removeValue(forKey: sessionID)
         let hadFeed = feeds.removeValue(forKey: sessionID) != nil
         channels[sessionID]?.update(AgentFeedState())

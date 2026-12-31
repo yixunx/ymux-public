@@ -2,6 +2,14 @@ import XCTest
 import CSQLite
 @testable import YmuxCore
 
+/// Fully specified built-ins can still opt into the derived Chat UI colors.
+func assertCompleteThemeRoles(_ theme: WorkspaceTheme, file: StaticString = #filePath, line: UInt = #line) throws {
+    let explicit = Set(try XCTUnwrap(theme.roles, file: file, line: line).keys)
+    let optional = [WorkspaceTheme.Role.agentPanel.rawValue]
+    XCTAssertEqual(explicit.subtracting(optional), Set(WorkspaceTheme.Role.allCases.map(\.rawValue)).subtracting(optional),
+                   theme.id, file: file, line: line)
+}
+
 final class WorkspaceThemeTests: XCTestCase {
     func testLegacyAndUnknownPreferencesPreserveClassicAppearance() throws {
         var settings = Settings()
@@ -57,6 +65,8 @@ final class WorkspaceThemeTests: XCTestCase {
             try c.saveCustomTheme(custom)
             XCTAssertEqual(c.state.settings.workspaceTheme.title, "Ocean")
             XCTAssertEqual(c.state.settings.workspaceTheme.accent, "00aaff")
+            XCTAssertNil(c.state.settings.workspaceTheme.roles?["agentPanel"])
+            custom.roles?["agentPanel"] = "#0A1B2C"
             custom.terminal = "010203"; try c.saveCustomTheme(custom)
             XCTAssertEqual(c.state.settings.customThemes?.count, 1)
             let copy = c.state.settings.workspaceTheme.duplicate()
@@ -69,6 +79,7 @@ final class WorkspaceThemeTests: XCTestCase {
         let restored = try Coordinator(directory: dir)
         XCTAssertEqual(restored.state.settings.workspaceTheme.id, originalID)
         XCTAssertEqual(restored.state.settings.workspaceTheme.terminal, "010203")
+        XCTAssertEqual(restored.state.settings.workspaceTheme.agentPanelBackground, "0a1b2c")
         XCTAssertTrue(LedgerMarkdown.document("sample", theme: restored.state.settings.workspaceTheme).contains("background:#112233"))
         try restored.deleteCustomTheme(originalID)
         XCTAssertEqual(restored.state.settings.workspaceThemes, WorkspaceTheme.allCases)

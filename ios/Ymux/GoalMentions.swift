@@ -109,7 +109,7 @@ struct MentionText: View {
         }
     }
     /// `PhaseDot`'s colors.
-    private static func color(_ status: GoalMention.Status) -> Color {
+    static func color(_ status: GoalMention.Status) -> Color {
         switch status {
         case .needsYou: .orange
         case .working: .green

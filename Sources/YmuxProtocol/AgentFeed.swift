@@ -21,7 +21,7 @@ public struct AgentFeedStep: Codable, Identifiable, Equatable, Hashable, Sendabl
     }
 }
 
-/// Structured timeline item for protocol-driven native agent panels (such as Antigravity ACP).
+/// A structured item in the Chat UI timeline.
 /// Foundation-only so macOS, Linux (`ymuxd`), and iOS share the exact same model.
 public struct AgentFeedItem: Codable, Identifiable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable {
@@ -56,6 +56,21 @@ public struct AgentFeedItem: Codable, Identifiable, Equatable, Sendable {
     /// Whether `timestamp` reflects when the event actually occurred (`false` for timestamp-less history replays).
     /// `nil` on payloads from older builds is treated as known for backward compatibility.
     public var timestampKnown: Bool?
+
+    public var durationMs: Int?
+    public var exitCode: Int?
+    public var contextDelta: Int?
+    public var contextDeltaTools: Int?
+    public var argumentBytes: Int?
+    public var outputBytes: Int?
+    public var readOffset: Int?
+    public var readLimit: Int?
+    public var bypassRequested: Bool?
+    public var decision: FeedDecision?
+    public var receipt: TurnReceipt?
+    public var cacheDrop: CacheDrop?
+    public var compactionReason: String?
+    public var hasSummary: Bool?
 
     public var hasKnownTimestamp: Bool { timestampKnown ?? true }
 
@@ -130,6 +145,7 @@ public extension HostAPI {
         public var items: [AgentFeedItem]
         public var steps: [AgentFeedStep]?
         public var activeStatus: String?
+        public var meter: ContextMeter?
         /// Set when `items` has only what's new or different since this revision: a client that has it puts them in with
         /// `items(changing:)`, any other asks for the feed again.
         public var base: Int?
@@ -158,7 +174,7 @@ public extension HostAPI {
         }
     }
 
-    /// `session.setPanel`: `panel` true runs the agent without a terminal and shows its conversation, false opens its terminal.
+    /// `session.setPanel` uses `panel` true for Chat UI and false for Terminal.
     struct SessionPanel: Codable, Equatable, Sendable {
         public var sessionID: String
         public var panel: Bool

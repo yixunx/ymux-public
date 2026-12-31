@@ -43,7 +43,7 @@ final class GoalLinkUITests: FixtureUITestCase {
         XCTAssertTrue(app.navigationBars[other].waitForExistence(timeout: 15))
     }
 
-    func testMessageLinkShowsAnEarlierPostAndItsCopyMenu() {
+    func testMessageLinkShowsAnEarlierPostAndCopiesItsLink() {
         let id = call("/goal-id", ["title": reading])
         let message = "Confirm the release checklist"
         XCTAssertEqual(call("/post", ["goal": reading, "text": message]), "posted")
@@ -63,10 +63,39 @@ final class GoalLinkUITests: FixtureUITestCase {
         XCTAssertTrue(post.waitForExistence(timeout: 15))
         XCTAssertTrue(post.isHittable)
         shot("message_target")
+        let copy = app.buttons["copyMessageLink-\(entry)"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        XCTAssertEqual(copy.label, "Copy Link")
+        copy.tap()
+        assertPaste("[\(reading) · message](ymux://goal?id=\(id)&entry=\(entry))")
+    }
+
+    func testCopyPartOfMessageBody() {
+        let message = "Passport appointment confirmed"
+        XCTAssertEqual(call("/post", ["goal": reading, "text": message]), "posted")
+        let goal = app.staticTexts[reading].firstMatch
+        XCTAssertTrue(goal.waitForExistence(timeout: 20))
+        goal.tap()
+        let post = app.staticTexts[message].firstMatch
+        XCTAssertTrue(post.waitForExistence(timeout: 15))
+        shot("message_body")
         post.press(forDuration: 0.8)
-        let copy = app.buttons["copyMessageLink"]
+        shot("message_selection")
+        let copy = app.menuItems["Copy"].firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
         copy.tap()
+        assertPaste("appointment")
+    }
+
+    /// Read the pasteboard as the user does, without a cross-app paste permission prompt.
+    private func assertPaste(_ expected: String) {
+        let composer = app.textFields["composer"]
+        composer.tap()
+        composer.press(forDuration: 0.8)
+        let paste = app.menuItems["Paste"].firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        XCTAssertEqual(composer.value as? String, expected)
     }
 
     func testMoreMenuOffersCopyLink() {

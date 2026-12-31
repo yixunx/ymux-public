@@ -7,7 +7,11 @@ import YmuxCore
 @MainActor final class FeedMarkdownCache {
     static let shared = FeedMarkdownCache()
 
+    enum Mode: Hashable { case assistant, prompt, preview }
+
     struct Key: Hashable {
+        let mode: Mode
+        let syntax: [String: String]?
         let text: String
         let fontSize: Int // tenths of pt
         let themeKey: String
@@ -23,29 +27,35 @@ import YmuxCore
     private var order: [Key] = []
     private let maxEntries = 256
 
-    func segments(
+    /// The TextKit view and the segment cache must agree about color changes.
+    /// A panel shares its theme ID with the page, including after live edits.
+    func render(
         for text: String,
-        parsed: [FeedMarkdown.Segment]? = nil,
+        parsed: [FeedMarkdown.Segment],
+        mode: Mode = .assistant,
+        strongInk: String? = nil,
         fontSize: CGFloat,
         theme: WorkspaceTheme,
         highlightQuery: String
-    ) -> [RenderedSegment] {
+    ) -> (identity: Int, segments: [RenderedSegment]) {
         let q = highlightQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let themeKey = [
             theme.id, theme.background, theme.surface, theme.code,
             theme.color(.text), theme.color(.secondaryText),
-            theme.color(.mutedText), theme.color(.link), theme.color(.attention)
+            theme.color(.mutedText), theme.color(.link), theme.color(.attention), theme.color(.selection),
+            strongInk ?? ""
         ].joined(separator: "|")
         let key = Key(
+            mode: mode,
+            syntax: theme.syntax,
             text: text,
             fontSize: Int((fontSize * 10).rounded()),
             themeKey: themeKey,
             highlight: q.lowercased()
         )
         if let hit = entries[key] {
-            return hit
+            return (key.hashValue, hit)
         }
-        let parsed = parsed ?? FeedMarkdown.parse(text)
         let rendered: [RenderedSegment] = parsed.map { seg in
             switch seg {
             case .prose(let blocks):
@@ -53,6 +63,8 @@ import YmuxCore
                     blocks: blocks,
                     fontSize: fontSize,
                     theme: theme,
+                    prompt: mode != .assistant,
+                    strongInk: strongInk,
                     highlightQuery: q
                 ))
             case .codeBlock(let lang, let code):
@@ -65,20 +77,24 @@ import YmuxCore
         }
         entries[key] = rendered
         order.append(key)
-        return rendered
+        return (key.hashValue, rendered)
     }
 
     static func buildAttributedString(
         blocks: [FeedMarkdown.Block],
         fontSize: CGFloat,
         theme: WorkspaceTheme,
+        prompt: Bool,
+        strongInk: String?,
         highlightQuery: String
     ) -> NSAttributedString {
         let textColor = NSColor(themeHex: theme.color(.text))
         let secondaryColor = NSColor(themeHex: theme.color(.secondaryText))
         let mutedColor = NSColor(themeHex: theme.color(.mutedText))
         let linkColor = NSColor(themeHex: theme.color(.link))
-        let inlineCodeBg = NSColor(themeHex: theme.surface)
+        func ink(_ token: String) -> NSColor { NSColor(themeHex: theme.syntax?[token] ?? theme.color(.text)) }
+        let codeColor = ink("string"), titleColor = ink("title"), bulletColor = ink("bullet")
+        let strongColor = strongInk.map { NSColor(themeHex: $0) } ?? textColor
         let highlightBg = NSColor(themeHex: theme.color(.attention)).withAlphaComponent(0.38)
 
         let bodyFont = NSFont.systemFont(ofSize: fontSize, weight: .regular)
@@ -90,6 +106,7 @@ import YmuxCore
         let result = NSMutableAttributedString()
 
         for (index, block) in blocks.enumerated() {
+            if case .promptGap = block { continue }
             let isFirst = index == 0
             let isLast = index == blocks.count - 1
             let nextIsList: Bool = {
@@ -98,11 +115,15 @@ import YmuxCore
                 return false
             }()
 
-            if index > 0, case .table = blocks[index - 1] {
-                // Its last cell ended the line; this is only the space below it.
-                let gap = NSMutableParagraphStyle()
-                gap.maximumLineHeight = (fontSize * 0.6).rounded()
-                result.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 4), .paragraphStyle: gap]))
+            let afterGap = index > 0 && blocks[index - 1] == .promptGap
+            let previous = index - (afterGap ? 2 : 1)
+            if previous >= 0, case .table = blocks[previous] {
+                // Its last cell ended the line. Prompts use only source blank lines.
+                if !prompt {
+                    let gap = NSMutableParagraphStyle()
+                    gap.maximumLineHeight = (fontSize * 0.6).rounded()
+                    result.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 4), .paragraphStyle: gap]))
+                }
             } else if !isFirst {
                 result.append(NSAttributedString(string: "\n"))
             }
@@ -111,84 +132,55 @@ import YmuxCore
             let style = NSMutableParagraphStyle()
             style.minimumLineHeight = lineHeight
             style.lineBreakMode = .byWordWrapping
+            style.tailIndent = fontSize * 50
 
             switch block {
             case .paragraph(let inlines):
                 style.paragraphSpacing = isLast ? 0 : (fontSize * 0.55).rounded()
-                appendInlines(
-                    inlines,
-                    to: result,
-                    baseFont: bodyFont,
-                    codeFont: inlineCodeFont,
-                    textColor: textColor,
-                    linkColor: linkColor,
-                    inlineCodeBg: inlineCodeBg
-                )
+                appendInlines(inlines, to: result, baseFont: bodyFont, codeFont: inlineCodeFont,
+                              textColor: textColor, linkColor: linkColor, codeColor: codeColor,
+                              strongColor: strongColor, tagColor: secondaryColor)
 
             case .heading(_, let inlines):
                 style.paragraphSpacingBefore = isFirst ? 0 : (fontSize * 0.85).rounded()
                 style.paragraphSpacing = isLast ? 0 : (fontSize * 0.30).rounded()
-                appendInlines(
-                    inlines,
-                    to: result,
-                    baseFont: headingFont,
-                    codeFont: NSFont.monospacedSystemFont(ofSize: inlineCodeFont.pointSize, weight: .semibold),
-                    textColor: textColor,
-                    linkColor: linkColor,
-                    inlineCodeBg: inlineCodeBg
-                )
+                appendInlines(inlines, to: result, baseFont: headingFont, codeFont: inlineCodeFont,
+                              textColor: titleColor, linkColor: linkColor, codeColor: codeColor)
 
-            case .listItem(let ordered, let ordinal, let depth, let inlines):
+            case .listItem(_, _, let depth, let inlines), .promptList(_, let depth, let inlines):
+                let marker: String
+                switch block {
+                case .promptList(let original, _, _): marker = original
+                case .listItem(true, let ordinal, _, _): marker = "\(ordinal)."
+                default: marker = "•"
+                }
                 let baseIndent = CGFloat(depth) * indentStep
-                let markerWidth = ordered ? max(indentStep, (fontSize * 1.6).rounded()) : indentStep
+                let markerWidth = max(indentStep, (marker as NSString).size(withAttributes: [.font: bodyFont]).width + 5)
                 style.firstLineHeadIndent = baseIndent
                 style.headIndent = baseIndent + markerWidth
-                style.tabStops = [NSTextTab(textAlignment: .left, location: baseIndent + markerWidth)]
+                style.tabStops = [NSTextTab(textAlignment: .left, location: style.headIndent)]
                 style.paragraphSpacing = isLast ? 0 : (nextIsList ? (fontSize * 0.22).rounded() : (fontSize * 0.55).rounded())
-
-                let marker = ordered ? "\(ordinal).\t" : "•\t"
-                result.append(NSAttributedString(
-                    string: marker,
-                    attributes: [
-                        .font: bodyFont,
-                        .foregroundColor: mutedColor
-                    ]
-                ))
-                appendInlines(
-                    inlines,
-                    to: result,
-                    baseFont: bodyFont,
-                    codeFont: inlineCodeFont,
-                    textColor: textColor,
-                    linkColor: linkColor,
-                    inlineCodeBg: inlineCodeBg
-                )
+                result.append(NSAttributedString(string: marker + "\t", attributes: [.font: bodyFont, .foregroundColor: bulletColor]))
+                let title: Bool
+                if case .strong = inlines.first { title = inlines.count == 1 } else { title = false }
+                appendInlines(inlines, to: result, baseFont: bodyFont, codeFont: inlineCodeFont,
+                              textColor: textColor, linkColor: linkColor, codeColor: codeColor,
+                              strongColor: title ? titleColor : strongColor)
 
             case .blockquote(let inlines):
                 style.firstLineHeadIndent = 10
                 style.headIndent = 14
                 style.paragraphSpacing = isLast ? 0 : (fontSize * 0.55).rounded()
-                result.append(NSAttributedString(
-                    string: "▍ ",
-                    attributes: [
-                        .font: bodyFont,
-                        .foregroundColor: mutedColor
-                    ]
-                ))
-                appendInlines(
-                    inlines,
-                    to: result,
-                    baseFont: bodyFont,
-                    codeFont: inlineCodeFont,
-                    textColor: secondaryColor,
-                    linkColor: linkColor,
-                    inlineCodeBg: inlineCodeBg
-                )
+                result.append(NSAttributedString(string: "▍ ", attributes: [.font: bodyFont, .foregroundColor: secondaryColor]))
+                appendInlines(inlines, to: result, baseFont: bodyFont, codeFont: inlineCodeFont,
+                              textColor: secondaryColor, linkColor: linkColor, codeColor: codeColor)
 
+            case .promptGap: continue
             case .table(let table):
-                // Cells bring their own paragraph styles.
-                appendTable(table, to: result, endsText: isLast, bodyFont: bodyFont, headingFont: headingFont, codeFont: inlineCodeFont, lineHeight: (fontSize * 1.4).rounded(),
-                            textColor: textColor, linkColor: linkColor, inlineCodeBg: inlineCodeBg, border: mutedColor.withAlphaComponent(0.35), headerBg: inlineCodeBg)
+                appendTable(table, to: result, endsText: isLast, bodyFont: bodyFont, headingFont: headingFont,
+                            codeFont: inlineCodeFont, lineHeight: (fontSize * 1.4).rounded(),
+                            textColor: textColor, linkColor: linkColor, codeColor: codeColor,
+                            border: mutedColor.withAlphaComponent(0.35), headerBg: NSColor(themeHex: theme.surface))
                 continue
 
             case .thematicBreak:
@@ -202,9 +194,24 @@ import YmuxCore
                 ))
             }
 
-            let blockLen = result.length - blockStart
-            if blockLen > 0 {
-                result.addAttribute(.paragraphStyle, value: style, range: NSRange(location: blockStart, length: blockLen))
+            if prompt {
+                style.paragraphSpacingBefore = afterGap ? 8 : 0
+                style.paragraphSpacing = 0
+            }
+            if result.length > blockStart {
+                applyStyle(style, to: result, from: blockStart, font: bodyFont)
+                if afterGap {
+                    // Spacing before applies per newline in TextKit. The 8pt
+                    // gap belongs only to the first line after a blank line.
+                    let string = result.string as NSString
+                    let line = string.paragraphRange(for: NSRange(location: blockStart, length: 0))
+                    let end = NSMaxRange(line)
+                    if end < result.length {
+                        let continued = style.mutableCopy() as! NSMutableParagraphStyle
+                        continued.paragraphSpacingBefore = 0
+                        result.addAttribute(.paragraphStyle, value: continued, range: NSRange(location: end, length: result.length - end))
+                    }
+                }
             }
         }
 
@@ -214,11 +221,20 @@ import YmuxCore
         return result
     }
 
+    // TextKit 1 puts minimumLineHeight's extra leading above the glyphs.
+    // Split it evenly, keeping line advances and NSTextTable geometry intact.
+    private static func applyStyle(_ style: NSParagraphStyle, to text: NSMutableAttributedString, from start: Int, font: NSFont) {
+        let naturalHeight = floor(font.ascender - font.descender)
+        let lift = max(0, (style.minimumLineHeight - naturalHeight) / 2)
+        text.addAttributes([.paragraphStyle: style, .baselineOffset: lift],
+                           range: NSRange(location: start, length: text.length - start))
+    }
+
     /// A table TextKit lays out itself: columns share the panel's width by their content, and cells wrap.
     private static func appendTable(
         _ table: FeedMarkdown.Table, to out: NSMutableAttributedString, endsText: Bool,
         bodyFont: NSFont, headingFont: NSFont, codeFont: NSFont, lineHeight: CGFloat,
-        textColor: NSColor, linkColor: NSColor, inlineCodeBg: NSColor, border: NSColor, headerBg: NSColor
+        textColor: NSColor, linkColor: NSColor, codeColor: NSColor, border: NSColor, headerBg: NSColor
     ) {
         let grid = NSTextTable()
         grid.numberOfColumns = table.alignments.count
@@ -228,7 +244,7 @@ import YmuxCore
         let texts = ([table.header] + table.rows).enumerated().map { y, cells in
             cells.map { cell in
                 let text = NSMutableAttributedString()
-                appendInlines(cell, to: text, baseFont: y == 0 ? headingFont : bodyFont, codeFont: codeFont, textColor: textColor, linkColor: linkColor, inlineCodeBg: y == 0 ? .clear : inlineCodeBg)
+                appendInlines(cell, to: text, baseFont: y == 0 ? headingFont : bodyFont, codeFont: codeFont, textColor: textColor, linkColor: linkColor, codeColor: codeColor)
                 return text
             }
         }
@@ -253,7 +269,7 @@ import YmuxCore
                 // A cell is a paragraph. One that ends the text has no line break, which would show as an empty line.
                 let last = endsText && y == table.rows.count && x == cells.count - 1
                 if !last || out.length == start { out.append(NSAttributedString(string: last ? "\u{200B}" : "\n", attributes: [.font: bodyFont])) }
-                out.addAttribute(.paragraphStyle, value: style, range: NSRange(location: start, length: out.length - start))
+                applyStyle(style, to: out, from: start, font: bodyFont)
             }
         }
     }
@@ -284,7 +300,9 @@ import YmuxCore
         codeFont: NSFont,
         textColor: NSColor,
         linkColor: NSColor,
-        inlineCodeBg: NSColor,
+        codeColor: NSColor,
+        strongColor: NSColor? = nil,
+        tagColor: NSColor? = nil,
         isBold: Bool = false,
         isItalic: Bool = false,
         isStrikethrough: Bool = false,
@@ -293,6 +311,8 @@ import YmuxCore
         let resolvedFont = styledFont(base: baseFont, bold: isBold, italic: isItalic)
         for inline in inlines {
             switch inline {
+            case .promptTag(let line):
+                out.append(NSAttributedString(string: line, attributes: [.font: baseFont, .foregroundColor: tagColor ?? textColor]))
             case .text(let s):
                 var attrs: [NSAttributedString.Key: Any] = [
                     .font: resolvedFont,
@@ -303,38 +323,39 @@ import YmuxCore
                 }
                 if let linkURL {
                     attrs[.link] = linkURL
+                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
                 }
                 out.append(NSAttributedString(string: s, attributes: attrs))
 
             case .code(let code):
                 var attrs: [NSAttributedString.Key: Any] = [
                     .font: codeFont,
-                    .foregroundColor: linkURL != nil ? linkColor : textColor,
-                    .backgroundColor: inlineCodeBg
+                    .foregroundColor: linkURL != nil ? linkColor : codeColor
                 ]
                 if let linkURL {
                     attrs[.link] = linkURL
+                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
                 }
-                out.append(NSAttributedString(string: " \(code) ", attributes: attrs))
+                out.append(NSAttributedString(string: code, attributes: attrs))
 
             case .strong(let children):
                 appendInlines(
                     children, to: out, baseFont: baseFont, codeFont: codeFont,
-                    textColor: textColor, linkColor: linkColor, inlineCodeBg: inlineCodeBg,
+                    textColor: strongColor ?? textColor, linkColor: linkColor, codeColor: codeColor,
                     isBold: true, isItalic: isItalic, isStrikethrough: isStrikethrough, linkURL: linkURL
                 )
 
             case .emphasis(let children):
                 appendInlines(
                     children, to: out, baseFont: baseFont, codeFont: codeFont,
-                    textColor: textColor, linkColor: linkColor, inlineCodeBg: inlineCodeBg,
+                    textColor: textColor, linkColor: linkColor, codeColor: codeColor, strongColor: strongColor,
                     isBold: isBold, isItalic: true, isStrikethrough: isStrikethrough, linkURL: linkURL
                 )
 
             case .strikethrough(let children):
                 appendInlines(
                     children, to: out, baseFont: baseFont, codeFont: codeFont,
-                    textColor: textColor, linkColor: linkColor, inlineCodeBg: inlineCodeBg,
+                    textColor: textColor, linkColor: linkColor, codeColor: codeColor, strongColor: strongColor,
                     isBold: isBold, isItalic: isItalic, isStrikethrough: true, linkURL: linkURL
                 )
 
@@ -343,7 +364,7 @@ import YmuxCore
                     ?? URL(string: destination.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? "")
                 appendInlines(
                     label, to: out, baseFont: baseFont, codeFont: codeFont,
-                    textColor: textColor, linkColor: linkColor, inlineCodeBg: inlineCodeBg,
+                    textColor: textColor, linkColor: linkColor, codeColor: codeColor, strongColor: strongColor,
                     isBold: isBold, isItalic: isItalic, isStrikethrough: isStrikethrough, linkURL: url
                 )
             }
@@ -353,7 +374,7 @@ import YmuxCore
     private static func styledFont(base: NSFont, bold: Bool, italic: Bool) -> NSFont {
         var font = base
         if bold {
-            font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+            font = NSFont.systemFont(ofSize: base.pointSize, weight: .semibold)
         }
         if italic {
             font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
@@ -409,6 +430,31 @@ enum FeedHighlightText {
 
 // MARK: - TextKit 1 Prose View
 
+// TextKit 1 gives fillBackgroundRectArray the actual per-line rectangles,
+// including wrapped selections, bidirectional runs and cells. Leave text
+// blocks (their borders and header fills) and paragraph layout to AppKit.
+final class FeedProseLayoutManager: NSLayoutManager {
+    override func fillBackgroundRectArray(
+        _ rectArray: UnsafePointer<NSRect>, count: Int, forCharacterRange range: NSRange, color: NSColor
+    ) {
+        guard let storage = textStorage, range.location < storage.length,
+              let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle,
+              style.minimumLineHeight > 0 else {
+            return super.fillBackgroundRectArray(rectArray, count: count, forCharacterRange: range, color: color)
+        }
+        let height = style.minimumLineHeight
+        // Keep about 1.25 em of the 1.55 em prose / 1.4 em cell line.
+        let inset = (height * (style.textBlocks.isEmpty ? 0.10 : 0.05) * 2).rounded() / 2
+        for rect in UnsafeBufferPointer(start: rectArray, count: count) {
+            guard rect.height == height, rect.width > 1 else {
+                rect.fill()
+                continue
+            }
+            rect.insetBy(dx: 0, dy: inset).fill()
+        }
+    }
+}
+
 /// Non-scrolling TextKit 1 `NSTextView` sized to its exact wrapped content height.
 /// Provides smooth text selection within each assistant message, clickable links,
 /// and zero scroll-wheel interception.
@@ -419,6 +465,8 @@ struct FeedProseTextView: NSViewRepresentable {
     let selectionColor: NSColor
     let remote: Bool
     let onOpenLink: (URL) -> Void
+    var rawPrompt: String?
+    var limitLines = false
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onOpenLink: onOpenLink)
@@ -433,6 +481,7 @@ struct FeedProseTextView: NSViewRepresentable {
             view = recycled
         } else {
             view = SizedProseTextView(usingTextLayoutManager: false)
+            view.textContainer?.replaceLayoutManager(FeedProseLayoutManager())
             view.isEditable = false
             view.isSelectable = true
             view.drawsBackground = false
@@ -466,9 +515,10 @@ struct FeedProseTextView: NSViewRepresentable {
         if nsView.selectedRange().length > 0 {
             nsView.setSelectedRange(NSRange(location: 0, length: 0))
         }
+        nsView.rawPrompt = nil
         nsView.appliedIdentity = 0
         nsView.cachedMeasurement = nil
-        nsView.lastLaidOutWidth = 0
+        nsView.proposedMeasurement = nil
         if textViewPool.count < maxPoolSize {
             textViewPool.append(nsView)
         }
@@ -481,9 +531,12 @@ struct FeedProseTextView: NSViewRepresentable {
     }
 
     private func applyContent(to view: SizedProseTextView) {
+        view.rawPrompt = rawPrompt
+        view.lineLimit = limitLines ? 8 : 0
         if view.appliedIdentity != contentIdentity || view.textStorage?.length != attributedText.length {
             view.linkTextAttributes = [
                 .foregroundColor: linkColor,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
                 .cursor: NSCursor.pointingHand
             ]
             view.selectedTextAttributes = [
@@ -491,7 +544,10 @@ struct FeedProseTextView: NSViewRepresentable {
             ]
             view.appliedIdentity = contentIdentity
             view.cachedMeasurement = nil
+            view.proposedMeasurement = nil
             view.textStorage?.setAttributedString(attributedText)
+            view.invalidateIntrinsicContentSize()
+            view.needsDisplay = true
         }
     }
 
@@ -508,58 +564,85 @@ struct FeedProseTextView: NSViewRepresentable {
     }
 
     final class SizedProseTextView: NSTextView {
+        var lineLimit = 0 {
+            didSet {
+                guard oldValue != lineLimit else { return }
+                cachedMeasurement = nil
+                proposedMeasurement = nil
+                textContainer?.maximumNumberOfLines = lineLimit
+                textContainer?.lineBreakMode = .byClipping
+            }
+        }
         var appliedIdentity: Int = 0
         var cachedMeasurement: (width: CGFloat, height: CGFloat)?
-        var lastLaidOutWidth: CGFloat = 0
+        var proposedMeasurement: (width: CGFloat, height: CGFloat)?
+
+        // SwiftUI can probe another width after committing a frame, without
+        // ever setting the frame again. Keep those probes off the layout
+        // manager used for painting, selection and hit testing.
+        private lazy var probe: NSTextContainer = {
+            let layout = NSLayoutManager()
+            layout.backgroundLayoutEnabled = false
+            let container = NSTextContainer()
+            container.lineFragmentPadding = 0
+            layout.addTextContainer(container)
+            textStorage?.addLayoutManager(layout)
+            return container
+        }()
 
         override var intrinsicContentSize: NSSize {
-            if let cached = cachedMeasurement {
-                return NSSize(width: NSView.noIntrinsicMetric, height: cached.height)
-            }
-            if bounds.width > 1 {
-                let size = measuredSize(forWidth: bounds.width)
-                return NSSize(width: NSView.noIntrinsicMetric, height: size.height)
-            }
-            return NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+            let height = bounds.width > 1 ? measuredSize(forWidth: bounds.width).height
+                : cachedMeasurement?.height ?? NSView.noIntrinsicMetric
+            return NSSize(width: NSView.noIntrinsicMetric, height: height)
         }
 
         func measuredSize(forWidth width: CGFloat) -> CGSize {
-            let quantizedWidth = floor(width)
-            if let cached = cachedMeasurement, abs(cached.width - quantizedWidth) < 0.5 {
+            let proposed = floor(width)
+            let speculative = bounds.width > 1 && proposed != floor(bounds.width)
+            if let cached = speculative ? proposedMeasurement : cachedMeasurement, cached.width == proposed {
                 return CGSize(width: width, height: cached.height)
             }
-            guard let container = textContainer, let layoutManager else {
+            guard let container = speculative ? probe : textContainer, let layout = container.layoutManager else {
                 return CGSize(width: width, height: 18)
             }
+            container.maximumNumberOfLines = lineLimit
+            container.lineBreakMode = .byClipping
             container.widthTracksTextView = false
             container.heightTracksTextView = false
-            container.size = NSSize(width: quantizedWidth, height: .greatestFiniteMagnitude)
-            layoutManager.ensureLayout(for: container)
-            let rect = layoutManager.usedRect(for: container)
-            let height = max(1, ceil(rect.height))
-            cachedMeasurement = (quantizedWidth, height)
+            container.size = NSSize(width: proposed, height: .greatestFiniteMagnitude)
+            layout.ensureLayout(for: container)
+            let height = max(1, ceil(layout.usedRect(for: container).maxY))
+            if speculative { proposedMeasurement = (proposed, height) }
+            else { cachedMeasurement = (proposed, height) }
             return CGSize(width: width, height: height)
         }
 
         override func setFrameSize(_ newSize: NSSize) {
             super.setFrameSize(newSize)
-            let quantized = floor(newSize.width)
-            if quantized > 1, abs(quantized - lastLaidOutWidth) >= 0.5 {
-                lastLaidOutWidth = quantized
-                cachedMeasurement = nil
-                if let container = textContainer {
-                    container.size = NSSize(width: quantized, height: .greatestFiniteMagnitude)
-                }
-                invalidateIntrinsicContentSize()
-            }
+            let width = floor(bounds.width)
+            guard width > 1, let container = textContainer, container.size.width != width else { return }
+            container.size = NSSize(width: width, height: .greatestFiniteMagnitude)
+            cachedMeasurement = nil
+            invalidateIntrinsicContentSize()
         }
 
         var remote = false
+        var rawPrompt: String?
+        @objc private func copyPrompt() {
+            guard let rawPrompt else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(rawPrompt, forType: .string)
+        }
         override func menu(for event: NSEvent) -> NSMenu? {
-            let menu = super.menu(for: event)
-            guard let file = revealTarget(at: convert(event.locationInWindow, from: nil)) else { return menu }
-            let result = menu ?? NSMenu()
-            FinderReveal.add(to: result, url: file)
+            let result = super.menu(for: event) ?? NSMenu()
+            if rawPrompt != nil {
+                let item = NSMenuItem(title: "Copy prompt", action: #selector(copyPrompt), keyEquivalent: "")
+                item.target = self
+                result.insertItem(item, at: 0)
+            }
+            if let file = revealTarget(at: convert(event.locationInWindow, from: nil)) {
+                FinderReveal.add(to: result, url: file)
+            }
             return result
         }
 
@@ -604,7 +687,11 @@ struct FeedProseTextView: NSViewRepresentable {
 
 struct AgentFeedMarkdownView: View, Equatable {
     let text: String
-    let parsed: [FeedMarkdown.Segment]?
+    let parsed: [FeedMarkdown.Segment]
+    var mode: FeedMarkdownCache.Mode = .assistant
+    var rawPrompt: String?
+    var limitLines = false
+    @Environment(\.agentStrongInk) private var strongInk
     let fontSize: CGFloat
     let theme: WorkspaceTheme
     let highlightQuery: String
@@ -612,10 +699,17 @@ struct AgentFeedMarkdownView: View, Equatable {
     let onOpenLink: (URL) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.remote == rhs.remote && lhs.text == rhs.text
+        lhs.remote == rhs.remote && lhs.text == rhs.text && lhs.mode == rhs.mode
+            && lhs.rawPrompt == rhs.rawPrompt && lhs.limitLines == rhs.limitLines
             && lhs.fontSize == rhs.fontSize
             && lhs.theme == rhs.theme
             && lhs.highlightQuery == rhs.highlightQuery
+    }
+
+    private func proseWidth(_ index: Int) -> CGFloat {
+        if case .prose(let blocks) = parsed[index],
+           blocks.contains(where: { if case .table = $0 { return true }; return false }) { return .infinity }
+        return 50 * fontSize
     }
 
     private var codeBackgroundColor: Color {
@@ -624,31 +718,18 @@ struct AgentFeedMarkdownView: View, Equatable {
             : Color(nsColor: NSColor(themeHex: theme.code))
     }
 
-    private var contentIdentity: Int {
-        var hasher = Hasher()
-        hasher.combine(text)
-        hasher.combine(Int((fontSize * 10).rounded()))
-        hasher.combine(theme.id)
-        hasher.combine(theme.background)
-        let textHex: String = theme.color(.text)
-        let linkHex: String = theme.color(.link)
-        hasher.combine(textHex)
-        hasher.combine(linkHex)
-        hasher.combine(highlightQuery.lowercased())
-        return hasher.finalize()
-    }
-
     var body: some View {
-        let segments = FeedMarkdownCache.shared.segments(
+        let (baseIdentity, segments) = FeedMarkdownCache.shared.render(
             for: text,
             parsed: parsed,
+            mode: mode,
+            strongInk: strongInk,
             fontSize: fontSize,
             theme: theme,
             highlightQuery: highlightQuery
         )
         let linkNS = NSColor(themeHex: theme.color(.link))
         let selNS = NSColor(themeHex: theme.color(.selection))
-        let baseIdentity = contentIdentity
 
         if segments.count == 1, case .prose(let attr) = segments[0] {
             FeedProseTextView(
@@ -656,9 +737,9 @@ struct AgentFeedMarkdownView: View, Equatable {
                 contentIdentity: baseIdentity,
                 linkColor: linkNS,
                 selectionColor: selNS, remote: remote,
-                onOpenLink: onOpenLink
+                onOpenLink: onOpenLink, rawPrompt: rawPrompt, limitLines: limitLines
             )
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: proseWidth(0), alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
         } else {
             VStack(alignment: .leading, spacing: 8) {
@@ -670,9 +751,9 @@ struct AgentFeedMarkdownView: View, Equatable {
                             contentIdentity: baseIdentity ^ (idx &* 31),
                             linkColor: linkNS,
                             selectionColor: selNS, remote: remote,
-                            onOpenLink: onOpenLink
+                            onOpenLink: onOpenLink, rawPrompt: rawPrompt, limitLines: limitLines
                         )
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: proseWidth(idx), alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
 
                     case .codeBlock(_, let code):

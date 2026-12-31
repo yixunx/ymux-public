@@ -3,16 +3,8 @@ import YmuxCore
 import YmuxProtocol
 import YmuxInlineApps
 
-/// How a discussion page shows an entry's `ymux-app` blocks (#356). The page itself never runs
-/// them: each app with a snapshot becomes a slot of the app's height (`data-app`), and the
-/// discussion's overlay (`InlineAppOverlay`) puts the app's own sandboxed view over the slot.
-/// A block without a snapshot shows why. Only a saved agent entry has apps: a user's reply, a
-/// deleted entry or an edit preview renders its blocks as code.
+/// A saved app becomes a button in the discussion. Its HTML runs only in the panel.
 enum InlineAppMarkup {
-    /// The slot's header, which the overlay draws, above the app.
-    static let headerHeight = 34
-
-    /// The entry's body HTML, with its apps' slots.
     static func body(_ entry: GoalLedgerEntry, surface: InlineApp.Surface) -> String {
         guard InlineApp.entryShowsApps(authorID: entry.authorID, kind: entry.kind), entry.deletedAt == nil, InlineApp.mayContainBlock(entry.body) else { return LedgerMarkdown.render(entry.body) }
         let segments = InlineApp.segments(entry.body)
@@ -20,12 +12,12 @@ enum InlineAppMarkup {
         return segments.map { segment in
             switch segment {
             case .markdown(let text): return LedgerMarkdown.render(text)
-            case .app(let index, let block): return slot(InlineApp.Ref(surface: surface, entryID: entry.id, index: index), block: block, surface: surface)
+            case .app(let index, let block): return button(InlineApp.Ref(surface: surface, entryID: entry.id, index: index), block: block, surface: surface)
             }
         }.joined()
     }
 
-    /// The apps of `entries` that have a snapshot, by `Ref.key`, for the overlay.
+    /// The apps of `entries` that have a snapshot, by `Ref.key`, for the panel.
     static func apps(_ entries: [GoalLedgerEntry], surface: InlineApp.Surface) -> [String: (ref: InlineApp.Ref, block: InlineApp.Block)] {
         var result: [String: (ref: InlineApp.Ref, block: InlineApp.Block)] = [:]
         for entry in entries where InlineApp.entryShowsApps(authorID: entry.authorID, kind: entry.kind) && entry.deletedAt == nil && InlineApp.mayContainBlock(entry.body) {
@@ -38,7 +30,7 @@ enum InlineAppMarkup {
         return result
     }
 
-    private static func slot(_ ref: InlineApp.Ref, block: InlineApp.Block?, surface: InlineApp.Surface) -> String {
+    private static func button(_ ref: InlineApp.Ref, block: InlineApp.Block?, surface: InlineApp.Surface) -> String {
         guard let block else {
             return "<div class=\"app-note\">This app block isn't valid JSON, so ymux can't show it.</div>"
         }
@@ -47,37 +39,50 @@ enum InlineAppMarkup {
             let reason = LedgerMarkdown.escape(block.error ?? "ymux didn't save a copy of it")
             return "<div class=\"app-note\"><strong>\(title)</strong> isn't available: \(reason)</div>"
         }
-        // The snapshot is part of the markup, so a reload (a new snapshot) patches the slot.
-        return "<div class=\"app-slot\" data-app=\"\(LedgerMarkdown.escape(ref.key))\" data-snapshot=\"\(LedgerMarkdown.escape(snapshot))\" style=\"height:\(block.displayHeight + headerHeight)px\">"
-            + "<div class=\"app-fallback\"><strong>\(title)</strong><span>Interactive app</span></div></div>"
+        return """
+        <button type="button" class="app-button" data-app="\(LedgerMarkdown.escape(ref.key))" data-snapshot="\(LedgerMarkdown.escape(snapshot))">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="2" y="3" width="16" height="14" rx="3"/><path d="M12 3v14"/>
+          </svg>
+          <span class="app-title">\(title)</span>
+          <span class="app-open">Open in Panel</span><span class="app-active">Showing in Panel</span>
+        </button>
+        """
     }
 
     static let css = """
-    .app-slot{position:relative;margin:10px 0;border:1px solid var(--line);border-radius:8px;background:var(--raised);overflow:hidden}
-    .app-fallback{display:flex;gap:8px;align-items:baseline;padding:8px 12px;color:var(--muted);font-size:.923rem}.app-fallback strong{color:var(--text);font-weight:600}
+    .app-button{display:flex;align-items:center;gap:9px;width:100%;box-sizing:border-box;appearance:none;margin:10px 0;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--raised);font:inherit;font-size:.92rem;color:var(--link,var(--accent));text-align:left;cursor:pointer}
+    .app-button svg{flex:none}
+    .app-title{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:600;color:var(--text)}
+    .app-open,.app-active{font-size:.85rem;font-weight:500}
+    .app-button:hover,.app-button[aria-current]{border-color:currentColor;background:color-mix(in srgb,currentColor 8%,var(--raised))}
+    .app-button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+    .app-button:not([aria-current]) .app-active,.app-button[aria-current] .app-open{display:none}
     .app-note{margin:10px 0;padding:8px 12px;border:1px dashed var(--line);border-radius:8px;color:var(--muted);font-size:.923rem}.app-note strong{color:var(--text)}
     """
 
-    /// Reports where the page's slots are, in the view's coordinates, whenever that may have
-    /// changed: scrolling, resizing, patches. It runs in a world of its own; the page's own
-    /// JavaScript stays off.
-    static let slotScript = """
+    /// Delegation survives message patches. Only the host can choose the active app, and
+    /// the label lives outside the cached message HTML so a click leaves selection intact.
+    static let buttonScript = """
     (() => {
-      let pending = false, last = -1;
-      const report = () => {
-        pending = false;
-        const slots = [...document.querySelectorAll('[data-app]')].map(e => { const r = e.getBoundingClientRect(); return { key: e.dataset.app, snapshot: e.dataset.snapshot || '', x: r.left, y: r.top, w: r.width, h: r.height }; });
-        if (!slots.length && last === 0) return;
-        last = slots.length;
-        window.webkit.messageHandlers.ymuxAppSlots.postMessage({ slots, w: window.innerWidth, h: window.innerHeight });
+      document.addEventListener('click', event => {
+        const button = event.target.closest('button[data-app]');
+        if (button) window.webkit.messageHandlers.ymuxOpenApp.postMessage([button.dataset.app, button.dataset.snapshot]);
+      });
+      let active;
+      function mark() {
+        for (const button of document.querySelectorAll('button[data-app]')) {
+          if (button.dataset.app === active) button.setAttribute('aria-current','true');
+          else button.removeAttribute('aria-current');
+        }
+      }
+      const patches = new MutationObserver(mark);
+      window.ymuxShowingApp = key => {
+        active = key;
+        patches.disconnect();
+        if (key) patches.observe(document.body, {childList:true, subtree:true});
+        mark();
       };
-      const later = () => { if (!pending) { pending = true; requestAnimationFrame(report); } };
-      window.addEventListener('scroll', report, { passive: true, capture: true });
-      window.addEventListener('resize', later);
-      new MutationObserver(later).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
-      if (window.ResizeObserver) new ResizeObserver(later).observe(document.documentElement);
-      Object.defineProperty(window, '__ymuxReportAppSlots', { value: () => { last = -1; report(); } });
-      later();
     })();
     """
 }

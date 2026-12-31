@@ -1,10 +1,42 @@
 import SwiftUI
 import YmuxCore
 
-/// What the agent panel shows beside the page (#398): the page's agent, as always, or the goal
-/// manager, so you can talk to it without leaving the page (or the Inbox item). The page stays
-/// what it is, so an Inbox item on it isn't paused (#388).
-enum AgentPanelMode: Equatable { case agent, goalManager, newGoal }
+/// The inspector belongs to one workspace window. Changing its contents leaves the
+/// page (and any Inbox item) in place.
+enum AgentPanelMode: Equatable {
+    case agent, goalManager, newGoal, app(InlineAppController)
+
+    var app: InlineAppController? {
+        if case .app(let controller) = self { controller } else { nil }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var agentPanelSelection: AgentPanelSelection? = nil
+}
+
+/// Only the discussion that opened the app can update or replace it. Keeping the
+/// source weak also lets a departing page retire its app without retaining WebKit.
+@MainActor @Observable final class AgentPanelSelection {
+    private(set) var mode = AgentPanelMode.agent
+    @ObservationIgnored private(set) weak var source: LedgerStack?
+
+    func select(_ next: AgentPanelMode, from stack: LedgerStack? = nil) {
+        guard mode != next else { return }
+        mode.app?.stop()
+        if source !== stack { source?.markApp(nil) }
+        source = stack
+        mode = next
+        if let app = next.app {
+            stack?.markApp(app.ref.key)
+            app.run()
+        }
+    }
+
+    func dismissApp() {
+        if mode.app != nil { select(.agent) }
+    }
+}
 
 /// Above the panel while it shows something else than the page's agent: the way back to it.
 struct AgentPanelModeBar: View {
@@ -21,6 +53,10 @@ struct AgentPanelModeBar: View {
             tab("Goal manager", .goalManager, help: Shortcuts.help("The goal manager", .showManager))
             if offersNewGoal || mode == .newGoal { tab("New goal", .newGoal, help: Shortcuts.help("A new goal, beside this item", .inboxNewGoal)) }
             Spacer(minLength: 0)
+            if mode.app != nil {
+                Button { select(.agent) } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).help("Close app (Esc)").accessibilityLabel("Close app")
+            }
         }
         .padding(.horizontal, 12).padding(.bottom, 8)
         .overlay(alignment: .bottom) { Divider() }
@@ -95,5 +131,82 @@ struct GoalManagerPanel: View {
         } else {
             (Text("To: ").foregroundColor(.secondary) + Text(model.view.managerLabel(conversationID))).lineLimit(1).help(model.view.managerLabel(conversationID))
         }
+    }
+}
+
+extension WorkspaceView {
+    func showsNativeFeed(_ s: Session) -> Bool {
+        !s.isNewManagerConversation && !s.isHistoryOnly && s.usesNativeFeed
+            && !(s.isHibernated && !isOnFinishedGoal(s))
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var agentPromptBand: String? = nil
+    @Entry var agentStrongInk: String? = nil
+    @Entry var agentComposerFill: Color? = nil
+}
+
+/// A single entry per inspector. Compare the whole theme because file and
+/// custom themes can change in place without changing their ID.
+@MainActor final class AgentPanelThemeCache {
+    struct Palette {
+        let theme: WorkspaceTheme
+        let composer: String
+        let band: String
+        let strong: String
+    }
+    private var last: (source: WorkspaceTheme, increasedContrast: Bool, palette: Palette)?
+
+    func resolve(_ theme: WorkspaceTheme, increasedContrast: Bool) -> Palette {
+        if let last, last.source == theme, last.increasedContrast == increasedContrast { return last.palette }
+        let (panel, band, strong) = theme.agentPanelPalette(increasedContrast: increasedContrast)
+        let fill = theme.isLightAppearance ? WorkspaceTheme.mix(theme.background, panel.background, 0.45)
+            : WorkspaceTheme.mix(panel.surface, panel.background, 0.55)
+        let palette = Palette(theme: panel, composer: fill, band: band, strong: strong)
+        last = (theme, increasedContrast, palette)
+        return palette
+    }
+}
+
+/// Include the title strip in the feed's palette, without changing terminal,
+/// new-goal or interactive app views, or replacing the inspector's identity.
+struct AgentPanelAppearance: ViewModifier {
+    @LiveModel var model: any WorkspaceHost
+    let mode: AgentPanelMode
+    let managerID: String?
+    let theme: WorkspaceTheme
+    @Environment(\.workspaceWindow) private var workspace
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var cache = AgentPanelThemeCache()
+
+    private var showsFeed: Bool {
+        switch mode {
+        case .app, .newGoal: return false
+        case .goalManager:
+            guard let manager = model.view.goalManager(managerID) ?? model.view.topManager else { return false }
+            return model.view.showsNativeFeed(manager)
+        case .agent:
+            if let remote = model as? RemoteHost {
+                guard let goal = remote.ui.selectedGoalID else { return false }
+                return remote.ui.shownAgent(inGoal: goal)?.usesNativeFeed == true && remote.hello?.supports(.agyACP) == true
+            }
+            guard let id = workspace.selectedID(model) else { return false }
+            return model.view.derived("showsNativeFeed", id) { view in
+                view.session(id).map(view.showsNativeFeed) ?? false
+            }
+        }
+    }
+
+    func body(content: Content) -> some View {
+        let palette = showsFeed ? cache.resolve(theme, increasedContrast: contrast == .increased) : nil
+        let panel = palette?.theme ?? theme
+        content
+            .background(panel.backgroundColor)
+            .foregroundStyle(panel.textColor, panel.secondaryTextColor, panel.mutedTextColor)
+            .environment(\.workspaceTheme, panel)
+            .environment(\.agentPromptBand, palette?.band)
+            .environment(\.agentStrongInk, palette?.strong)
+            .environment(\.agentComposerFill, palette.map { Color(nsColor: NSColor(themeHex: $0.composer)) })
     }
 }

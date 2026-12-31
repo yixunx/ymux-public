@@ -12,11 +12,13 @@ actor AgentFeedBuilder {
     final class Snapshot: Sendable {
         let key: Key
         let result: FeedBuildResult
+        let prompts: [String: FeedMarkdown.Prompt]
         let markdown: [String: [FeedMarkdown.Segment]]
 
-        init(key: Key, result: FeedBuildResult, markdown: [String: [FeedMarkdown.Segment]]) {
+        init(key: Key, result: FeedBuildResult, prompts: [String: FeedMarkdown.Prompt] = [:], markdown: [String: [FeedMarkdown.Segment]]) {
             self.key = key
             self.result = result
+            self.prompts = prompts
             self.markdown = markdown
         }
     }
@@ -46,14 +48,22 @@ actor AgentFeedBuilder {
         // Keep only the current window's parsed prose. TextKit and themed
         // attributed strings still belong to the main actor.
         var markdown: [String: [FeedMarkdown.Segment]] = [:]
+        var prompts: [String: FeedMarkdown.Prompt] = [:]
         for turn in result.turns {
-            for case let .assistant(_, text, _) in turn.blocks {
+            for block in turn.blocks {
                 try Task.checkCancellation()
-                markdown[text] = last?.markdown[text] ?? FeedMarkdown.parse(text)
+                switch block {
+                case .assistant(_, let text, _):
+                    markdown[text] = last?.markdown[text] ?? FeedMarkdown.parse(text)
+                case .user(_, _, let presentation):
+                    let text = presentation.cleanedText
+                    prompts[text] = last?.prompts[text] ?? FeedMarkdown.Prompt(text)
+                default: break
+                }
             }
         }
         try Task.checkCancellation()
-        let snapshot = Snapshot(key: key, result: result, markdown: markdown)
+        let snapshot = Snapshot(key: key, result: result, prompts: prompts, markdown: markdown)
         last = snapshot
         return snapshot
     }
@@ -84,7 +94,7 @@ actor AgentFeedBuilder {
         if displayed != nil { displayed = nil }
     }
 
-    func request(for key: String, build: @escaping Build) {
+    func request(for key: String, requestedAt: ContinuousClock.Instant = .now, build: @escaping Build) {
         if session != key {
             cancel()
             session = key
@@ -99,8 +109,10 @@ actor AgentFeedBuilder {
                 guard !Task.isCancelled, self.generation == token else { return }
                 if self.displayed == nil {
                     // A cache hit can return during the same SwiftUI transaction
-                    // as the discussion flip. Give that frame a chance to commit.
-                    try? await Task.sleep(for: .milliseconds(12))
+                    // as the discussion flip. Allow the first frame 12ms from
+                    // selection, including the time spent preparing that frame.
+                    let deadline = requestedAt.advanced(by: .milliseconds(12))
+                    if deadline > .now { try? await Task.sleep(until: deadline, clock: .continuous) }
                 }
                 guard !Task.isCancelled, self.generation == token else { return }
                 if let snapshot { self.displayed = snapshot }

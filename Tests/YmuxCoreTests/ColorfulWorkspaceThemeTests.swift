@@ -18,7 +18,7 @@ final class ColorfulWorkspaceThemeTests: XCTestCase {
             let group = try XCTUnwrap(gallery.groups.first { $0.title == (light ? "Light" : "Dark") })
             XCTAssertTrue(group.themes.contains(theme), id)
             XCTAssertEqual(try theme.validatedColors(), theme, id)
-            XCTAssertEqual(Set(try XCTUnwrap(theme.roles).keys), Set(WorkspaceTheme.Role.allCases.map(\.rawValue)), id)
+            try assertCompleteThemeRoles(theme)
             XCTAssertEqual(Set(try XCTUnwrap(theme.syntax).keys), Set(WorkspaceTheme.SyntaxToken.allCases.map(\.rawValue)), id)
             XCTAssertEqual(theme.terminalPalette?.count, 16, id)
         }

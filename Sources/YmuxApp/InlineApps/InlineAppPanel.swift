@@ -1,4 +1,4 @@
-import AppKit
+import SwiftUI
 import WebKit
 import YmuxCore
 import YmuxMac
@@ -22,9 +22,7 @@ import YmuxInlineApps
     var request: (InlineApp.Block) -> String? = { _ in nil }
 }
 
-/// Apps running at once, on this Mac (`InlineApp.maximumRunning`). An app starts by itself
-/// when a slot is free; Run on another stops the one used longest ago, preferring one that's
-/// scrolled out of view.
+/// Across windows, opening a fourth app stops the one used longest ago.
 @MainActor final class InlineAppRuntime {
     static let shared = InlineAppRuntime()
     private var running: [ObjectIdentifier: WeakController] = [:]
@@ -37,7 +35,7 @@ import YmuxInlineApps
     func makeRoom(for controller: InlineAppController) {
         let others = running.values.compactMap(\.controller).filter { $0 !== controller && $0.isRunning }
         guard others.count >= InlineApp.maximumRunning else { return }
-        let victim = others.sorted { ($0.visible ? 1 : 0, $0.lastUsed) < ($1.visible ? 1 : 0, $1.lastUsed) }.first
+        let victim = others.min { $0.lastUsed < $1.lastUsed }
         victim?.stop(reason: "Stopped to run another app")
     }
 }
@@ -53,7 +51,6 @@ import YmuxInlineApps
     private(set) var status: Status = .stopped(nil) { didSet { onChange?() } }
     private(set) var app: InlineAppWebView?
     var onChange: (() -> Void)?
-    var visible = false
     private(set) var lastUsed = Date()
     var isRunning: Bool { status == .running || status == .loading }
     private var pendingState: String?? = nil
@@ -81,8 +78,10 @@ import YmuxInlineApps
                 async let state = host.inlineAppState(ref)
                 let (page, saved) = try await (html, state)
                 guard self.generation == generation, self.status == .loading else { return }
-                let app = try await InlineAppWebView.make(html: page, state: saved, title: block.displayTitle, theme: self.page.theme, delegate: self)
+                let theme = self.page.theme
+                let app = try await InlineAppWebView.make(html: page, state: saved, title: block.displayTitle, theme: theme, delegate: self)
                 guard self.generation == generation, self.status == .loading else { app.stop(); return }
+                if theme != self.page.theme { app.setTheme(self.page.theme) }
                 self.app = app
                 self.status = .running
             } catch {
@@ -105,14 +104,18 @@ import YmuxInlineApps
     /// Reload app source: the host copies the file again, and the page shows the new snapshot
     /// (a new controller). Asks first: the app's state starts over.
     func reload(in window: NSWindow?) {
-        guard let host = page.host, host.supportsInlineApps else { return }
+        guard !dialogOpen, let window, let host = page.host, host.supportsInlineApps else { return }
+        dialogOpen = true
+        let generation = generation
         Task { @MainActor in
+            defer { dialogOpen = false }
+            guard self.generation == generation else { return }
             let alert = NSAlert()
             alert.messageText = "Reload “\(block.displayTitle)” from its file?"
             alert.informativeText = "ymux reads \(block.path) again\(page.hostName.map { " on \($0)" } ?? ""). The app starts over: its saved choices are cleared."
             alert.addButton(withTitle: "Reload"); alert.addButton(withTitle: "Cancel")
-            guard await Self.present(alert, in: window) == .alertFirstButtonReturn else { return }
-            do { try await host.reloadInlineApp(ref); stop(reason: nil) }
+            guard await Self.present(alert, in: window) == .alertFirstButtonReturn, self.generation == generation else { return }
+            do { try await host.reloadInlineApp(ref); stop() }
             catch {
                 let failure = NSAlert(); failure.messageText = "Couldn't reload the app"; failure.informativeText = error.localizedDescription
                 _ = await Self.present(failure, in: window)
@@ -124,6 +127,7 @@ import YmuxInlineApps
         guard theme != page.theme else { return }
         page.theme = theme
         app?.setTheme(theme)
+        onChange?()
     }
 
     // MARK: InlineAppDelegate
@@ -151,11 +155,11 @@ import YmuxInlineApps
 
     func inlineAppSend(text: String, dataJSON: String?, title: String?) async -> String {
         lastUsed = Date()
-        guard !dialogOpen else { return "cancelled" }
+        guard !dialogOpen, let window = app?.webView.window else { return "cancelled" }
+        let generation = generation
         dialogOpen = true; defer { dialogOpen = false }
         // Where this app's message goes, fixed now: the page may change while the sheet is up.
         let send = page.send, compose = page.compose
-        let window = app?.webView.window
         let message: String
         do { message = try InlineApp.resultMessage(text: text, dataJSON: dataJSON) }
         catch {
@@ -180,7 +184,9 @@ import YmuxInlineApps
             guard let box = alert.accessoryView as? NSScrollView else { return }
             box.contentView.scroll(to: .zero); box.reflectScrolledClipView(box.contentView)
         }
-        switch await Self.present(alert, in: window) {
+        let answer = await Self.present(alert, in: window)
+        guard self.generation == generation, app?.webView.window === window else { return "cancelled" }
+        switch answer {
         case .alertFirstButtonReturn:
             do { try await send(message, block); return "sent" }
             catch {
@@ -196,17 +202,20 @@ import YmuxInlineApps
     }
 
     func inlineAppOpenLink(_ url: URL) async -> Bool {
-        guard !dialogOpen else { return false }
+        guard !dialogOpen, let window = app?.webView.window else { return false }
+        let generation = generation
         dialogOpen = true; defer { dialogOpen = false }
         let alert = NSAlert()
         alert.messageText = "Open this link from “\(block.displayTitle)”?"
         alert.informativeText = String(url.absoluteString.prefix(600))
         alert.addButton(withTitle: "Open"); alert.addButton(withTitle: "Cancel")
-        guard await Self.present(alert, in: app?.webView.window) == .alertFirstButtonReturn else { return false }
+        guard await Self.present(alert, in: window) == .alertFirstButtonReturn, self.generation == generation, app?.webView.window === window else { return false }
         return NSWorkspace.shared.open(url)
     }
 
     func inlineAppStopped(_ reason: String) {
+        generation += 1
+        flushState()
         app?.stop(); app = nil
         InlineAppRuntime.shared.stopped(self)
         status = .failed(reason)
@@ -222,8 +231,7 @@ import YmuxInlineApps
         #if DEBUG || YMUX_PROBE
         if let answer = captureAnswer { return answer(alert) }
         #endif
-        guard !WindowPresentation.staysBehind else { return .cancel }
-        guard let window else { return alert.runModal() }
+        guard !WindowPresentation.staysBehind, let window else { return .cancel }
         return await withCheckedContinuation { continuation in alert.beginSheetModal(for: window) { continuation.resume(returning: $0) } }
     }
     /// The message and its data, as the reply will carry them, in a small scrolling box.
@@ -262,76 +270,23 @@ import YmuxInlineApps
     }
 }
 
-/// The views over a discussion's app slots. The page (JavaScript off) reports where its slots
-/// are (`InlineAppMarkup.slotScript`); each slot gets a `InlineAppSlotView` at that place,
-/// clipped to the discussion, with the app's sandboxed view inside. Clicks outside the slots go
-/// through to the page.
-@MainActor final class InlineAppOverlay: NSView {
-    static let world = WKContentWorld.world(name: "ymux-ledger-apps")
-    struct Slot: Equatable { let key: String, snapshot: String; let frame: NSRect }
-    var page: InlineAppPage? {
-        didSet {
-            guard let page else { clear(); return }
-            for slot in slots.values { slot.controller.page.host = page.host; slot.controller.page.send = page.send; slot.controller.page.compose = page.compose; slot.controller.page.request = page.request; slot.controller.setTheme(page.theme) }
-        }
+/// SwiftUI gives the panel all the space below the mode bar. Each new controller
+/// (including a reloaded snapshot) gets a new host via .id in the workspace.
+struct InlineAppPanel: NSViewRepresentable {
+    let controller: InlineAppController
+    func makeNSView(context: Context) -> InlineAppPanelView {
+        InlineAppPanelView(controller: controller)
     }
-    private var slots: [String: InlineAppSlotView] = [:]
-    override var isFlipped: Bool { true }
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true; layer?.masksToBounds = true; clipsToBounds = true
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit === self ? nil : hit
-    }
-
-    /// Stops every app and removes the views: the page went away.
-    func clear() {
-        for slot in slots.values { slot.controller.stop(); slot.removeFromSuperview() }
-        slots = [:]
-    }
-
-    /// The page's report: where each slot is now.
-    func update(_ reported: [Slot], viewport: NSSize) {
-        guard let page else { clear(); return }
-        var seen = Set<String>()
-        for slot in reported {
-            guard let app = page.apps[slot.key], app.block.snapshot == slot.snapshot else { continue }
-            let id = slot.key + "|" + slot.snapshot
-            seen.insert(id)
-            let view: InlineAppSlotView
-            if let existing = slots[id] { view = existing }
-            else {
-                view = InlineAppSlotView(controller: InlineAppController(ref: app.ref, block: app.block, snapshot: slot.snapshot, page: page))
-                slots[id] = view
-                addSubview(view)
-            }
-            if view.frame != slot.frame { view.frame = slot.frame }
-            let onScreen = slot.frame.maxY > 0 && slot.frame.minY < viewport.height
-            view.controller.visible = onScreen
-            // A new app starts by itself when it's in view and there's room.
-            if onScreen, case .stopped(nil) = view.controller.status, !view.startedOnce, InlineAppRuntime.shared.hasRoom {
-                view.startedOnce = true
-                view.controller.run()
-            }
-        }
-        for (id, view) in slots where !seen.contains(id) {
-            view.controller.stop(); view.removeFromSuperview(); slots[id] = nil
-        }
-    }
+    func updateNSView(_ view: InlineAppPanelView, context: Context) {}
 }
 
-/// One slot: a header with the app's title and its Run/Stop and Reload controls, and the app.
-@MainActor final class InlineAppSlotView: NSView {
+@MainActor final class InlineAppPanelView: NSView {
     let controller: InlineAppController
-    var startedOnce = false
     private let header = NSView()
     private let title = NSTextField(labelWithString: "")
     private let note = NSTextField(labelWithString: "")
     private let runButton = NSButton(title: "Run", target: nil, action: nil)
-    private let reloadButton = NSButton(title: "", target: nil, action: nil)
+    private let reloadButton = NSButton(title: "Reload", target: nil, action: nil)
     private let content = NSView()
     private let message = NSTextField(wrappingLabelWithString: "")
     override var isFlipped: Bool { true }
@@ -340,7 +295,7 @@ import YmuxInlineApps
         self.controller = controller
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 8; layer?.masksToBounds = true; layer?.borderWidth = 1
+        clipsToBounds = true
         setAccessibilityElement(true); setAccessibilityRole(.group); setAccessibilityLabel("App: " + controller.block.displayTitle)
         setAccessibilityIdentifier("inlineApp")
         title.stringValue = controller.block.displayTitle
@@ -349,6 +304,7 @@ import YmuxInlineApps
         for button in [runButton, reloadButton] { button.bezelStyle = .accessoryBarAction; button.controlSize = .small; button.target = self }
         runButton.action = #selector(toggle); runButton.setAccessibilityIdentifier("inlineAppRun")
         reloadButton.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Reload app source")
+        reloadButton.imagePosition = .imageLeading
         reloadButton.toolTip = "Reload app source: read \(controller.block.path) again"
         reloadButton.action = #selector(reload); reloadButton.setAccessibilityIdentifier("inlineAppReload")
         message.alignment = .center; message.font = .systemFont(ofSize: 12)
@@ -362,7 +318,7 @@ import YmuxInlineApps
     private var colors: InlineAppTheme { controller.page.theme }
     override func layout() {
         super.layout()
-        let height = CGFloat(InlineAppMarkup.headerHeight)
+        let height: CGFloat = 38
         header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: height)
         content.frame = NSRect(x: 0, y: height, width: bounds.width, height: max(0, bounds.height - height))
         let buttons = [reloadButton, runButton]
@@ -374,7 +330,7 @@ import YmuxInlineApps
             x -= 6
         }
         title.sizeToFit()
-        let titleWidth = min(title.frame.width, max(40, x - 12 - 60))
+        let titleWidth = min(title.frame.width, max(0, x - 12 - (note.stringValue.isEmpty ? 0 : 60)))
         title.frame = NSRect(x: 12, y: (height - title.frame.height) / 2, width: titleWidth, height: title.frame.height)
         note.sizeToFit()
         note.frame = NSRect(x: title.frame.maxX + 8, y: (height - note.frame.height) / 2, width: max(0, x - title.frame.maxX - 12), height: note.frame.height)
@@ -384,7 +340,6 @@ import YmuxInlineApps
 
     private func refresh() {
         layer?.backgroundColor = NSColor(themeHex: String(colors.background.dropFirst())).cgColor
-        layer?.borderColor = NSColor(themeHex: String(colors.border.dropFirst())).cgColor
         header.wantsLayer = true
         header.layer?.backgroundColor = NSColor(themeHex: String(colors.border.dropFirst())).withAlphaComponent(0.35).cgColor
         title.textColor = NSColor(themeHex: String(colors.text.dropFirst()))
@@ -395,10 +350,10 @@ import YmuxInlineApps
         case .running: note.stringValue = ""; runButton.title = "Stop"; message.stringValue = ""; supported = true
         case .loading: note.stringValue = "Loading…"; runButton.title = "Stop"; message.stringValue = ""; supported = true
         case .stopped(let reason):
-            note.stringValue = reason ?? ""; runButton.title = "Run"; supported = true
+            note.stringValue = reason ?? "Stopped"; runButton.title = "Run"; supported = true
             message.stringValue = InlineAppRuntime.shared.hasRoom ? "Stopped. Run starts it again with its saved choices." : "\(InlineApp.maximumRunning) apps are running. Run stops the one used longest ago."
-        case .failed(let reason): note.stringValue = ""; runButton.title = "Run"; message.stringValue = reason; supported = true
-        case .unsupported(let reason): note.stringValue = ""; message.stringValue = reason; supported = false
+        case .failed(let reason): note.stringValue = "Error"; runButton.title = "Run"; message.stringValue = reason; supported = true
+        case .unsupported(let reason): note.stringValue = "Unavailable"; message.stringValue = reason; supported = false
         }
         runButton.isHidden = !supported
         reloadButton.isHidden = !supported

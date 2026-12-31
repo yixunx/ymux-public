@@ -189,7 +189,7 @@ final class AgentFeedPresentationTests: XCTestCase {
 
     // MARK: - Attachment Stripping & Security Boundaries
 
-    func testUserAttachmentStrippingResolvesControlledLocalFilesAndProtectsBoundaries() throws {
+    func testUserAttachmentParsingResolvesControlledLocalFilesAndProtectsBoundaries() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("feed-att-\(UUID().uuidString)")
         let assetsDir = root.appendingPathComponent("assets/11223344", isDirectory: true)
         try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
@@ -215,7 +215,7 @@ final class AgentFeedPresentationTests: XCTestCase {
         """
 
         let local = UserMessagePresentation.parse(raw, attachmentDirectories: [root], isRemote: false)
-        XCTAssertEqual(local.cleanedText, "The bottom spacing jumps.")
+        XCTAssertEqual(local.cleanedText, raw)
         XCTAssertEqual(local.attachments.count, 2)
         XCTAssertEqual(local.attachments[0].displayName, "11111111….png")
         XCTAssertTrue(local.attachments[0].isImage)
@@ -224,15 +224,15 @@ final class AgentFeedPresentationTests: XCTestCase {
         XCTAssertFalse(local.attachments[1].isImage)
         XCTAssertEqual(local.attachments[1].localURL?.standardizedFileURL, movFile.resolvingSymlinksInPath().standardizedFileURL)
 
-        // Remote session strips the generated list/markers but NEVER attaches a localURL!
+        // Remote prompts keep the footer but never resolve local files.
         let remote = UserMessagePresentation.parse(raw, attachmentDirectories: [root], isRemote: true)
-        XCTAssertEqual(remote.cleanedText, "The bottom spacing jumps.")
+        XCTAssertEqual(remote.cleanedText, raw)
         XCTAssertEqual(remote.attachments.count, 2)
         XCTAssertNil(remote.attachments[0].localURL)
         XCTAssertNil(remote.attachments[1].localURL)
     }
 
-    func testUserAttachmentStrippingPreservesCodeBlocksHandwrittenPathsAndMismatchedFooters() {
+    func testUserAttachmentParsingPreservesCodeBlocksHandwrittenPathsAndMismatchedFooters() {
         // 1. Inside fenced code block -> must NOT strip!
         let fenced = """
         Example:

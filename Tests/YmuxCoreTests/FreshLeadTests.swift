@@ -8,9 +8,8 @@ final class FreshLeadTests: XCTestCase {
     let low = ModelChoice(provider: .codex, model: "c1", effort: "low")
     let repo = GitRepository(host: "github.com", owner: "o", name: "r")
     let watch: Object = ["condition": "New ymux issues", "check_method": "gh issue list", "issue_watch": ["repo": "o/r"]]
-    /// A minute after now, read when a test runs: XCTest makes every test case before the run
-    /// starts, so a stored value goes stale in a long serial run.
-    var later: Date { Date().addingTimeInterval(60) }
+    /// Read when the test runs so the fixture's lead has had a full idle period.
+    var later: Date { Date().addingTimeInterval(Coordinator.freshLeadQuietPeriod) }
 
     @MainActor private func fixture() throws -> (Coordinator, URL, Project) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ymux-fresh-lead-" + UUID().uuidString)
@@ -49,6 +48,69 @@ final class FreshLeadTests: XCTestCase {
     }
 
     // MARK: Replacing
+
+    @MainActor func testFreshLeadWaitsTenMinutesForHumanAndExternalWaits() async throws {
+        for workState in [GoalWorkState.human, .external] {
+            let (c, root, peer, id, lead) = try await idleLead(); defer { withExtendedLifetime(peer) {}; c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
+            if workState == .human {
+                c.state.goals?[0].workState = workState.rawValue
+                c.state.goals?[0].checks = []; c.state.goals?[0].humanActions = ["Review the change"]
+            }
+            XCTAssertEqual(c.startFreshLeadsWhenIdle(now: lead.updatedAt + 10), [])
+            // A late usage reading and a saved preference leave the idle clock alone.
+            c.observe("thread/tokenUsage/updated", usage(lead.threadID, 650_000))
+            try c.setGoalFreshLead(id, true)
+            XCTAssertEqual(c.startFreshLeadsWhenIdle(now: lead.updatedAt + 599), [])
+            XCTAssertEqual(c.goalOwner(c.state.goals![0])?.id, lead.id)
+            XCTAssertEqual(c.startFreshLeadsWhenIdle(now: lead.updatedAt + 600), [id])
+            await c.goalWorkTasks[id]?.value
+            XCTAssertNotEqual(try XCTUnwrap(c.goalOwner(c.state.goals![0])).id, lead.id)
+        }
+    }
+
+    @MainActor func testReplyRestartsFreshLeadWaitAfterTheNextTurn() async throws {
+        let (c, root, peer, id, lead) = try await idleLead(); defer { withExtendedLifetime(peer) {}; c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
+        let index = try XCTUnwrap(c.state.sessions.firstIndex { $0.id == lead.id })
+        let previousEnd = Date() - 590
+        c.state.sessions[index].updatedAt = previousEnd
+        try c.sendGoalMessage(id, text: "Check again.")
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: previousEnd + 600), [], "the reply is queued")
+        await c.goalWorkTasks[id]?.value
+        let turn = try XCTUnwrap(c.state.sessions[index].activeTurn)
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: previousEnd + 600), [], "the reply is in progress")
+        c.observe("turn/completed", ["threadId": lead.threadID, "turn": ["id": turn, "status": "completed", "items": []]])
+        let newEnd = c.state.sessions[index].updatedAt
+        XCTAssertGreaterThan(newEnd, previousEnd)
+        XCTAssertEqual(c.startFreshLeadsWhenIdle(now: previousEnd + 600), [])
+        XCTAssertNil(c.freshLeadReason(c.state.goals![0], now: newEnd + 599))
+        XCTAssertNotNil(c.freshLeadReason(c.state.goals![0], now: newEnd + 600))
+    }
+
+    @MainActor func testRecoveredTurnStartsFreshLeadWaitOnlyOnce() async throws {
+        let (c, root, peer, _, lead) = try await idleLead(); defer { withExtendedLifetime(peer) {}; c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
+        let index = try XCTUnwrap(c.state.sessions.firstIndex { $0.id == lead.id })
+        c.observe("turn/started", ["threadId": lead.threadID, "turn": ["id": "turn-2"]])
+        c.state.sessions[index].updatedAt = Date() - 900
+        let thread: Object = ["status": ["type": "idle"], "turns": [["id": "turn-2", "status": "completed", "items": []] as Object]]
+        c.reconcileObservedThread(thread, sessionID: lead.id)
+        XCTAssertNil(c.freshLeadReason(c.state.goals![0]), "the start of a long turn is not its idle time")
+        let end = c.state.sessions[index].updatedAt
+        c.reconcileObservedThread(thread, sessionID: lead.id)
+        XCTAssertEqual(c.state.sessions[index].updatedAt, end)
+        XCTAssertNotNil(c.freshLeadReason(c.state.goals![0], now: end + 600))
+    }
+
+    @MainActor func testReopenUsesIdleTimeSinceTheLeadsLastTurn() async throws {
+        for elapsed: TimeInterval in [599, 600] {
+            let (c, root, peer, id, lead) = try await idleLead(); defer { withExtendedLifetime(peer) {}; c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
+            try c.setGoalStatus(id, status: "done", now: lead.updatedAt + 300)
+            try c.setGoalStatus(id, status: "active", now: lead.updatedAt + elapsed)
+            await c.goalWorkTasks[id]?.value
+            let owner = try XCTUnwrap(c.goalOwner(c.state.goals![0]))
+            XCTAssertEqual(owner.id == lead.id, elapsed < 600)
+            XCTAssertEqual(c.state.receipts.last(where: { $0.operation == "turn/start" })?.sessionID, owner.id)
+        }
+    }
 
     @MainActor func testIdleLeadAboveTheThresholdGetsAFreshLeadAndTheNextIssueWakesIt() async throws {
         let (c, root, peer, id, lead) = try await idleLead(); defer { withExtendedLifetime(peer) {}; c.client.disconnect(); try? FileManager.default.removeItem(at: root) }

@@ -212,6 +212,23 @@ import YmuxProtocol
         XCTAssertEqual(blocks(s.c.goalLedger(s.goalID).last!).first?.snapshot, second)
     }
 
+    func testOfflineManagerReplyCopiesItsAppOnceAcrossRepeatedReads() throws {
+        let s = try fixture()
+        let reply = block(try app(s).path)
+        let turn: Object = ["id": "offline", "status": "completed", "items": [["type": "agentMessage", "text": reply]]]
+        s.c.reconcileObservedThread(["turns": [turn]], sessionID: s.owner)
+        let entry = try XCTUnwrap(s.c.managerDiscussion.first)
+        let snapshot = try XCTUnwrap(blocks(entry).first?.snapshot)
+        let directory = try XCTUnwrap(s.c.discussionAttachmentDirectory(.goalManager))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent(snapshot).path))
+        let parent = directory.appendingPathComponent("assets")
+        let copies = try FileManager.default.contentsOfDirectory(atPath: parent.path)
+        s.c.reconcileObservedThread(["turns": [turn]], sessionID: s.owner)
+        s.c.recordDiscussionReply(s.owner, turn: turn)
+        XCTAssertEqual(s.c.managerDiscussion, [entry])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path).sorted(), copies.sorted())
+    }
+
     func testTheGoalManagersAnswerCopiesItsAppWhichStaysUntilItsConversationIsDeleted() async throws {
         let s = try fixture()
         var manager = Session(projectID: "meta", title: "Goal manager", workspace: s.root.path, manager: true); manager.threadID = "manager-thread"; manager.activity = "Idle"

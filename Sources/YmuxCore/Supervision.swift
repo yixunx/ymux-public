@@ -149,6 +149,11 @@ public enum Hierarchy {
         guard let i = state.sessions.firstIndex(where: { $0.id == sessionID }) else { return }
         let turnID = string(turn["id"])
         guard !turnID.isEmpty, state.sessions[i].reportedTurnID != turnID else { return }
+        // A restored thread can be the first time we see the final answer.
+        recordDiscussionReply(sessionID, turn: turn)
+        // A restore can be the first time we learn that a long turn ended. Start the idle
+        // period here too, but never restart it for another read of the same turn (#531).
+        state.sessions[i].updatedAt = Date()
         state.sessions[i].reportedTurnID = turnID; state.sessions[i].reportedTurnStatus = string(turn["status"])
         state.sessions[i].lastOutcome = Self.turnOutcome(turn)
         let output = Self.turnOutput(turn)

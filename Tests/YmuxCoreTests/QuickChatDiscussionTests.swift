@@ -71,6 +71,23 @@ final class QuickChatDiscussionTests: XCTestCase {
         XCTAssertNil(saved.managerDiscussion?.entries.first)
     }
 
+    @MainActor func testOfflineQuickChatReplyIsRecoveredOnceOnRefresh() async throws {
+        let (c, dir, chat) = try fixture()
+        defer { c.client.disconnect(); try? FileManager.default.removeItem(at: dir) }
+        let turn: Object = ["id": "offline", "status": "completed", "items": [["type": "agentMessage", "text": "Back"]]]
+        let thread: Object = ["id": chat.threadID, "status": ["type": "idle"], "turns": [turn]]
+        let peer = try WebSocketFixture(threadLifecycle: true, resumedThread: thread)
+        defer { withExtendedLifetime(peer) {} }
+        try await c.client.connect(endpoint: peer.endpoint, token: "test")
+        c.recordDiscussionUserMessage(chat.id, text: "Ready?")
+        c.state.sessions[0].activeTurn = "offline"
+        try await c.refresh(chat.id)
+        XCTAssertEqual(c.quickChatDiscussion.map(\.body), ["Ready?", "Back"])
+        c.reconcileObservedThread(thread, sessionID: chat.id)
+        XCTAssertEqual(c.quickChatDiscussion.map(\.kind), ["reply", "message"])
+        XCTAssertTrue(c.managerDiscussion.isEmpty)
+    }
+
     @MainActor func testUndeliveredMessagesAreTakenBackAndAProjectIsNeeded() async throws {
         let (c, dir, _) = try fixture()
         defer { c.client.disconnect(); try? FileManager.default.removeItem(at: dir) }

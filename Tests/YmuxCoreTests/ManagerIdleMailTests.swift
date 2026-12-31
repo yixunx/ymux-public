@@ -91,6 +91,14 @@ final class ManagerIdleMailTests: XCTestCase {
         XCTAssertEqual(turns(c, manager.id).count, 2)
         let next = c.state.sessions[index(c, manager.id)].intent
         XCTAssertTrue(next.contains("Second request") && next.contains(string(second["message_id"])))
+        XCTAssertTrue(next.contains("Nothing new."))
+        _ = c.inboxResult(manager.id)
+        try c.acknowledgeInbox(manager.id, ids: [string(sent["message_id"]), string(second["message_id"])])
+        c.markManagerDiscussionSeen()
+        c.recordDiscussionReply(manager.id, turn: ["id": "t2", "items": [["type": "agentMessage", "text": "Nothing new."]]])
+        XCTAssertEqual(c.view.managerInboxCount, 0)
+        XCTAssertEqual(c.managerDiscussion.last?.kind, "status")
+        XCTAssertFalse(c.view.managerDiscussionUnseen)
         XCTAssertFalse(next.contains("Please open a project"), "Each message is carried once")
     }
 

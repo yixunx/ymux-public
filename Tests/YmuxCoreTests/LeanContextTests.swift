@@ -146,6 +146,8 @@ import YmuxProtocol
                      "\(InlineApp.heights.lowerBound)–\(InlineApp.heights.upperBound)", "default \(InlineApp.defaultHeight)"] {
             XCTAssertTrue(guide.contains(part), part)
         }
+        XCTAssertTrue(guide.contains("button in the discussion opens the app in the right panel"))
+        XCTAssertTrue(guide.contains("full width and height"))
         for member in InlineApp.bridgeMembers { XCTAssertTrue(guide.contains("ymux.\(member)"), member) }
         for variable in InlineApp.themeVariables { XCTAssertTrue(guide.contains(variable), variable) }
         XCTAssertTrue(InlineApp.bridgeMembers.isSuperset(of: ["state", "setState", "theme", "onThemeChange", "sendMessage", "openLink", "ready"]))

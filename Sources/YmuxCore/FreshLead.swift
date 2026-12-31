@@ -56,9 +56,9 @@ extension WorkspaceView {
 enum ClaudeContextReading: Equatable { case tokens(Int), compacted }
 
 @MainActor extension Coordinator {
-    /// How long a lead stays quiet after its turn before it can be replaced (#314): Claude Code
-    /// can start another turn by itself right after one ends (a queued message, the Stop hook).
-    nonisolated static let freshLeadQuietPeriod: TimeInterval = 10
+    /// Keep the conversation and its warm prompt cache while the user reads and replies (#531).
+    /// Each completed turn starts a new idle period.
+    nonisolated static let freshLeadQuietPeriod: TimeInterval = 10 * 60
 
     public func setBackgroundFreshLeadThreshold(_ tokens: Int) throws {
         let before = state

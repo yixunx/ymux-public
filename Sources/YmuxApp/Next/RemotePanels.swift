@@ -4,7 +4,7 @@ import YmuxProtocol
 
 /// The agent panel for a remote goal, laid out like this Mac's (`NextAgentInspector`):
 /// the selected agent under a one-line header, a row of tabs for the goal's other agents,
-/// its questions and approvals (answered on the host that asked), then its terminal. The
+/// its questions and approvals (answered on the host that asked), then its terminal or Chat UI. The
 /// agent is the host's client selection, so a canvas card, a tab or a question picks it
 /// (#275). The host's link line is in the panel's title strip, where this Mac's panel
 /// shows its Codex status.

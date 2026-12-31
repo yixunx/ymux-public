@@ -102,9 +102,9 @@ public struct Session: Codable, Identifiable, Equatable {
     var claudeInputOffer: ClaudeInputOffer?
     public var manager = false
     public var standalone: Bool? = false
-    /// Runs without a terminal: its CLI talks to ymux over its own protocol and the panel shows it (HeadlessAgents.swift).
+    /// Runs without a terminal: its CLI talks to ymux over its own protocol and Chat UI shows it (HeadlessAgents.swift).
     public var headless: Bool?
-    /// Shown in the panel instead of a terminal.
+    /// Shown in Chat UI.
     public var usesNativeFeed: Bool { provider.usesNativeFeed || headless == true }
     public var isStandalone: Bool { standalone == true }
     /// The sidebar's goal-free quick chat: a standalone session that can hand off to the goal manager.
@@ -210,9 +210,9 @@ public struct Settings: Codable, Equatable {
     public var piExecutable: String?
     public var agyExecutable: String?
     public var claudeExecutable: String?
-    /// The providers whose new agents open in the panel instead of their terminal (Settings → Models). Read `opensInPanel`.
+    /// The providers whose new agents open in Chat UI (Settings → Models). Read `opensInPanel`.
     public var panelProviders: [AgentProvider]?
-    /// Folders the user chose not to trust for Claude Code in the panel, so it isn't asked at each start.
+    /// Folders the user chose not to trust for Claude Code in Chat UI, so it isn't asked at each start.
     public var declinedFolderTrust: [String]?
     /// Persistent Antigravity ACP auto-approval rules (instant hot-apply + optional settings.json sync).
     public var agyApprovalRules: [AgyApprovalRule]?

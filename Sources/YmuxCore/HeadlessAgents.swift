@@ -160,7 +160,7 @@ final class JSONLineProcess: @unchecked Sendable {
         saveUI()
     }
 
-    /// Whether this agent can go between its terminal and the panel now; the reason when it can't.
+    /// Whether this agent can go between its terminal and Chat UI now; the reason when it can't.
     public func headlessBlocker(_ id: String) -> String? {
         guard let s = state.sessions.first(where: { $0.id == id }), s.provider != .agy, !s.archived, !s.isHistoryOnly else { return "Choose an active Claude Code, Codex or Pi agent." }
         if s.provider == .codex { return nil }
@@ -170,7 +170,7 @@ final class JSONLineProcess: @unchecked Sendable {
         if let tasks = claudeBackgroundTasks[id], !tasks.isEmpty { return "A background task is running; it would end." }
         return nil
     }
-    /// Moves an idle agent between its terminal and the panel, on the same conversation. Codex only changes what's shown.
+    /// Moves an idle agent between its terminal and Chat UI, on the same conversation. Codex only changes what's shown.
     public func setHeadless(_ id: String, _ headless: Bool) async throws {
         if let blocker = headlessBlocker(id) { throw YmuxError.message(blocker) }
         guard let i = state.sessions.firstIndex(where: { $0.id == id }), (state.sessions[i].headless == true) != headless else { return }

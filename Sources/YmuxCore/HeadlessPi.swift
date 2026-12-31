@@ -8,6 +8,8 @@ import YmuxProtocol
     private weak var model: Coordinator?
     private let process: JSONLineProcess
     private var stopping = false, message = ""
+    private var compactReason: String?
+    private var stats: [String: (UncheckedObject?) -> Void] = [:]
     /// Extension dialogs Pi waits for, by the ID it gave them.
     private var dialogs: Set<String> = []
 
@@ -29,18 +31,60 @@ import YmuxProtocol
     func wake() { if model?.claudeCommands[id]?.contains(where: { string($0["operation"]) == "interrupt" }) == true { closeDialogs(cancelling: true) } }
     func askForHistory() { process.send(["type": "get_messages", "id": "history"]) }
 
+    func refreshStats() async {
+        guard let model else { return }
+        let log = model.ledger(id), call = log.meter.callID
+        let key = UUID().uuidString
+        let response: UncheckedObject? = await withCheckedContinuation { continuation in
+            stats[key] = { continuation.resume(returning: $0) }
+            process.send(["type": "get_session_stats", "id": key])
+            Task { [self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                stats.removeValue(forKey: key)?(nil)
+            }
+        }
+        guard let response, model.callLedgers[id] === log, log.meter.callID == call, !Task.isCancelled else { return }
+        log.piStats(response.value)
+    }
+
+    static func compaction(_ event: Object, reason: String?) -> AgentFeedItem {
+        let error = string(event["errorMessage"])
+        if !error.isEmpty { return AgentFeedItem(kind: .status, text: "Compaction failed: " + String(error.prefix(500)), title: "Error") }
+        if event["aborted"] as? Bool == true { return AgentFeedItem(kind: .status, text: "Compaction aborted") }
+        let result = object(event["result"])
+        var details = [String]()
+        if let before = result["tokensBefore"] as? Int {
+            var counts = ContextUsage.label(before)
+            if let after = result["estimatedTokensAfter"] as? Int { counts += " → ≈" + ContextUsage.label(after) }
+            details.append(counts + " tokens")
+        }
+        if let trigger = event["reason"] as? String ?? reason { details.append(trigger) }
+        var item = AgentFeedItem(kind: .compaction, title: "Context compacted", subtitle: details.joined(separator: " · "), timestampKnown: true)
+        if !string(result["summary"]).isEmpty { item.hasSummary = true }
+        return item
+    }
+
     private func received(_ m: Object) {
         let boxed = UncheckedObject(m)
         switch string(m["type"]) {
+        case "response" where string(m["command"]) == "get_session_stats":
+            stats.removeValue(forKey: string(m["id"]))?(UncheckedObject(object(m["data"])))
         case "response" where string(m["command"]) == "get_messages":
             guard let feed = model?.sessionFeeds[id] else { return }
             feed.items = []
-            for row in object(m["data"])["messages"] as? [Object] ?? [] { feed.addPiMessage(row) }
+            let rows = object(m["data"])["messages"] as? [Object] ?? []
+            let log = model?.ledger(id)
+            let backfill = log?.calls.isEmpty == true
+            log?.pi = PiSystemPrompt()
+            for row in rows {
+                feed.addPiMessage(row)
+                if backfill || string(row["role"]) == "system" { model?.piMessage(row, id: id, history: true) }
+            }
             for at in feed.items.indices where feed.items[at].toolStatus == .inProgress { feed.items[at].toolStatus = .completed }
             feed.running = []; feed.activeStatus = nil
             model?.finishFeedHistory(feed, items: feed.items)
-        case "agent_start": model?.feed(id) { $0.beginTurn() }
-        case "agent_end": closeDialogs(cancelling: true); model?.feed(id) { $0.settle() }
+        case "agent_start": model?.ledger(id).begin(); model?.feed(id) { $0.beginTurn() }
+        case "agent_end": model?.finishCalls(id); closeDialogs(cancelling: true); model?.feed(id) { $0.settle() }
         case "message_start": message = UUID().uuidString
         case "message_update":
             let event = object(m["assistantMessageEvent"]), key = message + "#\(event["contentIndex"] as? Int ?? 0)"
@@ -49,11 +93,28 @@ import YmuxProtocol
             case "thinking_delta": model?.feed(id) { $0.stream(string(event["delta"]), id: key, kind: .thought) }
             default: break
             }
-        case "message_end": let key = message; model?.feed(id) { $0.addPiMessage(object(boxed.value["message"]), id: key) }
+        case "message_end":
+            let key = message
+            model?.piMessage(object(m["message"]), id: id, history: false)
+            model?.feed(id) { $0.addPiMessage(object(boxed.value["message"]), id: key) }
         case "tool_execution_start": model?.feed(id) { $0.addPiCall(string(m["toolName"]), id: string(m["toolCallId"]), input: object(boxed.value["args"])) }
         case "tool_execution_update": model?.feed(id) { $0.setPiResult(string(m["toolCallId"]), object(boxed.value["partialResult"]), done: false, failed: false) }
-        case "tool_execution_end": model?.feed(id) { $0.setPiResult(string(m["toolCallId"]), object(boxed.value["result"]), done: true, failed: m["isError"] as? Bool == true) }
-        case "compaction_end": model?.feed(id) { $0.upsert(AgentFeedItem(kind: .compaction, title: "Context compacted", timestampKnown: true)) }
+        case "tool_execution_end":
+            let tool = string(m["toolCallId"])
+            model?.ledger(id).tool(tool, string(m["toolName"]))
+            model?.feed(id) { feed in
+                feed.setPiResult(tool, object(boxed.value["result"]), done: true, failed: m["isError"] as? Bool == true)
+                if let i = feed.items.lastIndex(where: { $0.id == tool }) { feed.items[i].durationMs = m["durationMs"] as? Int }
+            }
+        case "compaction_start": compactReason = m["reason"] as? String
+        case "compaction_end":
+            let item = Self.compaction(m, reason: compactReason)
+            compactReason = nil
+            if item.kind == .compaction {
+                model?.ledger(id).resetSegment()
+                model?.ledger(id).document("Compaction summary", string(object(m["result"])["summary"]), source: "Pi", itemID: item.id)
+            }
+            model?.feed(id) { $0.upsert(item) }
         case "extension_ui_request": extensionAsks(m)
         default: break
         }
@@ -91,5 +152,25 @@ import YmuxProtocol
     }
     private func closeDialogs(cancelling: Bool) {
         for dialog in dialogs { if cancelling { reply(dialog, ["cancelled": true]) }; close(dialog) }
+    }
+}
+
+@MainActor extension Coordinator {
+    func piMessage(_ row: Object, id: String, history: Bool) {
+        let log = ledger(id)
+        switch string(row["role"]) {
+        case "user":
+            if history { log.begin() }
+            log.interrupt()
+            log.injection(SessionFeed.resultText(row["content"]))
+        case "system": log.pi.apply(row); log.interrupt()
+        case "toolResult": log.tool(string(row["toolCallId"]), string(row["toolName"]))
+        case "assistant":
+            guard let call = InspectionCall(pi: row, turn: log.turn, fallback: UUID().uuidString) else { return }
+            let used = call.total ?? call.prompt + call.output
+            if history { log.record(call, used: used) }
+            else { recordCall(call, for: id, used: used) }
+        default: break
+        }
     }
 }

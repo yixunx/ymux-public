@@ -112,7 +112,7 @@ import YmuxProtocol
           await attempt('rtc-in-frame', async () => { const f = document.createElement('iframe'); document.body.appendChild(f); const w = f.contentWindow; return !w || typeof w.RTCPeerConnection === 'undefined' ? 'blocked' : 'available'; });
           await attempt('eval', async () => { eval('1'); return 'ran'; });
           results.cookie = document.cookie;
-          results.handlers = ['ymuxAppSlots', 'ledger', 'ymuxLedger'].filter(n => window.webkit.messageHandlers[n] !== undefined).join(',') + '|' + typeof window.webkit.messageHandlers.ymux;
+          results.handlers = ['ymuxOpenApp', 'ledger', 'ymuxLedger'].filter(n => window.webkit.messageHandlers[n] !== undefined).join(',') + '|' + typeof window.webkit.messageHandlers.ymux;
           results.ymux = typeof window.ymux.setState;
           results.accent = getComputedStyle(document.documentElement).getPropertyValue('--ymux-accent').trim();
           results.dataImage = document.getElementById('dataimg').complete && document.getElementById('dataimg').naturalWidth > 0 ? 'loaded' : 'blocked';

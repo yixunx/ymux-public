@@ -155,10 +155,10 @@ import XCTest
         XCTAssertEqual(toolMarks, 0)
     }
 
-    func testSearchDoesNotHighlightInlineAppSlotsOrFallbacks() async throws {
+    func testSearchDoesNotHighlightInlineAppButtonsOrFallbacks() async throws {
         let view = await page("""
         <article id="entry-app"><p>Widget in the discussion</p>
-        <div class="app-slot" data-app="app"><div class="app-fallback"><strong>Widget</strong></div></div>
+        <button class="app-button" data-app="app"><span>Widget</span></button>
         <div class="app-note">Widget is unavailable</div><p>Another widget</p></article>
         """)
         let value = try await view.evaluateJavaScript(LedgerFindScript.source("widget", within: "entry-app", index: LedgerFindScript.firstMatch, step: 0, reveal: true))

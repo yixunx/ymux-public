@@ -295,10 +295,13 @@ public struct FeedAttachment: Equatable, Identifiable, Sendable {
 }
 
 public struct UserMessagePresentation: Equatable, Sendable {
+    /// Prompt including the original prefix, links and attachment footer.
     public let cleanedText: String
+    public let applicationContext: String?
     public let attachments: [FeedAttachment]
 
-    public init(cleanedText: String, attachments: [FeedAttachment]) {
+    public init(cleanedText: String, attachments: [FeedAttachment], applicationContext: String? = nil) {
+        self.applicationContext = applicationContext
         self.cleanedText = cleanedText
         self.attachments = attachments
     }
@@ -311,23 +314,28 @@ public struct UserMessagePresentation: Equatable, Sendable {
         "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tiff", "tif"
     ]
 
-    /// Safely strips ymux-generated attachment path footers and matching `assets/…` links while
-    /// preserving fenced/inline code, hand-written paths, and ambiguous/missing targets.
+    /// Identify attachments without rewriting the prompt. Only a complete trailing context folds separately.
     /// Local file resolution is strictly bounded to `attachmentDirectories` via `DiscussionAssets.attachmentFile`.
     public static func parse(
         _ rawText: String,
         attachmentDirectories: [URL] = [],
         isRemote: Bool = false
     ) -> UserMessagePresentation {
-        guard rawText.contains("assets/") || rawText.contains(footerHeader) else {
-            return UserMessagePresentation(cleanedText: rawText.trimmingCharacters(in: .whitespacesAndNewlines), attachments: [])
+        var prompt = rawText
+        var context: String?
+        if let opening = rawText.range(of: "\n\n<ymux-application-context>\n", options: .backwards),
+           rawText.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("\n</ymux-application-context>") {
+            prompt = String(rawText[..<opening.lowerBound])
+            context = String(rawText[opening.lowerBound...].dropFirst(2))
         }
-
-        let normalized = rawText.replacingOccurrences(of: "\r\n", with: "\n")
+        func presentation(_ attachments: [FeedAttachment] = []) -> Self {
+            Self(cleanedText: prompt, attachments: attachments, applicationContext: context)
+        }
+        guard prompt.contains("assets/") else { return presentation() }
+        let normalized = prompt.replacingOccurrences(of: "\r\n", with: "\n")
         let codeRanges = excludedCodeRanges(in: normalized)
 
         // 1. Check for a validated generated trailing footer outside code blocks.
-        var bodyText = normalized
         var footerStartUTF16: Int? = nil
         var footerTargets: [String] = []
         var hasValidFooter = false
@@ -399,11 +407,10 @@ public struct UserMessagePresentation: Equatable, Sendable {
 
         let bodyUTF16End = footerStartUTF16 ?? ns.length
         let bodyNS = ns.substring(to: bodyUTF16End) as NSString
-        bodyText = bodyNS as String
+        let bodyText = bodyNS as String
 
         // 2. Locate markdown asset links in the body outside code spans/fences.
         struct LinkMatch {
-            let range: NSRange
             let isBang: Bool
             let label: String
             let target: String
@@ -416,19 +423,14 @@ public struct UserMessagePresentation: Equatable, Sendable {
                 guard DiscussionAssets.attachmentURL(target) != nil else { return nil }
                 let isBang = bodyNS.substring(with: m.range(at: 1)) == "!"
                 let label = bodyNS.substring(with: m.range(at: 2))
-                return LinkMatch(range: m.range, isBang: isBang, label: label, target: target)
+                return LinkMatch(isBang: isBang, label: label, target: target)
             }
 
         let bodyTargetSet = Set(bodyMatches.map(\.target))
 
-        // 3. Validate footer targets match body links (missing target -> preserve raw text).
-        var stripFooter = false
         var eligibleTargets = Set<String>()
-        if hasValidFooter {
-            if footerTargets.allSatisfy({ bodyTargetSet.contains($0) }) {
-                stripFooter = true
-                eligibleTargets.formUnion(footerTargets)
-            }
+        if hasValidFooter && footerTargets.allSatisfy({ bodyTargetSet.contains($0) }) {
+            eligibleTargets.formUnion(footerTargets)
         }
 
         // Also allow controlled local files referenced directly by `assets/…` links when local.
@@ -450,21 +452,10 @@ public struct UserMessagePresentation: Equatable, Sendable {
 
         eligibleTargets.formUnion(resolvedLocalByTarget.keys)
 
-        guard stripFooter || !eligibleTargets.isEmpty else {
-            return UserMessagePresentation(
-                cleanedText: normalized.trimmingCharacters(in: .whitespacesAndNewlines),
-                attachments: []
-            )
-        }
-
-        // 4. Build attachments in body appearance order and strip matched markers.
-        let sourceText = stripFooter ? bodyText : normalized
-        let mutable = NSMutableString(string: sourceText)
-        let matchesToStrip = bodyMatches.filter { eligibleTargets.contains($0.target) }
-
+        // Keep one thumbnail per target, in source order.
         var seenTargets = Set<String>()
         var attachments: [FeedAttachment] = []
-        for match in matchesToStrip {
+        for match in bodyMatches where eligibleTargets.contains(match.target) {
             guard seenTargets.insert(match.target).inserted else { continue }
             let baseName = URL(fileURLWithPath: match.target).lastPathComponent
             let ext = URL(fileURLWithPath: match.target).pathExtension.lowercased()
@@ -484,34 +475,7 @@ public struct UserMessagePresentation: Equatable, Sendable {
             ))
         }
 
-        // Strip in reverse order so earlier NSRanges stay valid.
-        for match in matchesToStrip.reversed() {
-            mutable.replaceCharacters(in: match.range, with: "")
-        }
-
-        let collapsed = collapseBlankLines(mutable as String).trimmingCharacters(in: .whitespacesAndNewlines)
-        return UserMessagePresentation(cleanedText: collapsed, attachments: attachments)
-    }
-
-    private static func collapseBlankLines(_ text: String) -> String {
-        var result = ""
-        result.reserveCapacity(text.count)
-        var newlineRun = 0
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.trimmingCharacters(in: .whitespaces).isEmpty {
-                newlineRun += 1
-                if newlineRun <= 1 && !result.isEmpty {
-                    result.append("\n")
-                }
-            } else {
-                if !result.isEmpty {
-                    result.append("\n")
-                }
-                newlineRun = 0
-                result.append(contentsOf: line)
-            }
-        }
-        return result
+        return presentation(attachments)
     }
 
     /// Computes UTF-16 ranges covered by fenced code blocks and inline backtick code spans.
@@ -1109,7 +1073,8 @@ public struct FeedWorkRow: Equatable, Identifiable, Sendable {
 
     public var hasDetails: Bool {
         if isThought { return !thoughtText.isEmpty }
-        return diff != nil || outputPresentation.hasOutput || !argumentsLines.isEmpty || (fullTarget?.isEmpty == false)
+        return item.durationMs != nil || item.exitCode != nil || item.decision != nil || item.argumentBytes != nil || item.contextDelta != nil
+            || diff != nil || outputPresentation.hasOutput || !argumentsLines.isEmpty || (fullTarget?.isEmpty == false)
     }
 }
 
@@ -1165,6 +1130,7 @@ public struct FeedTurn: Equatable, Identifiable, Sendable {
 }
 
 public struct FeedBuildResult: Equatable, Sendable {
+    public var events: [String: AgentFeedItem] = [:]
     public let turns: [FeedTurn]
     public let totalRawMatchCount: Int
     public let autoExpandedGroupIDs: Set<String>
@@ -1613,6 +1579,7 @@ public enum FeedPresentation {
             }
         }
 
+        var events: [String: AgentFeedItem] = [:]
         var turns: [FeedTurn] = []
         var totalRawMatches = 0
         var autoExpandedGroups = Set<String>()
@@ -1754,12 +1721,13 @@ public enum FeedPresentation {
                             guard matches(item, query: query, userPresentation: nil) else { continue }
                             totalRawMatches += 1
                         }
-                        let label = [item.title ?? "Context compacted", item.subtitle]
+                        let label = [item.title ?? "Context compacted", item.subtitle, item.compactionReason]
                             .compactMap { s -> String? in
                                 guard let s, !s.isEmpty else { return nil }
                                 return s
                             }
                             .joined(separator: " · ")
+                        if item.hasSummary == true { events[item.id] = item }
                         blocks.append(.compaction(
                             id: item.id,
                             label: label.isEmpty ? item.text : label,
@@ -1771,6 +1739,7 @@ public enum FeedPresentation {
                             guard matches(item, query: query, userPresentation: nil) else { continue }
                             totalRawMatches += 1
                         }
+                        if item.receipt != nil || item.cacheDrop != nil { events[item.id] = item }
                         blocks.append(.status(
                             id: item.id,
                             text: item.text,
@@ -1794,6 +1763,7 @@ public enum FeedPresentation {
         }
 
         return FeedBuildResult(
+            events: events,
             turns: turns,
             totalRawMatchCount: isFiltering ? totalRawMatches : items.count,
             autoExpandedGroupIDs: autoExpandedGroups,

@@ -45,6 +45,7 @@ RELEASE_SCRATCH = ".build/ship"
 # Every symbol and type descriptor of the phone module carries its name; `check_variant`
 # looks for it in a built binary.
 PHONE_MODULE = b"YmuxPhone"
+MACHO_UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 # The Linux server (docs/ymuxd.md), a static binary from scripts/build-ymuxd-linux.sh.
 YMUXD_ASSET = "ymuxd-linux-x86_64"
 # Runs the staged ymuxd to read its version; an amd64 image is emulated on Apple Silicon.
@@ -184,6 +185,40 @@ def check_variant(binary, phone):
         fail(f"{binary} {'has' if linked else 'lacks'} the phone module ({PHONE_MODULE.decode()}), but it was built {'with' if phone else 'without'} phone access")
 
 
+def macho_uuid(path):
+    match = re.match(f"UUID: ({MACHO_UUID}) ", output("xcrun", "dwarfdump", "--uuid", path))
+    if not match:
+        fail(f"Missing Mach-O UUID for {path}")
+    return match.group(1)
+
+
+def strip_release(binary, staging, archive):
+    """Keep a flat dSYM by crash-report UUID, then strip only the copy going into the signed app."""
+    # Use dsymutil’s flat-file suffix. atos treats .dSYM as a bundle directory.
+    symbols = staging / "ymux.dwarf"
+    run("xcrun", "dsymutil", "--flat", binary, "-o", symbols)
+    uuid = macho_uuid(binary)
+    if macho_uuid(symbols) != uuid:
+        fail(f"Debug symbols do not match {binary}")
+    archive.mkdir(exist_ok=True)
+    saved = archive / f"{uuid}.dwarf"
+    symbols.replace(saved)
+    print(f"Saved debug symbols in {saved}", flush=True)
+
+    run("xcrun", "strip", "-x", binary)
+    if macho_uuid(binary) != uuid:
+        fail(f"Stripping changed the Mach-O UUID of {binary}")
+    # Breakpad looks up this callback with dlsym when a child crashes (#196).
+    exports = output("xcrun", "nm", "-m", "-gU", binary)
+    if not any(line.endswith(" (__TEXT,__text) external _catch_exception_raise") for line in exports.splitlines()):
+        fail(f"{binary} must export _catch_exception_raise")
+
+    # Like ymuxd-debug, keep the newest ten builds, here per variant.
+    previous = (f for f in archive.glob("*.dwarf") if f != saved and re.fullmatch(MACHO_UUID, f.stem) and f.is_file())
+    for old in sorted(previous, key=lambda f: f.stat().st_mtime_ns, reverse=True)[9:]:
+        old.unlink()
+
+
 def build_app(dev=False, preview=False, phone=True):
     dev = dev or preview
     signing = identity()  # Fail before doing an unsigned build.
@@ -197,8 +232,11 @@ def build_app(dev=False, preview=False, phone=True):
     with tempfile.TemporaryDirectory(prefix=".ymux-build-", dir=target.parent) as temp:
         app = Path(temp) / (name + ".app")
         (app / "Contents/MacOS").mkdir(parents=True)
-        shutil.copy2(binary, app / "Contents/MacOS/ymux")
-        check_variant(app / "Contents/MacOS/ymux", phone)
+        executable = app / "Contents/MacOS/ymux"
+        shutil.copy2(binary, executable)
+        if not dev:
+            strip_release(executable, Path(temp), target.parent / "ymux-debug")
+        check_variant(executable, phone)
         commit = output("git", "rev-parse", "--short=12", "HEAD")
         if output("git", "status", "--porcelain"):
             commit += "-dirty"

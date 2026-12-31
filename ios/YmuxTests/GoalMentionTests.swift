@@ -38,6 +38,35 @@ final class GoalMentionTests: XCTestCase {
         XCTAssertEqual(shown(markdown + next).links, [GoalReference.url(sync, entryID: cache)!, GoalReference.url(sync, entryID: sync)!])
     }
 
+    @MainActor func testSelectablePostKeepsMarkdownStylesAndMessageDestination() throws {
+        let source = """
+        # Notes
+
+        > **Quote** and `inline`
+
+        ```
+        let count = 2
+        ```
+
+        [Previous title](ymux://goal?id=\(sync)&entry=\(cache))
+        """
+        let parts = MentionText.parts(MarkdownText.attributed(source), goals: goals)
+        let rendered = SelectablePostText.render(parts, traits: UITraitCollection(preferredContentSizeCategory: .large))
+        XCTAssertTrue(rendered.string.hasPrefix("Notes\n\n▍ Quote and inline\n\nlet count = 2\n\n"))
+        func attribute(_ key: NSAttributedString.Key, at word: String) -> Any? {
+            let range = (rendered.string as NSString).range(of: word)
+            guard range.location != NSNotFound else { XCTFail("Missing text: " + word); return nil }
+            return rendered.attribute(key, at: range.location, effectiveRange: nil)
+        }
+        let bold = try XCTUnwrap(attribute(.font, at: "Quote") as? UIFont)
+        XCTAssertTrue(bold.fontDescriptor.symbolicTraits.contains(.traitBold))
+        for word in ["inline", "count"] {
+            let font = try XCTUnwrap(attribute(.font, at: word) as? UIFont)
+            XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace))
+        }
+        XCTAssertEqual(attribute(.link, at: "Fix the *sync* · message") as? URL, GoalReference.url(sync, entryID: cache))
+    }
+
     func testTheRestStaysAsWritten() {
         let missing = "[Their goal](ymux://goal?id=DEADBEEF-1111-4222-8333-444455556666)"
         XCTAssertEqual(shown(missing).text, "Their goal")

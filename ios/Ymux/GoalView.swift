@@ -132,7 +132,7 @@ struct GoalView: View {
             history.record(entryID: entry.id, actions: entry.actions, replyTo: isReply ? entry.quotedAction : nil, body: entry.markdown)
         }
         return DiscussionEntries(entries: discussion.entries.prefix(shown).reversed()) { entry in
-            EntryView(entry: entry, model: model, goalID: goalID, leadID: goal?.lead?.sessionID,
+            EntryView(entry: entry, model: model, goalID: goalID, goalTitle: goal?.title, leadID: goal?.lead?.sessionID,
                       openChoices: openChoices(for: entry, history: history), actionReplies: history.replies[entry.id] ?? [:],
                       onChoiceSend: { discussionChoiceReplies[$0] = entry.id })
                 .id(entry.id)
@@ -140,13 +140,6 @@ struct GoalView: View {
                     if highlighted?.entryID == entry.id {
                         RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
                             .padding(.horizontal, -8).allowsHitTesting(false)
-                    }
-                }
-                .contextMenu {
-                    if entry.deletedAt == nil, let goal {
-                        Button("Copy Link", systemImage: "link") {
-                            UIPasteboard.general.string = GoalReference.markdownLink(title: goal.title, id: goalID, entryID: entry.id)
-                        }.accessibilityIdentifier("copyMessageLink")
                     }
                 }
         }

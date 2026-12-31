@@ -259,6 +259,10 @@ public actor HostClient {
     public func setOnChange(_ handler: (@Sendable () -> Void)?) { onChange = handler }
     /// Called when a live native session feed snapshot arrives from the host (`session.feed`).
     public func setOnSessionFeed(_ handler: (@Sendable (HostAPI.SessionFeedSnapshot) -> Void)?) { onSessionFeed = handler }
+    /// Reads only the selected inspection tab from the session owner.
+    public func inspectSession(_ request: SessionInspectRequest) async throws -> SessionInspection {
+        try await call(.sessionInspect, request)
+    }
     /// Fetches a session's current structured native timeline (`session.feed`).
     public func sessionFeed(_ sessionID: String) async throws -> HostAPI.SessionFeedSnapshot {
         try await call(.sessionFeed, HostAPI.SessionFeedRequest(sessionID: sessionID, changes: supports(.sessionPanel) ? true : nil))
@@ -267,7 +271,7 @@ public actor HostClient {
     public func sessionTimeline(goalID: String, sessionID: String, known: HostAPI.SessionFeedSnapshot? = nil) async throws -> HostAPI.SessionFeedSnapshot {
         try await call(.sessionTimeline, HostAPI.SessionTimelineRequest(goalID: goalID, sessionID: sessionID, stream: known?.stream, after: known?.revision, wait: known == nil ? nil : true), timeout: 40)
     }
-    /// Moves an idle agent between its terminal and the panel (`session.setPanel`). Its program starts again on the way.
+    /// Switches between Terminal and Chat UI (`session.setPanel`). Claude Code and Pi restart when switching.
     public func setSessionPanel(_ sessionID: String, _ panel: Bool, requestID: String = UUID().uuidString) async throws -> HostAPI.CommandResult {
         try await call(.sessionSetPanel, HostAPI.SessionPanel(sessionID: sessionID, panel: panel, requestID: requestID), timeout: 90)
     }

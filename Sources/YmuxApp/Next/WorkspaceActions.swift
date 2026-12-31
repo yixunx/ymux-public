@@ -207,14 +207,14 @@ import YmuxCanvas
     @Published var details: String?
 }
 
-/// The menu item that moves an agent between its terminal and the panel, here or on a remote host.
+/// The menu item that moves an agent between its terminal and Chat UI, here or on a remote host.
 struct PanelSwitch: View {
     let model: any WorkspaceHost
     let session: Session
     var body: some View {
         if session.provider.canUsePanel, !session.isHistoryOnly, !session.archived {
             let blocker = model.headlessBlocker(session.id), panel = session.headless == true, id = session.id
-            Button(panel ? "Switch to \(session.provider.title) Terminal" : "Switch to Panel") {
+            Button(panel ? "Switch to \(session.provider.title) Terminal" : "Switch to Chat UI") {
                 model.ui.perform { try await model.setHeadless(id, !panel) }
             }.disabled(blocker != nil)
             if let blocker { Text(blocker) }

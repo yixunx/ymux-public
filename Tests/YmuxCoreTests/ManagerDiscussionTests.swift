@@ -116,6 +116,68 @@ final class ManagerDiscussionTests: XCTestCase {
         XCTAssertEqual(c.managerDiscussion.count, 3)
     }
 
+    @MainActor func testNothingNewIsQuietOnlyForAnEntireBackgroundAnswer() throws {
+        let (c, dir, manager) = try fixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for (id, answer) in ["Nothing new.", "  NOTHING new\n", "nothing new."].enumerated() {
+            c.noteDiscussionTurn(manager.id, caller: "inbox")
+            complete(c, thread: manager.threadID, turn: "quiet-\(id)", items: [message(answer)])
+            XCTAssertNil(c.state.managerDiscussion?.turnTrigger)
+            XCTAssertNil(c.state.managerDiscussion?.unseenAt)
+            XCTAssertEqual(c.managerDiscussion.last?.body, "New messages in its inbox · Nothing new.")
+        }
+        XCTAssertEqual(c.managerDiscussion.map(\.kind), ["status", "status", "status"])
+        c.projection.applyIfStale(deferringWhileTyping: false)
+        XCTAssertFalse(c.projection.managerUnseen)
+
+        complete(c, thread: manager.threadID, turn: "human", items: [message("Nothing new.")])
+        XCTAssertEqual(c.managerDiscussion.last?.kind, "message")
+        let unread = try XCTUnwrap(c.state.managerDiscussion?.unseenAt)
+        c.noteDiscussionTurnTrigger(manager.id, trigger: "A scheduled prompt")
+        complete(c, thread: manager.threadID, turn: "scheduled", items: [message("Nothing new.")])
+        XCTAssertEqual(c.state.managerDiscussion?.unseenAt, unread)
+        c.markManagerDiscussionSeen()
+        c.noteDiscussionTurn(manager.id, caller: "goal-review")
+        complete(c, thread: manager.threadID, turn: "news", items: [message("Nothing new. Should we retry?")])
+        XCTAssertEqual(c.managerDiscussion.last?.kind, "update")
+        XCTAssertEqual(c.managerDiscussion.last?.quotedAction, "A goal changed")
+        XCTAssertTrue(c.view.managerDiscussionUnseen)
+    }
+
+    @MainActor func testOfflineCodexReplyUsesFinalAnswerOnceAcrossReconciliationAndLiveDelivery() throws {
+        let (c, dir, manager) = try fixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        c.noteDiscussionTurn(manager.id, caller: "goal-review")
+        c.state.sessions[0].activeTurn = "offline"
+        let reply = "Start" + String(repeating: "x", count: Coordinator.replyLimit) + "End"
+        let turn: Object = ["id": "offline", "status": "completed", "items": [
+            message(reply, phase: "final_answer"), message("later commentary", phase: "commentary")]]
+        let thread: Object = ["status": ["type": "idle"], "turns": [turn, ["id": "compact", "status": "completed", "items": [["type": "contextCompaction"]]]]]
+        c.reconcileObservedThread(thread, sessionID: manager.id)
+        XCTAssertEqual(c.state.sessions[0].reportedTurnID, "offline")
+        let saved = try XCTUnwrap(c.managerDiscussion.first)
+        XCTAssertEqual(saved.kind, "update")
+        XCTAssertEqual(saved.quotedAction, "A goal changed")
+        XCTAssertEqual(saved.body, Coordinator.clippedReply(reply))
+        XCTAssertTrue(c.view.managerDiscussionUnseen)
+        XCTAssertNil(c.state.managerDiscussion?.turnTrigger)
+
+        c.markManagerDiscussionSeen()
+        c.noteDiscussionTurn(manager.id, caller: "inbox")
+        c.reconcileObservedThread(thread, sessionID: manager.id)
+        c.client.onNotification?("turn/completed", ["threadId": manager.threadID, "turn": turn])
+        XCTAssertEqual(c.managerDiscussion.map(\.id), ["turn-offline"])
+        XCTAssertFalse(c.view.managerDiscussionUnseen)
+        XCTAssertEqual(c.state.managerDiscussion?.turnTrigger, "New messages in its inbox")
+        let quiet: Object = ["id": "quiet", "status": "completed", "items": [message("Nothing new.")]]
+        c.reconcileObservedThread(["turns": [quiet]], sessionID: manager.id)
+        XCTAssertEqual(c.managerDiscussion.last?.kind, "status")
+        XCTAssertFalse(c.view.managerDiscussionUnseen)
+        complete(c, thread: manager.threadID, turn: "live", items: [message("Hello")])
+        c.reconcileObservedThread(["turns": [["id": "live", "status": "completed", "items": [message("Hello")]]]], sessionID: manager.id)
+        XCTAssertEqual(c.managerDiscussion.map(\.id), ["turn-offline", "turn-quiet", "turn-live"])
+    }
+
     @MainActor func testAnotherManagerStartsEmptyAndTheDiscussionIsBounded() throws {
         let (c, dir, manager) = try fixture()
         defer { try? FileManager.default.removeItem(at: dir) }

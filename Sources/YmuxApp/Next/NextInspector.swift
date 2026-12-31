@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import YmuxCore
 
-/// The selected agent: a one-line header, then its terminal at full height.
+/// The selected agent’s header above its terminal or Chat UI.
 /// Everything else (details, inbox, model, hierarchy) is one click away in the menu.
 struct NextAgentInspector: View {
     @LiveModel var model: any WorkspaceHost
@@ -55,17 +55,33 @@ struct NextAgentInspector: View {
     private func content(_ s: Session) -> some View {
         return VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
-                AgentMark(model: model, session: s)
-                if let goalID = workspace.selectedGoalID(model), workspaceView.pinnedSessionID(for: goalID) == s.id {
-                    Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).help("Opens with this goal")
-                }
+                HarnessGlyph(provider: s.provider)
+                    .foregroundStyle(theme.textColor)
+                    .frame(width: 24, height: 24).frame(width: 32, height: 32)
+                    .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 8))
+                    .help(s.provider.title)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(s.provider.title)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(name(s)).font(.headline).lineLimit(1).truncationMode(.middle).frame(maxWidth: 360, alignment: .leading).help(name(s))
+                    HStack(spacing: 5) {
+                        AgentMark(model: model, session: s)
+                        if let goalID = workspace.selectedGoalID(model), workspaceView.pinnedSessionID(for: goalID) == s.id {
+                            Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).help("Opens with this goal")
+                        }
+                        Text(name(s)).font(.headline).lineLimit(1).truncationMode(.middle).frame(maxWidth: 360, alignment: .leading).help(name(s))
+                    }
                     HStack(spacing: 6) {
-                        ModelChip(session: s)
-                        Text(role(s)).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 240, alignment: .leading)
+                        Text(s.provider.title).font(.caption.weight(.semibold)).foregroundStyle(theme.textColor)
+                            .fixedSize().accessibilityHidden(true)
+                        ModelChip(session: s, showsProvider: false).layoutPriority(1)
+                        // Hide the role when there is only room for an ellipsis.
+                        ViewThatFits(in: .horizontal) {
+                            Text(role(s)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                .frame(minWidth: 30, idealWidth: 30, maxWidth: 240, alignment: .leading)
+                            Color.clear.frame(width: 0, height: 0)
+                        }
                         // The watchdog is restarting it (#406): nothing for the user to do.
-                        if let note = workspaceView.reconnectNote(s) { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize().layoutPriority(1) }
+                        if let note = workspaceView.reconnectNote(s) { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(2).help(note) }
                     }
                 }
                 Spacer(minLength: 4)
@@ -86,15 +102,9 @@ struct NextAgentInspector: View {
             .background(s.isSideChat ? theme.selectionColor.opacity(0.5) : .clear)
             Divider()
             if s.isSideChat { sideChatBar(s); Divider() }
-            if !showsNativeFeed(s) { AgentRequestsBar(model: model, session: s) }
+            if !workspaceView.showsNativeFeed(s) { AgentRequestsBar(model: model, session: s) }
             terminal(s)
         }
-    }
-    private func showsNativeFeed(_ s: Session) -> Bool {
-        !s.isNewManagerConversation
-            && !s.isHistoryOnly
-            && s.usesNativeFeed
-            && !(s.isHibernated && !workspaceView.isOnFinishedGoal(s))
     }
     /// Reopening only restarts the terminal's client: the conversation and a running turn
     /// carry on. Requests other than command approvals aren't known to survive it, so
@@ -296,11 +306,11 @@ struct NextAgentInspector: View {
             Menu {
                 // Their names, as one query: the menu redraws when a name changes, not a status.
                 let names = workspaceView.derived("agentTabNames", goalID) { view in
-                    AgentActions.tabSessions(view, goalID).map { AgentTabName(id: $0.id, title: $0.isSideChat ? $0.title : view.agentName($0)) }
+                    AgentActions.tabSessions(view, goalID).map { AgentTabName($0, in: view) }
                 }
                 ForEach(names) { agent in
                     Button { model.ui.openConversation(agent.id) } label: {
-                        if agent.id == current.id { Label(agent.title, systemImage: "checkmark") } else { Text(agent.title) }
+                        if agent.id == current.id { Label(agent.label, systemImage: "checkmark") } else { Text(agent.label) }
                     }
                 }
             } label: { Image(systemName: "chevron.down.circle") }
@@ -463,6 +473,13 @@ private struct SideChatDraftBox: View {
 private struct AgentTabName: Equatable, Identifiable {
     let id: String
     let title: String
+    let label: String
+
+    init(_ session: Session, in view: WorkspaceView) {
+        id = session.id
+        title = session.isSideChat ? session.title : view.agentName(session)
+        label = "\(title), \(session.provider.title)"
+    }
 }
 
 /// One of the agent panel's tabs. It reads only its own agent, so an agent's change redraws
@@ -475,10 +492,13 @@ private struct AgentTabButton: View {
     var body: some View {
         let view = model.view
         if let agent = view.session(id) {
+            let name = AgentTabName(agent, in: view)
+            let status = agent.isSideChat ? "Side chat" : view.statusTitle(of: agent)
             Button { model.ui.openConversation(agent.id) } label: {
                 HStack(spacing: 5) {
                     if agent.isSideChat { Image(systemName: "text.bubble").font(.caption2) } else { AgentMark(model: model, session: agent) }
-                    Text(agent.isSideChat ? agent.title : view.agentName(agent)).lineLimit(1)
+                    HarnessGlyph(provider: agent.provider).frame(width: 12, height: 12)
+                    Text(name.title).lineLimit(1)
                 }
                 .opacity(view.showsHibernated(agent) ? 0.6 : 1)
                 .font(.caption).padding(.horizontal, 9).padding(.vertical, 4)
@@ -486,7 +506,9 @@ private struct AgentTabButton: View {
                 .foregroundStyle(selected ? .primary : .secondary)
                 .contentShape(Capsule())
             }
-            .buttonStyle(.plain).help(agent.isSideChat ? "Side chat" : view.statusTitle(of: agent))
+            .buttonStyle(.plain).help("\(name.label) · \(status)")
+            .accessibilityLabel(name.label)
+            .accessibilityValue(status)
             .accessibilityAddTraits(selected ? .isSelected : [])
         }
     }

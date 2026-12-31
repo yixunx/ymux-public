@@ -44,9 +44,11 @@ public enum HostAPI {
         case hostRestartInfo = "host.restartInfo", hostRestart = "host.restart"
         /// Typing a prompt into one of a goal's agents (feature `session.prompt`, #396; HostSessionPrompt.swift).
         case sessionPrompt = "session.prompt"
+        /// A user-requested inspection tab, scoped to a single conversation.
+        case sessionInspect = "session.inspect"
         /// Structured native session timeline (`session.feed`) and interruption (`session.interrupt`) for ACP agents.
         case sessionFeed = "session.feed", sessionInterrupt = "session.interrupt"
-        /// Moves an idle agent between its terminal and the panel (feature `session.panel`). Parameters: `SessionPanel`.
+        /// Moves an idle agent between its terminal and Chat UI (feature `session.panel`). Parameters: `SessionPanel`.
         case sessionSetPanel = "session.setPanel"
         /// The end of an agent's conversation, for the phone (feature `session.timeline`; AgentFeed.swift).
         case sessionTimeline = "session.timeline"
@@ -84,7 +86,7 @@ public enum HostAPI {
         /// The protocol version a connection needs to call this method.
         public var version: Int {
             switch self {
-            case .workspaceGet, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach, .sessionFeed, .sessionInterrupt, .sessionSetPanel: 2
+            case .workspaceGet, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach, .sessionFeed, .sessionInspect, .sessionInterrupt, .sessionSetPanel: 2
             case .reviewSource, .reviewPullRequest, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit, .reviewReorder: 2
             case .reviewPostPlan, .reviewPost, .reviewProofread, .reviewPresence: 2
             case .settingsSetModels, .settingsSetFreshLeadThreshold, .terminalSetAppearance: 2
@@ -107,10 +109,12 @@ public enum HostAPI {
         case agyHarness = "harness.agy"
         /// Antigravity direct ACP with native structured feed (`session.feed`, `session.interrupt`) and native approvals.
         case agyACP = "harness.agy.acp"
-        /// Protocol 2: Claude Code, Codex and Pi without a terminal, with the same feed as Antigravity: `session.setPanel`,
+        /// Protocol 2: read-only, on-demand inspection of a session on its owner.
+        case sessionInspect = "session.inspect"
+        /// Protocol 2: Claude Code, Codex and Pi in Chat UI: `session.setPanel`,
         /// `panel` on workspace sessions and `panelProviders` in the model settings.
         case sessionPanel = "session.panel"
-        /// `session.timeline`, and `panel` on agent statuses: the conversation of an agent that shows in the panel (versions 1 and 2).
+        /// `session.timeline`, and `panel` on agent statuses: the conversation of an agent using Chat UI (versions 1 and 2).
         case sessionTimeline = "session.timeline"
         /// Structured native approval cards on goal summaries and `attention.answer` over protocol v1 & v2.
         case nativeApprovals = "attention.nativeApprovals"

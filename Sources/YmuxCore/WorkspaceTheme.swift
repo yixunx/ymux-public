@@ -43,13 +43,14 @@ public struct WorkspaceTheme: Codable, Equatable, Identifiable, Sendable {
     /// so a vivid accent such as Monokai's pink covered the selection, focus rings,
     /// icons and links.
     public enum Role: String, CaseIterable, Identifiable {
-        case sidebar, selection, focus, text, secondaryText, mutedText, border, link, attention, needsYouBadge, oldestNeedsYouBadge, working, unread, success, danger
+        case sidebar, agentPanel, selection, focus, text, secondaryText, mutedText, border, link, attention, needsYouBadge, oldestNeedsYouBadge, working, unread, success, danger
         /// The review's diff rows and code comments (#206).
         case addedLine, removedLine, codeComment
         public var id: String { rawValue }
         public var title: String {
             switch self {
             case .sidebar: "Sidebar background"
+            case .agentPanel: "Agent panel background"
             case .selection: "Selected row"
             case .focus: "Keyboard focus"
             case .text: "Text"
@@ -75,6 +76,7 @@ public struct WorkspaceTheme: Codable, Equatable, Identifiable, Sendable {
         if let value = roles?[role.rawValue], let hex = Self.normalizedHex(value) { return hex }
         switch role {
         case .sidebar: return background
+        case .agentPanel: return automaticAgentPanelBackground
         case .selection: return Self.mix(accent, background, 0.3)
         case .focus, .link, .unread: return accent
         case .text: return foreground
@@ -143,13 +145,17 @@ public struct WorkspaceTheme: Codable, Equatable, Identifiable, Sendable {
         }
         return (high, legacyBorder + (high - legacyFill))
     }
-    private static func relativeLuminance(_ hex: String) -> Double {
+    static func linearRGB(_ hex: String) -> (Double, Double, Double) {
         let value = UInt32(normalizedHex(hex) ?? "000000", radix: 16) ?? 0
         func linear(_ shift: UInt32) -> Double {
             let c = Double((value >> shift) & 255) / 255
             return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
         }
-        return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+        return (linear(16), linear(8), linear(0))
+    }
+    static func relativeLuminance(_ hex: String) -> Double {
+        let (r, g, b) = linearRGB(hex)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
     /// WCAG contrast ratio of two colors, from 1 (same) to 21 (black on white).
     public static func contrast(_ a: String, _ b: String) -> Double {

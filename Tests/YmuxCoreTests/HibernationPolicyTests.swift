@@ -101,6 +101,12 @@ final class HibernationPolicyTests: XCTestCase {
         XCTAssertEqual(Set(HibernationBlocker.Kind.allCases).subtracting(cases.map(\.1)), [.turnNotRecorded, .transcript, .busy, .draft, .compacting, .connectedElsewhere, .stopping])
     }
 
+    func testHibernateNowOnlyWaitsTenSecondsAfterUse() {
+        XCTAssertEqual(kinds({ $0.lastUsed = $0.now - 9 }, manual: true), [.recentlyActive])
+        XCTAssertEqual(kinds({ $0.lastUsed = $0.now - 10 }, manual: true), [])
+        XCTAssertEqual(kinds { $0.lastUsed = $0.now - 10 }, [.recentlyActive])
+    }
+
     func testTheReasonForNoTurnYetSaysSo() {
         var facts = clear; facts.lastTurn = .none
         XCTAssertEqual(HibernationPolicy.blockers(facts).map(\.reason), ["It hasn't taken a turn yet."])

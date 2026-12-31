@@ -9,8 +9,8 @@ import Foundation
 /// manager (its page, the phone, the control socket, quick chat's handoff, its terminal),
 /// and each turn's final answer when the turn ends. A turn the user didn't start (ymux
 /// delivering an inbox message or a goal review, or Claude Code starting one for its own
-/// prompt, #381) records its answer as an `update` that
-/// names what started it. Starting a fresh conversation (`/clear` in its terminal, or
+/// prompt, #381) records its answer as an `update` that names what started it, or a
+/// quiet `status` line when there is nothing new. Starting a fresh conversation (`/clear` in its terminal, or
 /// `clearGoalManager`) empties it, after saving it to Past Sessions (#479, PastSessions.swift);
 /// a model change, a fork or compaction doesn't.
 ///
@@ -25,7 +25,7 @@ public struct ManagerDiscussion: Codable, Equatable, Sendable {
     public var sessionID: String
     /// Oldest first, at most `limit`. Entry kinds: `reply` (the user), `message` (the
     /// manager answering the user) and `update` (the manager's answer to a turn ymux
-    /// started; `quotedAction` names what started it).
+    /// started; `quotedAction` names what started it). A `status` line leaves the unread mark alone.
     public var entries: [GoalLedgerEntry] = []
     /// What started the manager's current turn when it wasn't the user, for its answer's
     /// trigger line; nil when the user started it (or it's unknown).
@@ -142,7 +142,7 @@ extension WorkspaceView {
     }
 
     /// Records the user's message to the goal manager or quick chat. `typed`: it was typed in the
-    /// terminal (only there, #381: PromptAuthor.swift), where slash commands (`/clear`, `/model`) aren't messages.
+    /// terminal or Chat UI, where slash commands (`/clear`, `/model`) aren't messages.
     @discardableResult
     func recordDiscussionUserMessage(_ sessionID: String, text: String, typed: Bool = false, entryID: String? = nil, note: String? = nil, now: Date = Date()) -> String? {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -232,19 +232,26 @@ extension WorkspaceView {
     /// carries no items.
     func recordDiscussionReply(_ sessionID: String, turn: Object, now: Date = Date()) {
         guard let path = discussionPath(sessionID), let session = state.sessions.first(where: { $0.id == sessionID }) else { return }
+        var discussion = discussionState(sessionID, path)
+        let id = string(turn["id"]).isEmpty ? UUID().uuidString : "turn-" + string(turn["id"])
+        // A replay must neither consume the next turn's trigger nor copy an app twice.
+        guard !discussion.entries.contains(where: { $0.id == id }) else { return }
         let messages = (turn["items"] as? [Object] ?? []).filter { string($0["type"]) == "agentMessage" && !AskedQuestions.isAsked($0) }
         let final = messages.last { string($0["phase"]) == "final_answer" } ?? messages.last
-        let text = (final.map { string($0["text"]) } ?? discussionLastMessage[sessionID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let answer = final.map { string($0["text"]) } ?? discussionLastMessage[sessionID] ?? ""
+        let text = Self.isCodexPolicyRefusal(turn) ? Self.codexRefusalMessage : answer.trimmingCharacters(in: .whitespacesAndNewlines)
         discussionLastMessage[sessionID] = nil
-        var discussion = discussionState(sessionID, path)
         let trigger = discussion.turnTrigger
         discussion.turnTrigger = nil
         state[keyPath: path] = discussion
         guard !text.isEmpty else { return }
-        let id = string(turn["id"]).isEmpty ? UUID().uuidString : "turn-" + string(turn["id"])
+        if let trigger, ["nothing new", "nothing new."].contains(text.lowercased()) {
+            appendDiscussionEntry(sessionID, GoalLedgerEntry(id: id, author: "ymux", authorID: "ymux", kind: "status",
+                                                            body: "\(trigger) · Nothing new.", createdAt: now))
+            return
+        }
         // Its apps' files are copied into the discussion's folder (#356), one namespace per answer.
         let body = InlineAppFiles.prepare(Self.clippedReply(text), directory: discussionKind(sessionID).flatMap(discussionAttachmentDirectory), namespace: UUID().uuidString)
-        guard !discussion.entries.contains(where: { $0.id == id }) else { return }
         var entry = GoalLedgerEntry(id: id, author: session.title, authorID: sessionID, kind: trigger == nil ? "message" : "update",
                                     body: body, quotedAction: trigger, createdAt: now)
         entry.model = GoalLedgerEntry.model(of: session)

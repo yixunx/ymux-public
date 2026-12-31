@@ -295,6 +295,18 @@ import YmuxMac
         SettingsPane(id: "phone", title: "Phone", systemImage: "iphone", keywords: "iphone", entries: [SettingsEntry("Allow phone connections", "tailscale")]) { AnyView(EmptyView()) }
     }
 
+    func testSearchOpensAgentInterfaceOnASupportedProvider() throws {
+        let selection = SettingsSelection()
+        for (query, current, expected) in [("chat ui", AgentProvider.agy, AgentProvider.codex), ("terminal", .claude, .claude), ("panel", .pi, .pi)] {
+            selection.modelProvider = current
+            let results = SettingsSearch.results(query, settings: YmuxCore.Settings())
+            let hit = try XCTUnwrap(results.first { $0.page.tab == .models && $0.anchor == "agentInterface" }, query)
+            selection.open(hit.page.tab, anchor: hit.anchor)
+            XCTAssertEqual(selection.tab, .models)
+            XCTAssertEqual(selection.modelProvider, expected)
+        }
+    }
+
     func testSidebarSearchFindsPagesAndSettings() throws {
         XCTAssertEqual(pages("dictation").first, "Dictation/Dictation")
         XCTAssertTrue(pages("hibernate").contains("Advanced/Hibernate idle agents"))

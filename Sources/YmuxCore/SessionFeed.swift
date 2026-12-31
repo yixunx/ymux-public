@@ -1,8 +1,8 @@
 import Foundation
 import YmuxProtocol
 
-/// The timeline of a Claude Code, Codex or Pi agent that's shown in the panel Antigravity's agents use, from
-/// what its own protocol says (HeadlessAgents.swift). It exists from the first time the panel asks for it.
+/// Chat UI builds the timeline for Claude Code, Codex and Pi from each provider's protocol
+/// (HeadlessAgents.swift), starting when the conversation is first displayed.
 @MainActor final class SessionFeed {
     let sessionID: String
     var threadID: String
@@ -10,6 +10,7 @@ import YmuxProtocol
     var steps: [AgentFeedStep] = []
     var activeStatus: String?
     var outputs = AgyBoundedToolOutputStore()
+    var compactionInput: (itemID: String, tokens: Int)?
     /// Calls that haven't returned: item ID → what the panel says meanwhile.
     var running: [(id: String, label: String)] = []
     /// Live events that arrived while history was being read; they come after it.
@@ -29,6 +30,17 @@ import YmuxProtocol
             next.output = item.output ?? items[at].output
             next.arguments = item.arguments ?? items[at].arguments
             next.diffOld = item.diffOld ?? items[at].diffOld; next.diffNew = item.diffNew ?? items[at].diffNew
+            let old = items[at]
+            next.argumentBytes = next.argumentBytes ?? old.argumentBytes
+            next.outputBytes = next.outputBytes ?? old.outputBytes
+            next.exitCode = next.exitCode ?? old.exitCode
+            next.durationMs = next.durationMs ?? old.durationMs
+            next.contextDelta = next.contextDelta ?? old.contextDelta
+            next.contextDeltaTools = next.contextDeltaTools ?? old.contextDeltaTools
+            next.decision = next.decision ?? old.decision
+            next.readOffset = next.readOffset ?? old.readOffset
+            next.readLimit = next.readLimit ?? old.readLimit
+            next.bypassRequested = next.bypassRequested ?? old.bypassRequested
             items[at] = next
         } else {
             items.append(item)
@@ -63,6 +75,7 @@ import YmuxProtocol
 
     /// A tool's output as the panel keeps it: a preview, and the whole text to open if it was cut.
     func setOutput(_ text: String, on item: inout AgentFeedItem) {
+        item.outputBytes = text.utf8.count
         let text = text.replacingOccurrences(of: "\r\n", with: "\n")
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard text.count > Coordinator.agyToolOutputLimit else { item.output = text; return }
@@ -70,12 +83,9 @@ import YmuxProtocol
         item.outputTruncated = true; item.outputTotalChars = text.count
         outputs.store(text, for: item.id)
     }
-    /// What ymux adds to a prompt isn't the message.
+    /// Keep the wire text. The panel folds application context after all chunks arrive.
     static func userText(_ raw: String) -> String {
-        var text = raw
-        if text.hasPrefix("The user submitted through ymux:\n") { text = String(text.dropFirst("The user submitted through ymux:\n".count)) }
-        if let range = text.range(of: "\n\n<ymux-application-context>") { text = String(text[..<range.lowerBound]) }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        raw.allSatisfy(\.isWhitespace) ? "" : raw
     }
     /// The two sides of a unified diff's hunks: the panel compares them again itself.
     static func sides(ofDiff diff: String) -> (old: String, new: String) {
@@ -150,10 +160,52 @@ import YmuxProtocol
         finishFeedHistory(feed, items: rows.reversed().flatMap { codexFeedItems($0, feed: feed) })
     }
     func noteCodexFeed(_ id: String, _ method: String, _ p: Object) {
+        switch method {
+        case "turn/started": ledger(id).begin(string(object(p["turn"])["id"]))
+        case "turn/completed": finishCalls(id, durationMs: object(p["turn"])["durationMs"] as? Int)
+        case "thread/tokenUsage/updated":
+            let log = ledger(id), turn = p["turnId"] as? String ?? log.turn
+            if turn != log.turn { log.begin(turn) }
+            if let call = InspectionCall(codex: object(p["tokenUsage"]), turn: turn) {
+                recordCall(call, for: id)
+                if let feed = sessionFeeds[id], let before = feed.compactionInput, call.prompt > 0 {
+                    feed.compactionInput = nil
+                    self.feed(id) { feed in
+                        if let i = feed.items.lastIndex(where: { $0.id == before.itemID }) {
+                            let counts = Self.formatCompactionSubtitle(previousTokens: before.tokens, newTokens: call.prompt)
+                            feed.items[i].subtitle = counts.map { "Adjacent inputs · " + $0 }
+                        }
+                    }
+                }
+            }
+        case "item/completed":
+            let item = object(p["item"]), type = string(item["type"])
+            if ["userMessage", "hookPrompt", "contextCompaction"].contains(type) { ledger(id).interrupt() }
+            if ["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "imageView"].contains(type) {
+                ledger(id).tool(string(item["id"]), item["tool"] as? String ?? type)
+            }
+        case "hook/started", "hook/completed": ledger(id).interrupt()
+        case "item/autoApprovalReview/completed":
+            let review = object(p["review"])
+            if let target = p["targetItemId"] as? String, let decision = review["status"] as? String {
+                let log = ledger(id)
+                if log.pendingReviews.count >= 400 { log.pendingReviews.removeAll() }
+                let value = FeedDecision(decision, source: p["decisionSource"] as? String ?? "Auto review",
+                                         reason: review["rationale"] as? String, risk: review["riskLevel"] as? String)
+                log.pendingReviews[target] = value
+                feed(id) { feed in
+                    if let i = feed.items.lastIndex(where: { $0.id == target && $0.toolStatus != .inProgress }) { feed.items[i].decision = value }
+                }
+            }
+        default: break
+        }
         guard sessionFeeds[id] != nil else { return }
         switch method {
         case "item/started", "item/completed":
             let item = object(p["item"])
+            if string(item["type"]) == "contextCompaction", let before = ledger(id).meter.used {
+                sessionFeeds[id]?.compactionInput = (string(item["id"]), before)
+            }
             feed(id) { [weak self] feed in
                 guard let self else { return }
                 for shown in self.codexFeedItems(item, feed: feed) { feed.upsert(shown) }
@@ -192,10 +244,14 @@ import YmuxProtocol
     func codexFeedItems(_ item: Object, feed: SessionFeed) -> [AgentFeedItem] {
         let id = string(item["id"]), started = item["startedAtMs"] as? Double
         var shown = AgentFeedItem(id: id, kind: .tool, timestamp: started.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date(), timestampKnown: started != nil || feed.held == nil)
+        shown.durationMs = item["durationMs"] as? Int
+        shown.exitCode = item["exitCode"] as? Int
+        shown.decision = callLedgers[feed.sessionID]?.pendingReviews[id]
+        if let args = item["arguments"] as? Object { shown.measure(args) }
         shown.toolStatus = ["inProgress": .inProgress, "failed": .failed, "declined": .cancelled][string(item["status"])] ?? .completed
         switch string(item["type"]) {
         case "userMessage":
-            shown.kind = .user; shown.toolStatus = nil; shown.text = SessionFeed.userText(CodexQuestionReply.shown(Self.userText(item)))
+            shown.kind = .user; shown.toolStatus = nil; shown.text = SessionFeed.userText(Self.userText(item))
             return shown.text.isEmpty ? [] : [shown]
         case "agentMessage", "plan":
             shown.kind = .assistant; shown.toolStatus = nil; shown.text = string(item["text"])
@@ -211,9 +267,10 @@ import YmuxProtocol
             } else {
                 shown.text = "run_command"; shown.title = command.split(separator: "\n").first.map(String.init) ?? command
             }
+            shown.measure(["command": string(item["command"]), "cwd": string(item["cwd"])])
             shown.arguments = "command: " + command + "\ncwd: " + string(item["cwd"])
             if let code = item["exitCode"] as? Int, code != 0 { shown.toolStatus = .failed }
-            feed.setOutput(string(item["aggregatedOutput"]), on: &shown)
+            if let output = item["aggregatedOutput"] as? String { feed.setOutput(output, on: &shown) }
             return [shown]
         case "fileChange":
             return (item["changes"] as? [Object] ?? []).enumerated().map { at, change in
@@ -233,13 +290,15 @@ import YmuxProtocol
             shown.text = "call_mcp_tool"; shown.title = string(item["tool"]); shown.subtitle = string(item["server"])
             shown.arguments = Self.formatToolArguments(object(item["arguments"]), toolName: shown.text)
             let content = object(item["result"])["content"] as? [Object] ?? []
-            feed.setOutput(content.map { string($0["text"]) }.filter { !$0.isEmpty }.joined(separator: "\n") + string(object(item["error"])["message"]), on: &shown)
+            if !content.isEmpty || item["error"] is Object {
+                feed.setOutput(content.map { string($0["text"]) }.filter { !$0.isEmpty }.joined(separator: "\n") + string(object(item["error"])["message"]), on: &shown)
+            }
             return [shown]
         case "dynamicToolCall":
             shown.text = "call_mcp_tool"; shown.title = string(item["tool"]); shown.subtitle = string(item["tool"]).hasPrefix("ymux_") ? "ymux" : string(item["namespace"])
             shown.arguments = Self.formatToolArguments(object(item["arguments"]), toolName: shown.text)
             if item["success"] as? Bool == false { shown.toolStatus = .failed }
-            feed.setOutput((item["contentItems"] as? [Object] ?? []).map { string($0["text"]) }.joined(separator: "\n"), on: &shown)
+            if let content = item["contentItems"] as? [Object] { feed.setOutput(content.map { string($0["text"]) }.joined(separator: "\n"), on: &shown) }
             return [shown]
         case "collabAgentToolCall":
             shown.kind = .background; shown.text = "invoke_subagent"; shown.title = string(item["tool"]); shown.subtitle = String(string(item["prompt"]).prefix(120))
@@ -259,7 +318,14 @@ import YmuxProtocol
     func loadClaudeFeed(_ session: Session, _ feed: SessionFeed) async {
         let thread = session.threadID, workspace = session.workspace, projects = claudeProjectsDirectory
         let rows = await Task.detached { UncheckedObject(["rows": Self.claudeTranscriptURL(threadID: thread, workspace: workspace, projects: projects).map { SessionFeed.claudeHistory($0) } ?? []]) }.value
-        for row in rows.value["rows"] as? [Object] ?? [] { feed.addClaudeRow(row) }
+        guard sessionFeeds[session.id] === feed else { return }
+        let history = rows.value["rows"] as? [Object] ?? []
+        let log = ledger(session.id)
+        let backfill = log.calls.isEmpty
+        for row in history {
+            feed.addClaudeRow(row)
+            if backfill { log.claudeHistory(row) }
+        }
         // A call the last process never finished isn't running now.
         if view.session(session.id)?.activeTurn == nil { feed.settle() }
         finishFeedHistory(feed, items: feed.items)
@@ -318,7 +384,22 @@ extension SessionFeed {
         case "user":
             guard row["isMeta"] as? Bool != true, row["isCompactSummary"] as? Bool != true, row["isSynthetic"] as? Bool != true else { return }
             let content = message["content"], parts = content as? [Object] ?? []
-            for block in parts where string(block["type"]) == "tool_result" { setResult(string(block["tool_use_id"]), Self.resultText(block["content"]), done: true, failed: block["is_error"] as? Bool == true) }
+            for block in parts where string(block["type"]) == "tool_result" {
+                let tool = string(block["tool_use_id"])
+                setResult(tool, Self.resultText(block["content"]), done: true, failed: block["is_error"] as? Bool == true)
+                if let i = items.lastIndex(where: { $0.id == tool }) {
+                    let matched = (row["tool_result_meta"] as? [Object])?.first { string($0["id"]) == tool }
+                    let meta = matched ?? object(row["tool_result_meta"] ?? block["tool_result_meta"])
+                    let permission = object(meta["permission_decision"])
+                    if let decision = permission["decision"] as? String {
+                        let reason = items[i].decision?.reason ?? permission["reason_type"] as? String
+                        items[i].decision = FeedDecision(decision, source: permission["source"] as? String, reason: reason)
+                    }
+                    if items[i].hasKnownTimestamp, Self.date(row) != nil || row["timestamp"] == nil {
+                        items[i].durationMs = max(0, Int(date.timeIntervalSince(items[i].timestamp) * 1000))
+                    }
+                }
+            }
             var text = content as? String ?? parts.filter { string($0["type"]) == "text" }.map { string($0["text"]) }.joined(separator: "\n")
             if parts.contains(where: { string($0["type"]) == "image" }) { text += text.isEmpty ? "[image]" : "\n[image]" }
             if let item = Self.claudeUserText(text, id: key) { add(item) }
@@ -330,7 +411,10 @@ extension SessionFeed {
         case "system" where string(row["subtype"]) == "compact_boundary":
             let about = object(row["compact_metadata"]).merging(object(row["compactMetadata"])) { $1 }
             let before = about["pre_tokens"] as? Int ?? about["preTokens"] as? Int, after = about["post_tokens"] as? Int ?? about["postTokens"] as? Int
-            add(AgentFeedItem(id: key, kind: .compaction, title: "Context compacted", subtitle: before.flatMap { before in after.flatMap { Coordinator.formatCompactionSubtitle(previousTokens: before, newTokens: $0) } }))
+            let counts = before.flatMap { before in after.flatMap { Coordinator.formatCompactionSubtitle(previousTokens: before, newTokens: $0) } }
+            let partial = before.map { "Before " + ContextUsage.label($0) } ?? after.map { "After " + ContextUsage.label($0) }
+            let details = [counts ?? partial, about["trigger"] as? String].compactMap { $0 }.joined(separator: " · ")
+            add(AgentFeedItem(id: key, kind: .compaction, title: "Context compacted", subtitle: details))
         default: break
         }
     }
@@ -357,8 +441,19 @@ extension SessionFeed {
         if done { item.toolStatus = failed ? .failed : .completed; activeStatus = "Thinking…" }
         setOutput(text, on: &item); upsert(item)
     }
+    static func claudeToolName(_ tool: String) -> String {
+        switch tool {
+        case "Bash": return "run_command"
+        case "Read": return "read_file"
+        case "Edit": return "edit_file"
+        case "Write": return "write_file"
+        case "WebSearch": return "search_web"
+        case let name where name.hasPrefix("mcp__"): return "call_mcp_tool"
+        default: return tool.isEmpty ? "Tool" : tool
+        }
+    }
     static func claudeCall(_ tool: String, id: String, input: Object) -> AgentFeedItem {
-        var item = AgentFeedItem(id: id, kind: .tool, text: tool, title: tool, toolStatus: .inProgress)
+        var item = AgentFeedItem(id: id, kind: .tool, text: claudeToolName(tool), title: tool, toolStatus: .inProgress)
         let path = [input["file_path"], input["notebook_path"], input["path"]].map(string).first { !$0.isEmpty } ?? ""
         switch tool {
         case "Bash": item.text = "run_command"; item.title = string(input["description"]).isEmpty ? "Run command" : string(input["description"]); item.subtitle = string(input["command"])
@@ -379,6 +474,7 @@ extension SessionFeed {
             item.text = "call_mcp_tool"; item.subtitle = parts.first; item.title = parts.dropFirst().joined(separator: "__")
         default: break
         }
+        item.measure(input)
         item.arguments = Coordinator.formatToolArguments(input, toolName: item.text, hasDiff: item.diffNew != nil)
         return item
     }
@@ -409,7 +505,7 @@ extension SessionFeed {
     }
     func addPiCall(_ tool: String, id: String, input: Object, sent: Date? = nil) {
         guard !items.contains(where: { $0.id == id }) else { return }
-        func upsert(_ item: AgentFeedItem) { var item = item; if let sent { item.timestamp = sent }; item.timestampKnown = true; self.upsert(item) }
+        func upsert(_ item: AgentFeedItem) { var item = item; item.measure(input); if let sent { item.timestamp = sent }; item.timestampKnown = true; self.upsert(item) }
         // Pi's own tools are Claude Code's under lower-case names.
         let path = string(input["path"])
         switch tool {

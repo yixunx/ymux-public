@@ -35,10 +35,9 @@ import YmuxMac
             if frame.isFlipped { rect.origin.y = frame.bounds.height - rect.maxY }
             return rect
         }
-        func draw(_ image: NSImage, in rect: NSRect, clip: NSRect? = nil) {
+        func draw(_ image: NSImage, in rect: NSRect) {
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-            if let clip { NSBezierPath(rect: clip).setClip() }
             image.draw(in: rect)
             NSGraphicsContext.restoreGraphicsState()
         }
@@ -48,22 +47,9 @@ import YmuxMac
             config.afterScreenUpdates = !WindowPresentation.staysBehind
             return await withCheckedContinuation { c in web.takeSnapshot(with: config) { image, _ in c.resume(returning: image) } }
         }
-        // Web views draw outside the window's cache, so they're added on top; inline apps (#356)
-        // go last, over the discussion's page, as the window shows them: slot, then the app.
-        let slots = descendants(frame).compactMap { $0 as? InlineAppSlotView }.filter { !$0.isHiddenOrHasHiddenAncestor }
-        for web in descendants(frame).compactMap({ $0 as? WKWebView }) where !web.isHiddenOrHasHiddenAncestor && web.bounds.width > 1 && !slots.contains(where: { web.isDescendant(of: $0) }) {
+        // Web views draw outside the window cache. Discussion and app are sibling panes.
+        for web in descendants(frame).compactMap({ $0 as? WKWebView }) where !web.isHiddenOrHasHiddenAncestor && web.bounds.width > 1 {
             if let image = await snapshot(web) { draw(image, in: place(web)) }
-        }
-        for slot in slots {
-            let clip = slot.superview.map(place)
-            if let cached = slot.bitmapImageRepForCachingDisplay(in: slot.bounds) {
-                slot.cacheDisplay(in: slot.bounds, to: cached)
-                let image = NSImage(size: slot.bounds.size); image.addRepresentation(cached)
-                draw(image, in: place(slot), clip: clip)
-            }
-            for web in descendants(slot).compactMap({ $0 as? WKWebView }) where web.bounds.width > 1 {
-                if let image = await snapshot(web) { draw(image, in: place(web), clip: clip) }
-            }
         }
         try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent(name + ".png"))
     }

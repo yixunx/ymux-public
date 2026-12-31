@@ -514,7 +514,8 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'has the phone module'):
             self.compile_release([b'ymux YmuxPhone', b'ymux YmuxPhone'])
 
-    def test_both_variants_bundle_katex(self):
+    @patch.object(d, 'strip_release')
+    def test_both_variants_bundle_katex(self, _strip):
         """Math in Markdown pages (#317) reads KaTeX from Contents/Resources/KaTeX in either app."""
         for phone in (True, False):
             with self.subTest(phone=phone), tempfile.TemporaryDirectory() as tmp:
@@ -549,7 +550,8 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
                         d.build_app(phone=phone)
                     replace.assert_not_called()
 
-    def test_both_variants_bundle_theme_licenses(self):
+    @patch.object(d, 'strip_release')
+    def test_both_variants_bundle_theme_licenses(self, _strip):
         """The color schemes built-in themes are adapted from (#379) are under MIT, which goes with the app."""
         for name in d.THEME_LICENSES:
             self.assertIn('Copyright (c)', (Path(__file__).parents[2] / 'ThirdParty' / name).read_text())
@@ -585,7 +587,8 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
                         d.build_app(phone=phone)
                     replace.assert_not_called()
 
-    def test_build_app_without_phone_access(self):
+    @patch.object(d, 'strip_release')
+    def test_build_app_without_phone_access(self, _strip):
         with tempfile.TemporaryDirectory() as tmp:
             root, commands = Path(tmp), []
             (root / 'VERSION').write_text('1.2.3\n'); (root / 'BUILD_NUMBER').write_text('9\n')
@@ -631,7 +634,8 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
                     d.build_app(phone=False)
                 replace.assert_not_called()
 
-    def test_only_release_builds_register_ymux_url_scheme(self):
+    @patch.object(d, 'strip_release')
+    def test_only_release_builds_register_ymux_url_scheme(self, _strip):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'VERSION').write_text('1.2.3\n'); (root / 'BUILD_NUMBER').write_text('9\n')
@@ -659,6 +663,107 @@ class ReleaseWithoutPhoneTests(unittest.TestCase):
                         self.assertEqual(info['CFBundleURLTypes'], [{'CFBundleURLName': d.RELEASE_ID + '.goal', 'CFBundleURLSchemes': ['ymux'], 'CFBundleTypeRole': 'Viewer'}])
                     else:
                         self.assertNotIn('CFBundleURLTypes', info)
+
+
+class ReleaseSymbolTests(unittest.TestCase):
+    uuid = '12345678-1234-1234-1234-123456789ABC'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ('VERSION', 'BUILD_NUMBER', 'ThirdParty', 'Assets', 'Resources'):
+            (self.root / name).symlink_to(d.ROOT / name)
+        self.binary = self.root / 'ymux'
+        self.steps = []
+
+    def build(self, phone=True, dev=False, preview=False, failure=None):
+        raw = b'local symbols ' + (b'YmuxPhone' if phone else b'YmuxCore')
+        self.binary.write_bytes(raw)
+        self.steps.clear()
+        archive = self.root / 'dist' / ('' if phone else 'nophone') / 'ymux-debug'
+        saved = archive / f'{self.uuid}.dwarf'
+
+        def run(*args, **kwargs):
+            out = ''
+            if args[0] == 'xcrun':
+                tool = args[1]
+                self.steps.append(tool)
+                if tool == failure:
+                    raise subprocess.CalledProcessError(1, args)
+                if tool == 'dsymutil':
+                    self.assertEqual(args[2], '--flat')
+                    self.assertEqual(args[3].read_bytes(), raw)
+                    args[-1].write_bytes(raw)
+                elif tool == 'dwarfdump':
+                    uuid = self.uuid
+                    if ((failure == 'mismatch' and args[-1].suffix == '.dwarf') or
+                            (failure == 'changed' and 'strip' in self.steps)):
+                        uuid = '00000000-0000-0000-0000-000000000000'
+                    out = f'UUID: {uuid} (arm64) {args[-1]}'
+                elif tool == 'strip':
+                    self.assertEqual(args[2:-1], ('-x',))
+                    self.assertEqual(saved.read_bytes(), raw)
+                    args[-1].write_bytes(b'YmuxCore' if failure == 'variant' else raw.split()[-1])
+                elif tool == 'nm' and failure != 'export':
+                    out = '000000010164448c (__TEXT,__text) external _catch_exception_raise'
+            elif args[0] == 'codesign':
+                self.steps.append('codesign')
+                app = args[-1]
+                self.assertEqual(list(app.rglob('*.dwarf')), [])
+                self.assertEqual((app / 'Contents/MacOS/ymux').read_bytes(), raw if dev or preview else raw.split()[-1])
+            return subprocess.CompletedProcess(args, 0, out, '')
+
+        with patch.object(d, 'ROOT', self.root), patch.object(d, 'identity', return_value='ID'), \
+                patch.object(d, 'swift_build', return_value=self.binary), patch.object(d, 'run', side_effect=run), \
+                patch.object(d, 'verify'), patch.object(d, 'replace_app'):
+            d.build_app(phone=phone, dev=dev, preview=preview)
+        self.assertEqual(self.binary.read_bytes(), raw)
+        return saved
+
+    def test_both_releases_save_symbols_and_strip_the_app_copy_before_signing(self):
+        for phone in (True, False):
+            with self.subTest(phone=phone):
+                saved = self.build(phone=phone)
+                self.assertEqual(saved.read_bytes(), self.binary.read_bytes())
+                self.assertEqual([step for step in self.steps if step != 'dwarfdump'],
+                                 ['dsymutil', 'strip', 'nm', 'codesign'])
+
+    def test_dev_and_preview_keep_local_symbols(self):
+        for options in (dict(dev=True), dict(dev=True, phone=False), dict(preview=True)):
+            with self.subTest(**options):
+                self.assertFalse(self.build(**options).exists())
+                self.assertEqual(self.steps, ['codesign'])
+
+    def test_failures_stop_before_signing(self):
+        for failure, error, message in [('dsymutil', subprocess.CalledProcessError, 'dsymutil'),
+                                        ('mismatch', RuntimeError, 'do not match'),
+                                        ('strip', subprocess.CalledProcessError, 'strip'),
+                                        ('changed', RuntimeError, 'changed the Mach-O UUID'),
+                                        ('export', RuntimeError, '_catch_exception_raise'),
+                                        ('variant', RuntimeError, 'lacks the phone module')]:
+            with self.subTest(failure=failure):
+                with self.assertRaisesRegex(error, message):
+                    self.build(failure=failure)
+                self.assertNotIn('codesign', self.steps)
+                if failure in ('dsymutil', 'mismatch'):
+                    self.assertNotIn('strip', self.steps)
+
+    def test_rebuilding_replaces_the_same_uuid_and_retains_ten_per_variant(self):
+        saved = self.build()
+        saved.write_bytes(b'outdated')
+        unrelated = saved.parent / 'other.dwarf'
+        unrelated.touch()
+        os.utime(unrelated, (0, 0))
+        for i in range(10):
+            older = saved.parent / f'00000000-0000-0000-0000-{i:012d}.dwarf'
+            older.touch()
+            os.utime(older, (i, i))
+        self.build()
+        self.assertEqual(saved.read_bytes(), self.binary.read_bytes())
+        self.assertTrue(unrelated.exists())
+        self.assertEqual(len(list(saved.parent.glob('????????-*.dwarf'))), 10)
+        self.assertFalse((saved.parent / '00000000-0000-0000-0000-000000000000.dwarf').exists())
 
 
 class VerifiedTestsTests(unittest.TestCase):

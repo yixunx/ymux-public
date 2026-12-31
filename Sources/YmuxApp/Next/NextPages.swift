@@ -552,7 +552,7 @@ private struct QuickChatOptions: View {
         let current = chat?.modelChoice ?? workspaceView.state.settings.quickChatModel ?? workspaceView.defaultModelChoice
         let available = workspaceView.availableModelChoices
         HStack(spacing: 14) {
-            Button { choosingProject = true } label: { chip("folder", workspaceView.quickChatProject?.name ?? "Choose a project…") }
+            Button { choosingProject = true } label: { chip(workspaceView.quickChatProject?.name ?? "Choose a project…") { Image(systemName: "folder") } }
                 .buttonStyle(.plain).fixedSize()
                 .help("Quick chat's project; type to filter. A new project starts a new quick chat.")
                 .accessibilityLabel("Quick chat project").accessibilityValue(workspaceView.quickChatProject?.name ?? "None")
@@ -577,10 +577,15 @@ private struct QuickChatOptions: View {
                         }
                     }
                 }
-            } label: { chip(current?.provider.symbol ?? "cpu", current?.shortLabel ?? "Default model") }
+            } label: {
+                chip(current?.shortLabel ?? "Default model") {
+                    if let current { HarnessGlyph(provider: current.provider).frame(width: 14, height: 14) }
+                    else { Image(systemName: "cpu") }
+                }
+            }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(.secondary)
                 .help("Quick chat's model. It applies from the next answer and is kept for later quick chats.")
-                .accessibilityLabel("Quick chat model").accessibilityValue(current?.shortLabel ?? "Default")
+                .accessibilityLabel("Quick chat model").accessibilityValue(current?.label ?? "Default")
         }
         .alert("Start a new quick chat?", isPresented: Binding(get: { pendingProject != nil }, set: { if !$0 { pendingProject = nil } })) {
             Button("Start New Chat") { if let id = pendingProject { switchProject(id) }; pendingProject = nil }
@@ -590,8 +595,8 @@ private struct QuickChatOptions: View {
             Text("Quick chat runs in one project, so it starts a new conversation in \(name). This one moves to Past Sessions.")
         }
     }
-    private func chip(_ symbol: String, _ text: String) -> some View {
-        Label(text, systemImage: symbol).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+    private func chip(_ text: String, @ViewBuilder icon: () -> some View) -> some View {
+        Label { Text(text) } icon: { icon() }.font(.callout).foregroundStyle(.secondary).lineLimit(1)
     }
     private func switchProject(_ id: String) {
         do { try model.setQuickChatProject(id) } catch { model.ui.errorMessage = error.localizedDescription; return }

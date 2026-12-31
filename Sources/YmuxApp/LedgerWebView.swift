@@ -114,10 +114,6 @@ final class ReadOnlyWebView: WKWebView {
     }
     /// The element ←/→ last highlighted, so Return is taken only on the gap.
     var highlighted: String?
-    /// Told when the view is hidden or shown, so the inline apps over it follow (#356).
-    var onVisibility: (() -> Void)?
-    override var alphaValue: CGFloat { didSet { onVisibility?() } }
-    override var isHidden: Bool { didSet { onVisibility?() } }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // WebKit claims ⌘W even in a read-only page. Let the menu bar decide
         // whether to close the current manager conversation or the window.
@@ -184,7 +180,8 @@ struct LedgerWebView: NSViewRepresentable {
     var handle: DiscussionHandle? = nil
     /// The host whose page this is, to say where another host's goal is (#478); nil for this Mac.
     var mentionHost: (any WorkspaceHost)? = nil
-    /// The page's inline apps (#356), shown over their slots; nil for pages without apps.
+    @Environment(\.agentPanelSelection) private var panelSelection
+    /// Only saved apps on this page may open in the inspector.
     var apps: InlineAppPage? = nil
     var onChoice: ((String, Int, [String]) -> Void)? = nil
     let onAction: (String, String, String) -> Void
@@ -194,9 +191,12 @@ struct LedgerWebView: NSViewRepresentable {
         // A goal page switches goals in its spare (#270); every discussion uses one for themes (#496).
         return LedgerStack(bridge: context.coordinator, spare: patchable != nil)
     }
+    static func dismantleNSView(_ stack: LedgerStack, coordinator: Bridge) {
+        stack.updateApps(nil, identity: "", panel: nil)
+    }
     func updateNSView(_ stack: LedgerStack, context: Context) {
         if let handle { handle.stack = stack }
-        stack.appPage = apps
+        stack.updateApps(apps, identity: identity, panel: panelSelection)
         // A theme change whose page is ready in the spare view (#496), shown in the update that
         // changes the rest of the window.
         if let patchable { ThemeChange.flip(stack, identity: identity, head: patchable.head, blocks: patchable.blocks) }
@@ -603,15 +603,9 @@ final class LedgerStack: NSView {
     }
     /// Both views use one store, so WebKit can keep them in one process.
     private let store = WKWebsiteDataStore.nonPersistent()
-    /// The inline apps over the shown view's slots (#356), above both views.
-    private let overlay = InlineAppOverlay(frame: .zero)
     private let listener = PageListener()
-    var appPage: InlineAppPage? {
-        didSet {
-            overlay.page = appPage
-            if (oldValue == nil) != (appPage == nil) || oldValue.map({ Set($0.apps.keys) }) != appPage.map({ Set($0.apps.keys) }) { requestSlots() }
-        }
-    }
+    private weak var panel: AgentPanelSelection?
+    private var appPage: InlineAppPage?
     /// The stacks with spare views, for theme changes (#496).
     private static let all = NSHashTable<LedgerStack>.weakObjects()
     /// Those in windows on screen. A covered window may not draw, so its pages would never be ready.
@@ -623,12 +617,10 @@ final class LedgerStack: NSView {
         current = ReadOnlyWebView(frame: .zero, configuration: Self.configuration(bridge, store: store, listener: listener))
         super.init(frame: .zero)
         clipsToBounds = true
-        overlay.frame = bounds; overlay.autoresizingMask = [.width, .height]
-        addSubview(overlay)
         add(current, bridge: bridge)
         listener.stack = self
         if wantsSpare {
-            bridge.onLoaded = { [weak self] in self?.refreshSpare() }
+            bridge.onLoaded = { [weak self] in self?.pageLoaded() }
             Self.all.add(self)
         }
     }
@@ -638,7 +630,7 @@ final class LedgerStack: NSView {
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             MainActor.assumeIsolated {
                 if message.name == "ymuxLedgerChoice" { stack?.choiceClicked(message) }
-                else { stack?.slotsReported(message) }
+                else { stack?.appClicked(message) }
             }
         }
     }
@@ -692,39 +684,53 @@ final class LedgerStack: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: finish)
     }
 
-    fileprivate func slotsReported(_ message: WKScriptMessage) {
-        guard message.webView === current, message.world == InlineAppOverlay.world, let body = message.body as? [String: Any], let list = body["slots"] as? [[String: Any]] else { return }
-        func number(_ value: Any?) -> CGFloat { CGFloat((value as? NSNumber)?.doubleValue ?? 0) }
-        let reported = list.compactMap { item -> InlineAppOverlay.Slot? in
-            guard let key = item["key"] as? String, let snapshot = item["snapshot"] as? String else { return nil }
-            return InlineAppOverlay.Slot(key: key, snapshot: snapshot, frame: NSRect(x: number(item["x"]), y: number(item["y"]), width: number(item["w"]), height: number(item["h"])).integral)
+    #if DEBUG || YMUX_PROBE
+    func hasApp(on surface: InlineApp.Surface) -> Bool {
+        !currentBridge.loading && appPage?.apps.values.contains(where: { $0.ref.surface == surface }) == true
+    }
+    #endif
+
+    private func appClicked(_ message: WKScriptMessage) {
+        guard message.webView === current, message.frameInfo.isMainFrame, message.world == .defaultClient,
+              !currentBridge.loading, window != nil, !isHiddenOrHasHiddenAncestor,
+              let fields = message.body as? [String], fields.count == 2,
+              let panel, let page = appPage, let app = page.apps[fields[0]], app.block.snapshot == fields[1] else { return }
+        if panel.source === self, panel.mode.app?.ref == app.ref, panel.mode.app?.block == app.block { return }
+        panel.select(.app(InlineAppController(ref: app.ref, block: app.block, snapshot: fields[1], page: page)), from: self)
+    }
+
+    func updateApps(_ page: InlineAppPage?, identity: String, panel next: AgentPanelSelection?) {
+        defer { panel = next; appPage = page }
+        guard let panel, panel.source === self, let controller = panel.mode.app else { return }
+        let same = panel === next && currentBridge.identity == identity && controller.page.host === page?.host
+        if same, let page, page.apps[controller.ref.key]?.block == controller.block {
+            controller.setTheme(page.theme)
+            controller.page = page
+            return
         }
-        overlay.update(reported, viewport: NSSize(width: number(body["w"]), height: number(body["h"])))
-        followVisibility()
+        // A replacement snapshot, deletion or departing page. Stop now, and change
+        // SwiftUI state after updateNSView, only if the same app is still selected.
+        controller.stop()
+        Task { @MainActor [weak self] in
+            guard panel.mode.app === controller else { return }
+            guard same, let self, self.panel === panel, let page = self.appPage,
+                  let app = page.apps[controller.ref.key], let snapshot = app.block.snapshot else {
+                panel.dismissApp()
+                return
+            }
+            panel.select(.app(InlineAppController(ref: app.ref, block: app.block, snapshot: snapshot, page: page)), from: self)
+        }
     }
-    /// Asks the shown page where its slots are now.
-    private func requestSlots() {
-        current.evaluateJavaScript("window.__ymuxReportAppSlots && window.__ymuxReportAppSlots()", in: nil, in: InlineAppOverlay.world, completionHandler: nil)
+
+    func markApp(_ key: String?) {
+        current.callAsyncJavaScript("window.ymuxShowingApp?.(key)", arguments: ["key": key ?? ""], in: nil, in: .defaultClient, completionHandler: nil)
     }
-    /// The apps are hidden while their page is (a goal switch hides it until it's in place).
-    private func followVisibility() {
-        let shown = !current.isHidden && current.alphaValue > 0
-        if overlay.isHidden == shown { overlay.isHidden = !shown }
+
+    private func pageLoaded() {
+        if panel?.source === self { markApp(panel?.mode.app?.ref.key) }
+        refreshSpare()
     }
-    /// A scroll an app's header, or an app with nothing to scroll, passes up (#356) scrolls the
-    /// discussion, as it would over the rest of the page.
-    /// The page itself passes up what it can't scroll; that one goes no further.
-    override func scrollWheel(with event: NSEvent) {
-        guard event.timestamp != forwardedScroll else { return }
-        forwardedScroll = event.timestamp
-        current.scrollWheel(with: event)
-    }
-    private var forwardedScroll: TimeInterval = -1
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        // The page left the window: its apps stop (their state is saved), and start again with it.
-        if window == nil { overlay.clear() } else { requestSlots() }
-    }
+
     required init?(coder: NSCoder) { fatalError() }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -744,9 +750,8 @@ final class LedgerStack: NSView {
         configuration.websiteDataStore = store
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.setURLSchemeHandler(bridge, forURLScheme: "ymux-asset")
-        // ymux's own script, in a world of its own, reports where inline apps' slots are (#356).
-        configuration.userContentController.addUserScript(WKUserScript(source: InlineAppMarkup.slotScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: InlineAppOverlay.world))
-        configuration.userContentController.add(listener, contentWorld: InlineAppOverlay.world, name: "ymuxAppSlots")
+        configuration.userContentController.addUserScript(WKUserScript(source: InlineAppMarkup.buttonScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        configuration.userContentController.add(listener, contentWorld: .defaultClient, name: "ymuxOpenApp")
         configuration.userContentController.addUserScript(WKUserScript(source: NextThreadHTML.contextCardPlacement, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.userContentController.addUserScript(WKUserScript(source: LedgerChoiceScript.source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.userContentController.add(listener, contentWorld: .defaultClient, name: "ymuxLedgerChoice")
@@ -756,8 +761,7 @@ final class LedgerStack: NSView {
         view.navigationDelegate = bridge
         view.setValue(false, forKey: "drawsBackground")
         view.frame = bounds; view.autoresizingMask = [.width, .height]
-        addSubview(view, positioned: .below, relativeTo: overlay)
-        view.onVisibility = { [weak self] in self?.followVisibility() }
+        addSubview(view)
     }
     /// After the shown page loads: makes the spare (the same page, hidden, so a later switch can
     /// replace it in place), or loads the shown page into an idle spare whose appearance (theme,
@@ -774,7 +778,7 @@ final class LedgerStack: NSView {
             add(view, bridge: bridge)
             view.isHidden = true; view.isSpare = true
             spare = view; spareBridge = bridge
-            bridge.onLoaded = { [weak self] in self?.refreshSpare() }
+            bridge.onLoaded = { [weak self] in self?.pageLoaded() }
         }
         bridge.ready = false
         bridge.assets = currentBridge.assets; bridge.onAction = currentBridge.onAction
@@ -808,8 +812,7 @@ final class LedgerStack: NSView {
         old.isSpare = true; old.alphaValue = 0; old.isHidden = true
         bridge.hide(current); bridge.show(current, now: now, preparedSize: current.bounds.size)
         if focused { window?.makeFirstResponder(current) }
-        // The shown page changed: its apps are the new page's.
-        overlay.clear(); requestSlots()
+        if appPage != nil { markApp(panel?.source === self ? panel?.mode.app?.ref.key : nil) }
     }
 }
 

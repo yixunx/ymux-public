@@ -64,7 +64,7 @@ extension Probe {
         await stop(); print("STOPPED")
     }
 
-    /// `--remote-panel DIR codex|claude|pi`: that host's agent in the panel, from a Mac's side of the connection and, at the
+    /// `--remote-panel DIR codex|claude|pi`: that host's agent in Chat UI, from a Mac's side of the connection and, at the
     /// same time, from a phone's.
     @MainActor static func remotePanelProbe() async throws {
         let args = CommandLine.arguments, at = args.firstIndex(of: "--remote-panel")!
@@ -103,16 +103,16 @@ extension Probe {
             for n in 0..<(Int(args[at + 1]) ?? 10) {
                 let pause = Double(n % 8) * 0.4, panel = !session().usesNativeFeed, start = Date()
                 try await Task.sleep(nanoseconds: UInt64(pause * 1e9))
-                do { try await remote.setHeadless(id, panel); print(String(format: "SWITCH to %@ after %.1f s: %.1f s", panel ? "panel" : "terminal", pause, Date().timeIntervalSince(start) - pause)) }
-                catch { print("SWITCH to \(panel ? "panel" : "terminal") after \(pause) s: \(error.localizedDescription)") }
+                do { try await remote.setHeadless(id, panel); print(String(format: "SWITCH to %@ after %.1f s: %.1f s", panel ? "Chat UI" : "Terminal", pause, Date().timeIntervalSince(start) - pause)) }
+                catch { print("SWITCH to \(panel ? "Chat UI" : "Terminal") after \(pause) s: \(error.localizedDescription)") }
                 try await awaitCondition("switched", timeout: 30) { session().usesNativeFeed == panel }
             }
             return
         }
         try await idle(60)
         let start = Date(); try await remote.setHeadless(id, true)
-        try await awaitCondition("panel", timeout: 30) { session().usesNativeFeed }
-        pass(true, "moves to the panel from the Mac", String(format: "%.1f s", Date().timeIntervalSince(start)))
+        try await awaitCondition("Chat UI", timeout: 30) { session().usesNativeFeed }
+        pass(true, "switches to Chat UI from the Mac", String(format: "%.1f s", Date().timeIntervalSince(start)))
         do { _ = try await remote.client.attachTerminal(sessionID: id, columns: 80, rows: 24); pass(false, "has no terminal then") } catch { pass(true, "has no terminal then", "\(error)") }
         let following = Task { @MainActor in
             while !Task.isCancelled {
@@ -172,9 +172,9 @@ extension Probe {
         try await Task.sleep(nanoseconds: 4_000_000_000)
         let terminal = try await remote.client.attachTerminal(sessionID: id, columns: 100, rows: 30).1
         pass(true, "moves back to its terminal, which the Mac attaches"); terminal.detach()
-        try await idle(60); try await remote.setHeadless(id, true); try await awaitCondition("panel", timeout: 30) { session().usesNativeFeed }
+        try await idle(60); try await remote.setHeadless(id, true); try await awaitCondition("Chat UI", timeout: 30) { session().usesNativeFeed }
         try await awaitCondition("history", timeout: 30) { !feed().items.isEmpty }
-        pass(feed().items.contains { $0.text.contains("LARCH") }, "and to the panel again, with its history", "\(feed().items.count) items")
+        pass(feed().items.contains { $0.text.contains("LARCH") }, "and back to Chat UI with its history", "\(feed().items.count) items")
         try await ask("Which word did I ask you to remember? Reply with it only.")
         pass(reply().contains("LARCH"), "the same conversation", String(reply().prefix(60)))
         try await awaitCondition("phone", timeout: 40) { seen.shown?.items.last?.text == feed().items.last?.text }

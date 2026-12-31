@@ -15,7 +15,7 @@ typealias ToolOutputPresentation = YmuxProtocol.ToolOutputPresentation
     func hide(token: UUID) { shown.removeValue(forKey: token) }
 }
 
-/// Native timeline panel for agents without a terminal: Antigravity's, and Claude Code, Codex and Pi set to it.
+/// Chat UI shows an agent’s conversation, tool calls and requests without an embedded terminal.
 /// Reuses its view hierarchy across session switches (no `.id(s.id)`), subscribes only to
 /// the active session's `SessionFeedChannel`, and renders assistant prose with TextKit 1.
 struct AgentSessionFeedView: View {
@@ -91,8 +91,11 @@ private struct AgentSessionFeedContent: View {
 
     @Environment(\.workspaceTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.agentComposerFill) private var composerFill
 
     @StateObject private var renderer = AgentFeedRenderer()
+    @State private var inspection: InspectionTarget?
+    @State private var jumpID: String?
     @State private var loadingSessionKey: String?
     @State private var approvalMaxHeight: CGFloat = 272
     @State private var composerFocused: Bool = false
@@ -108,6 +111,29 @@ private struct AgentSessionFeedContent: View {
     private var feedState: AgentFeedState { channel.state }
     private var isLoading: Bool { loadingSessionKey == sessionKey }
     private var isReduceMotion: Bool { reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    private var fallbackMeter: ContextMeter {
+        var sample = ContextMeter(used: session.contextTokens, basis: "Latest context reading from the session host")
+        sample.threadID = session.threadID
+        return sample
+    }
+    private var freshThreshold: Int? {
+        guard !session.archived, let id = session.coordinatorGoalID, let goal = model.view.goal(id),
+              goal.managerID == session.id, model.view.startsFreshLead(goal) else { return nil }
+        return model.view.freshLeadThreshold(goal)
+    }
+    private func jump(_ id: String) {
+        inspection = nil
+        guard let index = feedState.items.lastIndex(where: { $0.id == id }) else { return }
+        let count = feedState.items.count - index
+        store.update(sessionKey) { state in
+            state.showFind = false
+            state.findQuery = ""
+            state.windowState.visibleTurns = max(state.windowState.visibleTurns, count)
+            state.windowState.maxBlocks = max(state.windowState.maxBlocks, count)
+        }
+        jumpID = id
+    }
 
     private var pendingRequests: [Attention] {
         model.view.attention.filter { $0.sessionID == session.id }
@@ -135,7 +161,7 @@ private struct AgentSessionFeedContent: View {
         ))
     }
 
-    private func render(_ request: Request) {
+    private func render(_ request: Request, requestedAt: ContinuousClock.Instant) {
         router.configure(model: model, session: session)
         let builder = store.builder(for: request.session)
         let items = feedState.items
@@ -143,12 +169,13 @@ private struct AgentSessionFeedContent: View {
         // Only truncated local inline output can offer "Open full output".
         // Get the immutable strings here, and validate their lengths off-main.
         let outputs = router.fullOutputCandidates(for: items)
-        renderer.request(for: request.session) {
+        renderer.request(for: request.session, requestedAt: requestedAt) {
             try await builder.build(key: request.key, items: items, directories: directories, fullOutputs: outputs)
         }
     }
 
     var body: some View {
+        let requestedAt = ContinuousClock.now
         let snapshot = renderer.snapshot(for: sessionKey)
         VStack(spacing: 0) {
             if uiState.showFind {
@@ -157,13 +184,34 @@ private struct AgentSessionFeedContent: View {
             }
             if let snapshot {
                 timelineArea(snapshot)
+                    .overlay(alignment: .bottom) {
+                        ZStack(alignment: .bottom) {
+                            if let inspection {
+                                GeometryReader { geo in
+                                    InspectionDrawer(host: model, session: session, channel: model.liveOutput.meterChannel(for: session.id),
+                                                     fallback: fallbackMeter, fresh: freshThreshold, target: inspection,
+                                                     close: { self.inspection = nil }, jump: jump)
+                                        .frame(height: geo.size.height * 0.69)
+                                        .frame(maxHeight: .infinity, alignment: .bottom)
+                                }
+                                .id(sessionKey + session.threadID)
+                                .transition(.move(edge: .bottom))
+                            }
+                        }
+                        .clipped()
+                        .animation(isReduceMotion ? nil : .easeOut(duration: 0.17), value: inspection)
+                    }
             } else {
                 theme.backgroundColor.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             bottomDock
         }
-        .onChange(of: request, initial: true) { _, request in render(request) }
-        .onDisappear { renderer.cancel() }
+        .onChange(of: request, initial: true) { _, request in render(request, requestedAt: requestedAt) }
+        .onDisappear { renderer.cancel(); inspection = nil }
+        .onChange(of: sessionKey + session.threadID) { _, _ in
+            if inspection != nil { inspection = nil }
+            if jumpID != nil { jumpID = nil }
+        }
         .onChange(of: snapshot?.key) { _, _ in scrollController.noteContentMayChange() }
         .background(theme.backgroundColor)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
@@ -337,16 +385,27 @@ private struct AgentSessionFeedContent: View {
                     if windowed.turns.isEmpty {
                         emptyPlaceholder
                     } else {
-                        VStack(alignment: .leading, spacing: 28) {
+                        VStack(alignment: .leading, spacing: 0) {
                             ForEach(windowed.turns) { turn in
-                                VStack(alignment: .leading, spacing: 12) {
+                                let layout = FeedTurnLayout(turn)
+                                VStack(alignment: .leading, spacing: 0) {
                                     ForEach(turn.blocks) { block in
+                                        if let stamp = layout.stamps[block.id] {
+                                            FeedTimestampLabel(date: stamp, referenceDay: referenceDay, fontSize: 11, color: theme.mutedTextColor)
+                                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                                .padding(.trailing, 18)
+                                                .padding(.bottom, 4)
+                                                .padding(.top, layout.gap(before: block))
+                                        }
                                         FeedBlockView(
                                             block: block,
+                                            events: built.events,
+                                            destination: jumpID.flatMap { block.containsTool($0) ? $0 : nil },
+                                            onInspect: { [state = $inspection] in state.wrappedValue = $0 },
                                             markdown: snapshot.markdown,
+                                            prompts: snapshot.prompts,
                                             fontSize: fontSize,
                                             theme: theme,
-                                            referenceDay: referenceDay,
                                             highlightQuery: snapshot.key.filterQuery,
                                             expandedIDs: expandedIDs,
                                             autoExpandedGroupIDs: built.autoExpandedGroupIDs,
@@ -356,31 +415,41 @@ private struct AgentSessionFeedContent: View {
                                             router: router,
                                             onToggle: { toggleID in
                                                 store.toggleExpanded(toggleID, for: sessionKey)
+                                                scrollController.noteContentMayChange()
                                             }
                                         )
                                         .equatable()
+                                        .padding(.leading, block.isPrompt ? 0 : block.hasGutter ? 16 : 34)
+                                        .padding(.trailing, block.isPrompt ? 0 : 18)
+                                        .padding(.top, layout.stamps[block.id] == nil ? layout.gap(before: block) : 0)
                                     }
                                 }
+                                .padding(.top, turn.id == windowed.turns.first?.id ? 0 : layout.stamps.isEmpty ? 24 : 30)
                             }
                         }
                     }
 
                     if session.activeTurn != nil && !built.hasInProgressToolInActiveTurn {
-                        HStack(spacing: 8) {
-                            FeedActivityIndicator(reduceMotion: isReduceMotion, color: theme.secondaryTextColor)
+                        HStack(spacing: 7) {
+                            FeedActivityIndicator(reduceMotion: isReduceMotion, color: theme.workingColor)
                             Text(feedState.activeStatus ?? "Working…")
                                 .font(.system(size: workFontSize))
-                                .foregroundStyle(theme.secondaryTextColor)
+                                .foregroundStyle(theme.textColor)
                         }
+                        .padding(.leading, 16)
                         .padding(.top, 12)
                         .id("feed-working-tail")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18)
                 .padding(.top, 18)
                 .padding(.bottom, 22)
                 .background(AgentFeedScrollAttachView(controller: scrollController))
+            }
+            .task(id: jumpID) {
+                guard jumpID != nil else { return }
+                try? await Task.sleep(for: .seconds(1.8))
+                if !Task.isCancelled { self.jumpID = nil }
             }
 
             if !scrollController.isPinnedToBottom {
@@ -533,7 +602,7 @@ private struct AgentSessionFeedContent: View {
             get: { uiState.draft },
             set: { newValue in store.update(sessionKey) { $0.draft = newValue } }
         )
-        let placeholder = session.activeTurn != nil ? "Steer the current turn…" : "Message \(session.provider.title)…"
+        let placeholder = session.activeTurn != nil ? "Steer \(session.provider.title)…" : "Message \(session.provider.title)…"
         let isDisabled = uiState.sending || session.archived || session.isHistoryOnly
         let minEditorHeight = ceil(fontSize * 1.35 + 4)
 
@@ -547,26 +616,34 @@ private struct AgentSessionFeedContent: View {
             }
 
             VStack(alignment: .leading, spacing: 7) {
-                ZStack(alignment: .topLeading) {
-                    AgentFeedComposerEditor(
-                        text: draftBinding,
-                        isFocused: $composerFocused,
-                        measuredHeight: $composerHeight,
-                        fontSize: fontSize,
-                        textColor: NSColor(themeHex: theme.color(.text)),
-                        isDisabled: isDisabled,
-                        placeholder: placeholder,
-                        canSend: { canSend },
-                        onSubmit: { submitComposer() }
-                    )
-                    .frame(height: max(minEditorHeight, composerHeight))
+                HStack(alignment: .top, spacing: 9) {
+                    HarnessGlyph(provider: session.provider)
+                        .foregroundStyle(theme.secondaryTextColor)
+                        .frame(width: 18, height: 18)
+                        .padding(.top, max(0, (minEditorHeight - 18) / 2))
+                        .accessibilityHidden(true)
 
-                    if uiState.draft.isEmpty {
-                        Text(placeholder)
-                            .font(.system(size: fontSize))
-                            .foregroundStyle(theme.mutedTextColor)
-                            .padding(.top, 2)
-                            .allowsHitTesting(false)
+                    ZStack(alignment: .topLeading) {
+                        AgentFeedComposerEditor(
+                            text: draftBinding,
+                            isFocused: $composerFocused,
+                            measuredHeight: $composerHeight,
+                            fontSize: fontSize,
+                            textColor: NSColor(themeHex: theme.color(.text)),
+                            isDisabled: isDisabled,
+                            placeholder: placeholder,
+                            canSend: { canSend },
+                            onSubmit: { submitComposer() }
+                        )
+                        .frame(height: max(minEditorHeight, composerHeight))
+
+                        if uiState.draft.isEmpty {
+                            Text(placeholder)
+                                .font(.system(size: fontSize))
+                                .foregroundStyle(theme.mutedTextColor)
+                                .padding(.top, 2)
+                                .allowsHitTesting(false)
+                        }
                     }
                 }
 
@@ -577,11 +654,10 @@ private struct AgentSessionFeedContent: View {
                             .foregroundStyle(session.readOnly ? theme.attentionColor : theme.mutedTextColor)
                     }
 
-                    if let tokens = session.contextTokens, tokens > 0 {
-                        Text(ContextUsage.label(tokens) + " tokens")
-                            .font(.system(size: metaFontSize))
-                            .foregroundStyle(theme.mutedTextColor)
+                    FeedMeter(channel: model.liveOutput.meterChannel(for: session.id), fallback: fallbackMeter, fresh: freshThreshold) {
+                        inspection = inspection == nil ? InspectionTarget() : nil
                     }
+                    .font(.system(size: metaFontSize))
 
                     Button {
                         toggleFind()
@@ -598,10 +674,15 @@ private struct AgentSessionFeedContent: View {
                     Spacer(minLength: 4)
 
                     if let sendKeys = Shortcuts.keys(.send) {
-                        Text(sendKeys)
-                            .font(.system(size: metaFontSize))
-                            .foregroundStyle(theme.mutedTextColor)
-                            .accessibilityHidden(true)
+                        // At minimum width, keep the context reading legible beside Auto and Stop.
+                        ViewThatFits(in: .horizontal) {
+                            Text(sendKeys)
+                                .font(.system(size: metaFontSize))
+                                .foregroundStyle(theme.mutedTextColor)
+                            Color.clear.frame(width: 0, height: 0)
+                        }
+                        .layoutPriority(-1)
+                        .accessibilityHidden(true)
                     }
 
                     if session.activeTurn != nil {
@@ -654,10 +735,10 @@ private struct AgentSessionFeedContent: View {
             .padding(.top, 9)
             .padding(.horizontal, 11)
             .padding(.bottom, 7)
-            .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 9))
+            .background(composerFill ?? theme.surfaceColor, in: RoundedRectangle(cornerRadius: 9))
             .overlay(
                 RoundedRectangle(cornerRadius: 9)
-                    .strokeBorder(composerFocused ? theme.linkColor : theme.borderColor, lineWidth: 1)
+                    .strokeBorder(composerFocused ? theme.focusColor : theme.borderColor, lineWidth: composerFocused ? 2 : 1)
             )
             .padding(.top, uiState.composerError == nil ? 10 : 2)
             .padding(.horizontal, 14)
@@ -761,7 +842,7 @@ private struct AgentStepsDockBar: View {
                     ForEach(steps) { step in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             stepGlyph(step.status)
-                                .frame(width: 12, alignment: .center)
+                                .frame(width: 11, alignment: .center)
                             Text(step.title)
                                 .font(.system(size: workFontSize, weight: step.status == .inProgress ? .medium : .regular))
                                 .foregroundStyle(stepTextColor(step.status))
@@ -826,12 +907,72 @@ private struct AgentStepsDockBar: View {
 
 // MARK: - Feed Block Renderer (Equatable for minimal re-renders)
 
-private struct FeedBlockView: View, Equatable {
+// Compute after slicing. The first visible block may be halfway through a turn.
+struct FeedTurnLayout {
+    var stamps: [String: Date] = [:]
+    private var gaps: [String: CGFloat] = [:]
+
+    init(_ turn: FeedTurn) {
+        var previousEnd: Date?
+        var previousTool = false
+        for block in turn.blocks {
+            gaps[block.id] = block.id == turn.blocks.first?.id ? 0 : previousTool && block.isTool ? 1 : 12
+            previousTool = block.isTool
+            guard let start = block.startTime else { continue }
+            if previousEnd.map({ start.timeIntervalSince($0) > 300 }) ?? true { stamps[block.id] = start }
+            previousEnd = block.endTime ?? start
+        }
+    }
+
+    func gap(before block: FeedBlock) -> CGFloat { gaps[block.id] ?? 0 }
+}
+
+extension FeedBlock {
+    var isPrompt: Bool { if case .user = self { return true }; return false }
+    var isTool: Bool {
+        switch self { case .workGroup, .singleWork: return true; default: return false }
+    }
+    var hasGutter: Bool {
+        switch self { case .background, .status: return true; default: return isTool }
+    }
+    var startTime: Date? {
+        switch self {
+        case .user(_, let item, _): return item.hasKnownTimestamp ? item.timestamp : nil
+        case .singleWork(let row): return row.timestamp
+        case .workGroup(let group): return group.timestamp
+        case .assistant(_, _, let date), .background(_, _, _, _, let date),
+             .status(_, _, _, let date), .compaction(_, _, let date): return date
+        }
+    }
+    var endTime: Date? {
+        if case .workGroup(let group) = self { return group.lastTimestamp }
+        return nil
+    }
+    var timeHelp: String {
+        guard let startTime else { return "" }
+        if let endTime { return FeedFormatting.formatTimestampRange(start: startTime, end: endTime) }
+        return FeedFormatting.formatFullTimestamp(startTime)
+    }
+
+    func containsTool(_ id: String) -> Bool {
+        switch self {
+        case .singleWork(let row): return row.id == id
+        case .workGroup(let group): return group.rows.contains { $0.id == id }
+        default: return false
+        }
+    }
+}
+
+struct FeedBlockView: View, Equatable {
     let block: FeedBlock
+    let events: [String: AgentFeedItem]
+    nonisolated private var event: AgentFeedItem? { events[block.id] }
+    var destination: String? = nil
+    let onInspect: (InspectionTarget) -> Void
     let markdown: [String: [FeedMarkdown.Segment]]
+    var prompts: [String: FeedMarkdown.Prompt] = [:]
     let fontSize: CGFloat
     let theme: WorkspaceTheme
-    let referenceDay: Date
     let highlightQuery: String
     let expandedIDs: Set<String>
     let autoExpandedGroupIDs: Set<String>
@@ -842,10 +983,12 @@ private struct FeedBlockView: View, Equatable {
     let onToggle: (String) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        guard lhs.block == rhs.block,
+        // Work rows retain the entire AgentFeedItem (including all diagnostics).
+        // Status and compaction blocks are projections, so compare their source as well.
+        guard lhs.block == rhs.block, lhs.destination == rhs.destination,
+              (lhs.events.isEmpty && rhs.events.isEmpty || lhs.event == rhs.event),
               lhs.fontSize == rhs.fontSize,
               lhs.theme == rhs.theme,
-              lhs.referenceDay == rhs.referenceDay,
               lhs.highlightQuery == rhs.highlightQuery,
               lhs.isWaitingForApproval == rhs.isWaitingForApproval,
               lhs.reduceMotion == rhs.reduceMotion else {
@@ -853,7 +996,11 @@ private struct FeedBlockView: View, Equatable {
         }
         // Only compare expansion keys relevant to this block!
         switch lhs.block {
-        case .user, .assistant, .background, .compaction, .status:
+        case .user(let id, _, _):
+            return ["prompt:", "context:"].allSatisfy {
+                lhs.expandedIDs.contains($0 + id) == rhs.expandedIDs.contains($0 + id)
+            }
+        case .assistant, .background, .compaction, .status:
             return true
         case .singleWork(let row):
             return Self.rowExpansionStateEqual(row.id, lhs: lhs, rhs: rhs)
@@ -885,51 +1032,39 @@ private struct FeedBlockView: View, Equatable {
     private var metaFontSize: CGFloat { max(10, fontSize - 2.5) }
 
     var body: some View {
-        switch block {
-        case .user(_, let item, let presentation):
-            FeedUserBlockView(
-                presentation: presentation,
-                timestamp: item.hasKnownTimestamp ? item.timestamp : nil,
-                referenceDay: referenceDay,
-                fontSize: fontSize,
-                theme: theme,
-                highlightQuery: highlightQuery,
-                router: router
-            )
+        content.help(block.timeHelp)
+    }
 
-        case .assistant(_, let text, let timestamp):
-            VStack(alignment: .leading, spacing: 3) {
+    @ViewBuilder private var content: some View {
+        switch block {
+        case .user(let id, let item, let presentation):
+            if let prompt = prompts[presentation.cleanedText] {
+                FeedUserBlockView(
+                    presentation: presentation, prompt: prompt, raw: item.text,
+                    expanded: expandedIDs.contains("prompt:" + id),
+                    contextExpanded: expandedIDs.contains("context:" + id),
+                    togglePrompt: { onToggle("prompt:" + id) },
+                    toggleContext: { onToggle("context:" + id) },
+                    fontSize: fontSize, theme: theme, highlightQuery: highlightQuery, router: router
+                )
+            }
+        case .assistant(_, let text, _):
+            if let parsed = markdown[text] {
                 AgentFeedMarkdownView(
-                    text: text,
-                    parsed: markdown[text],
-                    fontSize: fontSize,
-                    theme: theme,
-                    highlightQuery: highlightQuery,
-                    remote: router.isRemote,
+                    text: text, parsed: parsed, fontSize: fontSize, theme: theme,
+                    highlightQuery: highlightQuery, remote: router.isRemote,
                     onOpenLink: { [router] url in router.openMarkdownLink(url) }
                 )
                 .equatable()
-
-                if let timestamp {
-                    HStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        FeedTimestampLabel(
-                            date: timestamp,
-                            referenceDay: referenceDay,
-                            fontSize: metaFontSize,
-                            color: theme.mutedTextColor
-                        )
-                    }
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
         case .singleWork(let row):
             FeedWorkRowView(
                 row: row,
+                highlighted: destination == row.id,
                 fontSize: fontSize,
                 theme: theme,
-                referenceDay: referenceDay,
                 highlightQuery: highlightQuery,
                 isExpanded: expandedIDs.contains(row.id) || autoExpandedRowIDs.contains(row.id),
                 showAllOutputLines: expandedIDs.contains("all:" + row.id),
@@ -944,19 +1079,22 @@ private struct FeedBlockView: View, Equatable {
 
         case .workGroup(let group):
             workGroupView(group)
+                .onChange(of: destination, initial: true) { _, id in
+                    if id != nil && !expandedIDs.contains(group.id) { onToggle(group.id) }
+                }
 
-        case .background(_, let title, let subtitle, let status, let timestamp):
-            HStack(spacing: 8) {
+        case .background(_, let title, let subtitle, let status, _):
+            HStack(spacing: 7) {
                 if status == .completed {
                     Text("✓")
                         .font(.system(size: workFontSize))
                         .foregroundStyle(theme.secondaryTextColor)
-                        .frame(width: 12, alignment: .center)
+                        .frame(width: 11, alignment: .center)
                 } else if status == .failed {
                     Text("✕")
                         .font(.system(size: workFontSize, weight: .semibold))
                         .foregroundStyle(theme.dangerColor)
-                        .frame(width: 12, alignment: .center)
+                        .frame(width: 11, alignment: .center)
                 } else {
                     FeedActivityIndicator(reduceMotion: reduceMotion, color: theme.secondaryTextColor)
                 }
@@ -975,52 +1113,55 @@ private struct FeedBlockView: View, Equatable {
                         .truncationMode(.tail)
                 }
                 Spacer(minLength: 8)
-                if let timestamp {
-                    FeedTimestampLabel(
-                        date: timestamp,
-                        referenceDay: referenceDay,
-                        fontSize: metaFontSize,
-                        color: theme.mutedTextColor
-                    )
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+        case .compaction(let id, _, _) where event?.hasSummary == true:
+            Button { onInspect(.init(tab: "instructions", document: id)) } label: {
+                HStack(spacing: 8) {
+                    Rectangle().fill(theme.borderColor).frame(height: 1)
+                    Text([event?.title, event?.subtitle, "Summary ›"].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: metaFontSize)).foregroundStyle(theme.linkColor)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
+                    Rectangle().fill(theme.borderColor).frame(height: 1)
+                }
+            }.buttonStyle(.plain)
         case .compaction(_, let label, let timestamp):
-            let displayLabel: String = {
-                guard let timestamp else { return label }
-                return "\(label) · \(FeedFormatting.formatTimestamp(timestamp, relativeTo: referenceDay))"
-            }()
             HStack(spacing: 10) {
                 Rectangle().fill(theme.borderColor).frame(height: 1)
-                Text(displayLabel)
+                Text(label)
                     .font(.system(size: metaFontSize).monospacedDigit())
                     .foregroundStyle(theme.mutedTextColor)
-                    .fixedSize()
+                    .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                     .help(timestamp.map { FeedFormatting.formatFullTimestamp($0) } ?? label)
                 Rectangle().fill(theme.borderColor).frame(height: 1)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
 
-        case .status(_, let text, let isError, let timestamp):
+        case .status(_, let text, _, _) where event?.cacheDrop != nil || event?.receipt != nil:
+            Button { onInspect(.init(tab: "calls", turn: event?.cacheDrop?.turnID ?? event?.receipt?.turnID)) } label: {
+                HStack(spacing: 8) {
+                    if event?.cacheDrop != nil { Rectangle().fill(theme.borderColor).frame(height: 1) }
+                    Text(verbatim: text).font(.system(size: metaFontSize).monospacedDigit())
+                        .foregroundStyle(event?.cacheDrop == nil ? theme.mutedTextColor : theme.attentionColor)
+                        .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
+                    if event?.cacheDrop != nil { Rectangle().fill(theme.borderColor).frame(height: 1) }
+                }
+            }
+            .buttonStyle(.plain)
+            .help(event?.cacheDrop?.explanation ?? (event?.receipt?.costReported == false ? "Show calls · estimated cost" : "Show calls"))
+        case .status(_, let text, let isError, _):
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Image(systemName: isError ? "exclamationmark.triangle" : "info.circle")
                     .font(.system(size: max(10, fontSize - 1)))
+                    .frame(width: 11)
                     .foregroundStyle(isError ? theme.dangerColor : theme.secondaryTextColor)
                 FeedHighlightText.text(text, query: highlightQuery, highlightColor: theme.attentionColor.opacity(0.38))
                     .font(.system(size: max(10, fontSize - 1)))
                     .foregroundStyle(isError ? theme.dangerColor : theme.secondaryTextColor)
                     .textSelection(.enabled)
                 Spacer(minLength: 8)
-                if let timestamp {
-                    FeedTimestampLabel(
-                        date: timestamp,
-                        referenceDay: referenceDay,
-                        fontSize: metaFontSize,
-                        color: theme.mutedTextColor
-                    )
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1028,11 +1169,12 @@ private struct FeedBlockView: View, Equatable {
 
     @ViewBuilder
     private func workGroupView(_ group: FeedWorkGroup) -> some View {
-        let isGroupOpen = expandedIDs.contains(group.id) || autoExpandedGroupIDs.contains(group.id)
+        let metrics = GroupMetrics(group.rows)
+        let isGroupOpen = destination != nil || expandedIDs.contains(group.id) || autoExpandedGroupIDs.contains(group.id)
         let summaryText = isGroupOpen ? group.expandedSummary : group.collapsedSummary
-        let showHeader = !summaryText.isEmpty || group.failureCount > 0
+        let showHeader = !summaryText.isEmpty || group.failureCount > 0 || metrics.label != nil
 
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 1) {
             if showHeader {
                 Button {
                     onToggle(group.id)
@@ -1041,7 +1183,7 @@ private struct FeedBlockView: View, Equatable {
                         Image(systemName: isGroupOpen ? "chevron.down" : "chevron.right")
                             .font(.system(size: max(8, workFontSize - 3.5), weight: .semibold))
                             .foregroundStyle(theme.mutedTextColor)
-                            .frame(width: 10, alignment: .center)
+                            .frame(width: 11, alignment: .center)
                         if !summaryText.isEmpty {
                             Text(summaryText)
                                 .font(.system(size: workFontSize))
@@ -1060,15 +1202,8 @@ private struct FeedBlockView: View, Equatable {
                                 .foregroundStyle(theme.dangerColor)
                                 .fixedSize()
                         }
-                        Spacer(minLength: 8)
-                        if let start = group.timestamp {
-                            FeedTimestampLabel(
-                                date: start,
-                                endDate: group.lastTimestamp,
-                                referenceDay: referenceDay,
-                                fontSize: metaFontSize,
-                                color: theme.mutedTextColor
-                            )
+                        if let label = metrics.label {
+                            Text(label).monospacedDigit().font(.system(size: metaFontSize)).foregroundStyle(theme.secondaryTextColor).fixedSize()
                         }
                     }
                     .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
@@ -1078,62 +1213,25 @@ private struct FeedBlockView: View, Equatable {
                 .accessibilityIdentifier("feed-group-\(group.id)")
             }
 
-            if isGroupOpen {
-                HStack(alignment: .top, spacing: 0) {
-                    Rectangle()
-                        .fill(theme.borderColor)
-                        .frame(width: 1)
-                        .padding(.leading, 5)
-                    VStack(alignment: .leading, spacing: 1) {
-                        ForEach(group.rows) { row in
-                            FeedWorkRowView(
-                                row: row,
-                                fontSize: fontSize,
-                                theme: theme,
-                                referenceDay: referenceDay,
-                                highlightQuery: highlightQuery,
-                                isExpanded: expandedIDs.contains(row.id) || autoExpandedRowIDs.contains(row.id),
-                                showAllOutputLines: expandedIDs.contains("all:" + row.id),
-                                showAllArgLines: expandedIDs.contains("args:" + row.id),
-                                isWaitingForApproval: isWaitingForApproval,
-                                reduceMotion: reduceMotion,
-                                router: router,
-                                onToggleRow: { onToggle(row.id) },
-                                onToggleAllLines: { onToggle("all:" + row.id) },
-                                onToggleAllArgLines: { onToggle("args:" + row.id) }
-                            )
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 12)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 2)
-            } else {
-                let surfaced = group.surfacedCollapsedRows
-                if !surfaced.isEmpty {
-                    VStack(alignment: .leading, spacing: 1) {
-                        ForEach(surfaced) { row in
-                            FeedWorkRowView(
-                                row: row,
-                                fontSize: fontSize,
-                                theme: theme,
-                                referenceDay: referenceDay,
-                                highlightQuery: highlightQuery,
-                                isExpanded: expandedIDs.contains(row.id) || autoExpandedRowIDs.contains(row.id),
-                                showAllOutputLines: expandedIDs.contains("all:" + row.id),
-                                showAllArgLines: expandedIDs.contains("args:" + row.id),
-                                isWaitingForApproval: isWaitingForApproval,
-                                reduceMotion: reduceMotion,
-                                router: router,
-                                onToggleRow: { onToggle(row.id) },
-                                onToggleAllLines: { onToggle("all:" + row.id) },
-                                onToggleAllArgLines: { onToggle("args:" + row.id) }
-                            )
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+            let visibleRows = isGroupOpen ? group.rows : group.surfacedCollapsedRows
+            ForEach(visibleRows) { row in
+                FeedWorkRowView(
+                    row: row,
+                    split: isGroupOpen ? metrics.split[row.id] : nil,
+                    highlighted: destination == row.id,
+                    fontSize: fontSize,
+                    theme: theme,
+                    highlightQuery: highlightQuery,
+                    isExpanded: expandedIDs.contains(row.id) || autoExpandedRowIDs.contains(row.id),
+                    showAllOutputLines: expandedIDs.contains("all:" + row.id),
+                    showAllArgLines: expandedIDs.contains("args:" + row.id),
+                    isWaitingForApproval: isWaitingForApproval,
+                    reduceMotion: reduceMotion,
+                    router: router,
+                    onToggleRow: { onToggle(row.id) },
+                    onToggleAllLines: { onToggle("all:" + row.id) },
+                    onToggleAllArgLines: { onToggle("args:" + row.id) }
+                )
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1144,121 +1242,94 @@ private struct FeedBlockView: View, Equatable {
 
 private struct FeedTimestampLabel: View {
     let date: Date
-    var endDate: Date? = nil
     let referenceDay: Date
     let fontSize: CGFloat
     let color: Color
 
     var body: some View {
-        let label = FeedFormatting.formatTimestamp(date, relativeTo: referenceDay)
-        let tooltip: String = {
-            if let endDate {
-                return FeedFormatting.formatTimestampRange(start: date, end: endDate)
-            }
-            return FeedFormatting.formatFullTimestamp(date)
-        }()
-        Text(label)
+        Text(FeedFormatting.formatTimestamp(date, relativeTo: referenceDay))
             .font(.system(size: fontSize).monospacedDigit())
             .foregroundStyle(color)
-            .lineLimit(1)
             .fixedSize()
-            .help(tooltip)
+            .help(FeedFormatting.formatFullTimestamp(date))
     }
 }
 
-// MARK: - User Message Block (Option 2: surface pill, no "You" header, cleaned attachments)
+// MARK: - Prompt
 
 private struct FeedUserBlockView: View {
     let presentation: UserMessagePresentation
-    let timestamp: Date?
-    let referenceDay: Date
+    let prompt: FeedMarkdown.Prompt
+    let raw: String
+    let expanded: Bool
+    let contextExpanded: Bool
+    let togglePrompt: () -> Void
+    let toggleContext: () -> Void
     let fontSize: CGFloat
     let theme: WorkspaceTheme
     let highlightQuery: String
     let router: AgentFeedActionRouter
+    @Environment(\.agentPromptBand) private var band
     @State private var openError: String?
 
     private var chipFontSize: CGFloat { max(10, fontSize - 2) }
-    private var metaFontSize: CGFloat { max(10, fontSize - 2.5) }
-
-    private var canPlaceTimestampInline: Bool {
-        timestamp != nil
-            && presentation.attachments.isEmpty
-            && !presentation.cleanedText.isEmpty
-            && !presentation.cleanedText.contains("\n")
-            && presentation.cleanedText.count <= 60
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if canPlaceTimestampInline, let timestamp {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    FeedHighlightText.text(
-                        presentation.cleanedText,
-                        query: highlightQuery,
-                        highlightColor: theme.attentionColor.opacity(0.38)
-                    )
-                    .font(.system(size: fontSize))
-                    .lineSpacing(max(2, fontSize * 0.3))
-                    .foregroundStyle(theme.textColor)
-                    .textSelection(.enabled)
-                    Spacer(minLength: 8)
-                    FeedTimestampLabel(
-                        date: timestamp,
-                        referenceDay: referenceDay,
-                        fontSize: metaFontSize,
-                        color: theme.mutedTextColor
-                    )
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                if !presentation.cleanedText.isEmpty {
-                    FeedHighlightText.text(
-                        presentation.cleanedText,
-                        query: highlightQuery,
-                        highlightColor: theme.attentionColor.opacity(0.38)
-                    )
-                    .font(.system(size: fontSize))
-                    .lineSpacing(max(2, fontSize * 0.3))
-                    .foregroundStyle(theme.textColor)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+        let match = prompt.foldedPortionMatches(highlightQuery)
+        let folded = !expanded && !match && prompt.preview != nil
+        VStack(alignment: .leading, spacing: 5) {
+            AgentFeedMarkdownView(
+                text: presentation.cleanedText, parsed: folded ? prompt.preview ?? prompt.full : prompt.full,
+                mode: folded ? .preview : .prompt, rawPrompt: raw, limitLines: folded && prompt.limitLines,
+                fontSize: fontSize, theme: theme, highlightQuery: highlightQuery, remote: router.isRemote,
+                onOpenLink: { [router] url in router.openMarkdownLink(url) }
+            )
+            .equatable()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 34)
+            .padding(.trailing, 18)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+            .background(Color(nsColor: NSColor(themeHex: band ?? theme.surface)))
+            .contextMenu { Button("Copy prompt") { router.copyText(raw) } }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Prompt")
 
-                if !presentation.attachments.isEmpty {
-                    FeedFlowLayout(spacing: 8) {
-                        ForEach(presentation.attachments) { attachment in
-                            attachmentItem(attachment)
-                        }
-                    }
+            if prompt.preview != nil && !match {
+                let count = prompt.remaining
+                let more = count == 0 ? "" : " · \(count) more paragraph" + (count == 1 ? "" : "s")
+                control(folded ? "Show full prompt" + more : "Show less", action: togglePrompt)
+            }
+            if let context = presentation.applicationContext {
+                let found = !highlightQuery.isEmpty && context.localizedCaseInsensitiveContains(highlightQuery)
+                if !found {
+                    control("ymux also sent application context · " + (contextExpanded ? "Hide" : "Show"), action: toggleContext)
                 }
-
-                if let timestamp {
-                    HStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        FeedTimestampLabel(
-                            date: timestamp,
-                            referenceDay: referenceDay,
-                            fontSize: metaFontSize,
-                            color: theme.mutedTextColor
-                        )
-                    }
-                    .padding(.top, -2)
+                if contextExpanded || found {
+                    FeedHighlightText.text(context, query: highlightQuery, highlightColor: theme.attentionColor.opacity(0.38))
+                        .font(.system(size: fontSize)).foregroundStyle(theme.secondaryTextColor)
+                        .lineSpacing(max(2, fontSize * 0.3))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: fontSize * 50, alignment: .leading)
+                        .padding(.leading, 34).padding(.trailing, 18)
                 }
             }
-
+            if !presentation.attachments.isEmpty {
+                FeedFlowLayout(spacing: 8) {
+                    ForEach(presentation.attachments) { attachment in attachmentItem(attachment) }
+                }.padding(.leading, 34).padding(.trailing, 18)
+            }
             if let openError {
-                Text(openError)
-                    .font(.system(size: chipFontSize))
-                    .foregroundStyle(theme.attentionColor)
+                Text(openError).font(.system(size: chipFontSize)).foregroundStyle(theme.attentionColor)
+                    .padding(.leading, 34)
             }
         }
-        .padding(.vertical, 9)
-        .padding(.horizontal, 13)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("You")
+    }
+
+    private func control(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(verbatim: title).font(.system(size: 12)).foregroundStyle(theme.linkColor) }
+            .buttonStyle(.plain)
+            .padding(.leading, 34)
     }
 
     @ViewBuilder
@@ -1319,11 +1390,27 @@ private struct FeedUserBlockView: View {
 
 // MARK: - Work Row (Tool / Thought) & Detail Drawer
 
+/// Installed only for the selected tool. Wait for group expansion and layout.
+private struct FeedToolDestination: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        Task { @MainActor [weak view] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let view, let scroll = view.enclosingScrollView else { return }
+            let pad = max(0, (scroll.contentSize.height - view.bounds.height) / 2)
+            view.scrollToVisible(view.bounds.insetBy(dx: 0, dy: -pad))
+        }
+        return view
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
 private struct FeedWorkRowView: View {
     let row: FeedWorkRow
+    var split: Int? = nil
+    var highlighted = false
     let fontSize: CGFloat
     let theme: WorkspaceTheme
-    let referenceDay: Date
     let highlightQuery: String
     let isExpanded: Bool
     let showAllOutputLines: Bool
@@ -1403,32 +1490,22 @@ private struct FeedWorkRowView: View {
 
                     if !displaySecondary.isEmpty {
                         FeedHighlightText.text(displaySecondary, query: highlightQuery, highlightColor: highlightColor)
-                            .font(.system(size: workFontSize))
+                            .font(!row.isFailed && (["Read", "Edited", "Wrote"].contains(row.verb) || displaySecondary.hasPrefix("/"))
+                                  ? .system(size: monoFontSize, design: .monospaced) : .system(size: workFontSize))
                             .foregroundStyle(row.isThought ? theme.secondaryTextColor : theme.mutedTextColor)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
 
-                    Spacer(minLength: 8)
-
-                    HStack(spacing: 8) {
-                        trailingMetric
-                        if let ts = row.timestamp {
-                            FeedTimestampLabel(
-                                date: ts,
-                                referenceDay: referenceDay,
-                                fontSize: metaFontSize,
-                                color: theme.mutedTextColor
-                            )
-                        }
-                    }
+                    trailingMetric
                 }
                 .padding(.vertical, 2.5)
                 .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(row.fullTarget ?? row.object)
+            .help([row.fullTarget ?? row.object, row.timestamp.map { FeedFormatting.formatFullTimestamp($0) }]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
             .contextMenu { fileActions }
 
             if isExpanded && row.hasDetails {
@@ -1440,6 +1517,12 @@ private struct FeedWorkRowView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if highlighted {
+                RoundedRectangle(cornerRadius: 5).fill(theme.attentionColor.opacity(0.16))
+                    .background(FeedToolDestination())
+            }
+        }
     }
 
     @ViewBuilder
@@ -1453,6 +1536,7 @@ private struct FeedWorkRowView: View {
     private var trailingMetric: some View {
         if let diff = row.diff, (diff.addedCount > 0 || diff.removedCount > 0) {
             HStack(spacing: 4) {
+                if diff.isApproximate { Text("≈").foregroundStyle(theme.mutedTextColor) }
                 if diff.addedCount > 0 {
                     Text(verbatim: "+\(diff.addedCount)")
                         .foregroundStyle(theme.successColor)
@@ -1464,8 +1548,10 @@ private struct FeedWorkRowView: View {
             }
             .font(.system(size: workFontSize).monospacedDigit())
             .fixedSize()
-        } else if let badge = row.outputPresentation.collapsedBadge {
-            Text(badge)
+        }
+        if let metric = row.item.exceptionMetric(split: split) {
+            Text(metric)
+                .help(split == nil ? metric : "Split by output size")
                 .font(.system(size: workFontSize).monospacedDigit())
                 .foregroundStyle(theme.mutedTextColor)
                 .lineLimit(1)
@@ -1602,6 +1688,14 @@ private struct FeedWorkRowView: View {
                         .foregroundStyle(theme.mutedTextColor)
                 }
 
+                let diagnostics = row.diagnostics(remote: router.isRemote)
+                if !diagnostics.isEmpty {
+                    Text(verbatim: diagnostics)
+                        .font(.system(size: metaFontSize).monospacedDigit())
+                        .foregroundStyle(theme.secondaryTextColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
                 if row.outputPresentation.showsFooter {
                     toolFooter(row.outputPresentation)
                 }
@@ -1787,12 +1881,34 @@ private struct FeedLineDiffView: View {
 
 // MARK: - Reduce-Motion Aware Activity Indicator
 
-private struct FeedActivityIndicator: View {
+struct FeedActivityIndicator: View {
     let reduceMotion: Bool
     let color: Color
+    @Environment(\.workspaceKeyboard) private var keyboard
 
+    static func spins(region: FocusRegion?, reduceMotion: Bool) -> Bool {
+        region == .agent && !reduceMotion
+    }
+
+    // Only the indicator observes focus. It never invalidates an equatable feed row.
     var body: some View {
-        if reduceMotion {
+        if let keyboard {
+            FocusedIndicator(state: keyboard.state, indicator: self)
+        } else {
+            mark(spinning: false)
+        }
+    }
+
+    private struct FocusedIndicator: View {
+        @ObservedObject var state: FocusRegionState
+        let indicator: FeedActivityIndicator
+        var body: some View {
+            indicator.mark(spinning: FeedActivityIndicator.spins(region: state.region, reduceMotion: indicator.reduceMotion))
+        }
+    }
+
+    @ViewBuilder private func mark(spinning: Bool) -> some View {
+        if !spinning {
             Circle()
                 .fill(color)
                 .frame(width: 6, height: 6)

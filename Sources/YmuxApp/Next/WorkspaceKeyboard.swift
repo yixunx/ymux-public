@@ -59,7 +59,7 @@ struct NavigationPlace: Equatable {
     }
 }
 
-/// The focused region, observed only by the outline overlays.
+/// The focused region, observed by the outline overlays and feed activity indicators.
 @MainActor final class FocusRegionState: ObservableObject {
     @Published fileprivate(set) var region: FocusRegion?
 }
@@ -148,7 +148,7 @@ struct NavigationPlace: Equatable {
             if let dictated = dictationPaste(event, in: window) { return dictated }
             // ⌘← / ⌘→ go back and forward unless they move the cursor in text (#190).
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if event.keyCode == 53, flags.isEmpty, !Self.isTyping(in: window), !Self.inInlineApp(window.firstResponder), !(window.firstResponder is ReviewWKWebView) {
+            if event.keyCode == 53, flags.isEmpty, !Self.isTyping(in: window), !(window.firstResponder is ReviewWKWebView) {
                 let discussion = window.firstResponder as? ReadOnlyWebView
                 if escape?() == true { discussion?.clearHighlight(); return nil }
             }
@@ -228,10 +228,10 @@ struct NavigationPlace: Equatable {
         }
     }
 
-    /// Esc in an inline app belongs to the app (#356).
+    /// Keep dictation inside the app when one of its fields has focus.
     private static func inInlineApp(_ responder: NSResponder?) -> Bool {
         var view = responder as? NSView
-        while let current = view { if current is InlineAppSlotView { return true }; view = current.superview }
+        while let current = view { if current is InlineAppPanelView { return true }; view = current.superview }
         return false
     }
     /// Whether focus is in an editable text view, terminal or Review comment box.

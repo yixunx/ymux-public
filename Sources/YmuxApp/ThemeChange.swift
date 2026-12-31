@@ -106,11 +106,10 @@ import YmuxCore
         let appearance: NSAppearance?
         private(set) var ready = false
 
-        /// Nil when the page can't be prepared in place: a page with inline apps (their views
-        /// belong to the shown page), one loading or between goals, or a spare that isn't idle.
+        /// Skip a page loading or between goals, or a spare that isn't idle.
         init?(stack: LedgerStack, theme: WorkspaceTheme, change: ThemeChange) {
             let view = stack.current, bridge = stack.currentBridge
-            guard stack.window != nil, !view.isHidden, view.alphaValue > 0, stack.appPage?.apps.isEmpty != false,
+            guard stack.window != nil, !view.isHidden, view.alphaValue > 0,
                   !bridge.loading, bridge.pendingExpand == nil, bridge.replyViewport == nil,
                   let head = bridge.head, let blocks = bridge.blocks, head.recolored(theme) != head,
                   let spare = stack.spare, let spareBridge = stack.spareBridge, spare.isHidden, !spareBridge.ready,
@@ -135,7 +134,7 @@ import YmuxCore
             return stack.window != nil && stack.current === view && stack.spare === spare && stack.currentBridge === bridge
                 && !bridge.loading && !spareBridge.loading && bridge.identity == identity && bridge.head == head
                 && bridge.blocks == blocks && bridge.find == find && bridge.pendingExpand == nil
-                && stack.appPage?.apps.isEmpty != false && view.bounds.size == size && spare.bounds.size == size
+                && view.bounds.size == size && spare.bounds.size == size
         }
 
         func shows(identity: String, head: NextThreadHTML.Head, blocks: [DiscussionPatch.Block]) -> Bool {

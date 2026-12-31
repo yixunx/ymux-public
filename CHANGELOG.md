@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.386.0
+
+- **Right-panel Chat UI visual polish with 100% verbatim prompts** ([#537](https://github.com/yixunx/ymux/issues/537)).
+  - Replaces the `2 pt` left vertical prompt line with a full-bleed, square-cornered tinted prompt band (`+6 L*` on dark themes, `-3.5 L*` on light themes) that preserves the `#532` distinction from center Goal Discussion bubbles while keeping every prompt character verbatim inside the band—including delivery instructions, `<user_reply>` tags, attachment path text, and `Copy prompt` for raw payload copying.
+  - Adds a prompt-preserving Markdown mode (`FeedMarkdown`) so user/manager prompts render with theme-native semantic colors across all 41 built-in themes (removing boxy inline-code backgrounds, avoiding error/warning color collisions via CIEDE2000, dimming standalone ymux tag lines, keeping raw `[label](URL)` links and backslashes intact), paired with single-threshold folding (`> 1,600` display units or `> 16` paragraphs) and an opt-in collapsed **Show** toggle below the band for trailing `<ymux-application-context>` blocks.
+  - Deduplicates timestamps to once per turn above the prompt band (or after `> 5 min` gaps), aligns body/prompt text to a unified `34 pt` left edge with `1.55×` line height and a `50em` max prose width, tucks `+N` and `exit` badges right beside tool targets with monospaced directories, and tints active `Thinking…` / `Responding…` dots with the theme's `working` color while keeping `0`-row idle/focus recomputation and faster initial layout on long prompts.
+- **Restore partial text selection and copying in iPhone goal discussions** ([#538](https://github.com/yixunx/ymux/issues/538)).
+  - Removes the outer `.contextMenu` that hijacked long-press gestures on iOS goal posts and moves **Copy Link** to a compact link icon button in the post header (with brief checkmark feedback, hidden on deleted posts).
+  - Renders selectable Markdown prose in iPhone goal posts with a non-scrolling read-only `UITextView` (`SelectablePostText`) so native word selection handles and **Copy** work cleanly without resetting active selection on refreshes while preserving links and VoiceOver accessibility.
+- **Goal Manager and Quick Chat discussion sync & quieter background wake-ups.**
+  - Records background turns whose entire reply is `"Nothing new."` as quiet `status` lines without marking the conversation unread.
+  - Records right-panel Chat UI (`promptSession`) input across all four providers (Codex, Antigravity, Claude Code, and Pi) before dispatch—with rollback on explicit refusal—eliminating orphan replies without duplicating user messages, and routes offline Codex turn recovery (`reconcileObservedThread` / `refresh`) through the shared `recordCompletion` path so recovered answers are recorded idempotently.
+
+## 0.385.0
+
+- **Model-call tool batch grouping, expandable breakdown, and Claude tool names in Chat UI inspection** ([#534](https://github.com/yixunx/ymux/issues/534)).
+  - Clarifies in the **Context** tab's **Largest additions** section that each row groups the tool results sent together to one model call, replaces repeated tool names with order-preserving counts (e.g., `6× read_file, 4× call_mcp_tool`) or the single tool's human-readable title, and adds `Turn N · Call M` metadata across both **Context** and **Calls**.
+  - Lets multi-tool rows expand to inspect every tool in the batch sorted by observed output bytes with direct per-tool timeline jumps, trims the redundant `"Parenthetical notes…"` sentence from cache-drop explanations, and preserves normalized Claude Code tool names (`read_file`, `run_command`, `call_mcp_tool`, etc.) in transcript replay and closed-feed turns instead of falling back to `"Tool"`.
+- **Chat UI Markdown layout isolation and centered highlights.**
+  - Isolates speculative SwiftUI width probes onto a separate TextKit 1 layout manager so probing another width cannot corrupt the displayed `NSTextContainer` or clip assistant replies, and invalidates intrinsic size and redraws cleanly on content updates.
+  - Centers prose and table baselines within the line height, tightens text selection and search highlights vertically, and renders inline code with centered `3 pt` rounded pills without injecting extra leading/trailing spaces into copied text.
+- **Strip macOS release executables and archive debug symbols before signing** ([#535](https://github.com/yixunx/ymux/issues/535)).
+  - Saves flat dSYM files (`dsymutil --flat`, `.dwarf` suffix for `atos`) indexed by Mach-O UUID under `dist/ymux-debug/` and `dist/nophone/ymux-debug/` (retaining the latest 10 per variant) and runs `strip -x` on the signed release `.app`'s executable for both full and no-phone variants—cutting signed executable size by ~43% (~70 MB → ~40 MB) and release ZIPs by ~16% while keeping Dev/Preview unstripped, preserving Breakpad's `_catch_exception_raise` export, and verifying `check_variant`.
+
+## 0.384.0
+
+- **Chat UI context meter, per-call ledger, tool diagnostics, and on-demand inspection drawer** ([#529](https://github.com/yixunx/ymux/issues/529)).
+  - Tracks bounded per-model-call usage across Claude Code, Codex, Antigravity (`agy`), and Pi (retaining the latest 200 calls per session) and surfaces a clickable composer **Context Meter** with auto-compaction/fresh-lead threshold ticks and amber warnings without bumping feed revisions.
+  - Keeps collapsed tool rows quiet unless exceptional (`exit ≠ 0`, large context delta, or `≥ 10 s` duration), enriches expanded tool footers with exact argument/output sizes, truncation/cache state, Read line ranges, approximate diff flags, `BypassSandbox` requested state, and approval decisions, adds quiet turn receipts and cautious `Cache drop · ~Nk uncached` lines, and fixes Pi's `compaction_end` false-success reporting while exposing Pi compaction summaries on demand.
+  - Adds the read-only `session.inspect` host RPC and a zero-relayout macOS overlay drawer with **Context** (including Claude native `get_context_usage` with separated deferred tools), paginated **Calls**, and **Instructions** (including reconstructed Pi system prompts).
+- **Open discussion interactive apps in the resizable right panel on Mac** ([#530](https://github.com/yixunx/ymux/issues/530)).
+  - Replaces narrow inline WebView overlays in macOS Goal Discussion, Goal Manager, Quick Chat, and Past Sessions with compact `Open in Panel` / `Showing in Panel` buttons that expand the right panel and render the app at full resizable panel width and height while preserving sandboxing, state persistence, live theme sync, `Reload`, `Stop`/`Run`, `ymux.sendMessage`, and `Esc` return to Agent.
+- **Wait 10 idle minutes before replacing a goal lead** ([#531](https://github.com/yixunx/ymux/issues/531)).
+  - Increases `freshLeadQuietPeriod` from 10 seconds to 10 minutes so active iteration keeps the lead's conversation and warm prompt cache intact, while keeping **Hibernate Now** at its independent 10-second settle wait and starting the idle clock cleanly when a missed turn completion is recovered.
+- **Recessed Chat UI right panel theme & quieter unfocused state** ([#532](https://github.com/yixunx/ymux/issues/532)).
+  - Adds an optional `roles.agentPanel` theme role with automatic CIE L* derivation (`3–5 L*` recessed off the discussion paper, lifting gently on near-black themes) and collision-free card, code, border, and contrast-calibrated ink across all 41 built-in themes.
+  - Keeps the full right-panel composer and `#529` Context Meter visible with a softer quiet fill, replaces right-panel user bubbles with a `2 pt` left vertical bar, and rests the unfocused running indicator as a static `6 pt` dot.
+- **Monochrome harness marks (Seal) in Chat UI and model controls.**
+  - Adds distinct monochrome geometric glyphs for Codex, Claude Code, Antigravity, and Pi in the right-panel header (`32 pt` tile + full harness name), agent tabs (`12 pt` glyph + overflow labels), composer (`18 pt` leading glyph + `Steer <Provider>…` running placeholder, yielding optional shortcut hints at narrow widths so the Context Meter stays legible), and model pickers/badges.
+
+## 0.383.0
+
+- **Rename the non-terminal agent conversation view to Chat UI** ([#528](https://github.com/yixunx/ymux/issues/528)).
+  - Renames the **Panel** option in **Settings → Models** to **Chat UI** (`Terminal` / `Chat UI`) and updates the agent `•••` menu action to **Switch to Chat UI** (keeping **Agent Panel** / **Show in Panel** for the right-side container pane).
+  - Removes the `"as it does for Antigravity"` phrasing so Chat UI is described neutrally as a conversation view for any harness, adds **Settings** search indexing for `chat ui`, `terminal`, and `panel` (selecting a supported provider when Antigravity is active), and updates related remote-host/terminal error messages and documentation while keeping all protocol and storage keys compatible.
+
 ## 0.382.0
 
 - **Claude Code, Codex and Pi agents can use the panel instead of a terminal.** They show in the native panel that Antigravity agents already use, and the terminal stays the default. ymux doesn't read a hidden terminal: Claude Code runs as `claude -p` with stream-json in both directions, Pi as `pi --mode rpc`, and Codex stays on the app server ymux already talks to.

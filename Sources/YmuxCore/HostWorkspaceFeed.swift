@@ -124,6 +124,18 @@ import Combine
     /// Keeps `feedLog` current from the first client that reads a feed on.
     func followFeeds() {
         guard model.liveOutput.onFeedChange == nil else { return }
+        // A call can end without any change to a row. Reuse the feed subscription
+        // with an empty change at the same revision, outside HostFeedLog.
+        model.liveOutput.onMeterChange = { [weak self] id, sample in
+            guard let self else { return }
+            let revision = self.model.liveOutput.feedState(for: id).revision
+            var change = HostAPI.SessionFeedSnapshot(sessionID: id, revision: revision, items: [])
+            change.base = revision
+            change.meter = sample
+            for (key, outbox) in self.subscribers where self.feedReaders[key]?.contains(id) == true {
+                outbox.enqueue(HostEventMessage(event: HostAPI.Event.sessionFeedChanged.rawValue, params: change))
+            }
+        }
         model.liveOutput.onFeedChange = { [weak self] sessionID, state in
             guard let self else { return }
             let change = self.feedLog.note(sessionID, state)

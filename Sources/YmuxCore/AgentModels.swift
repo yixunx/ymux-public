@@ -17,7 +17,7 @@ public enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable
     public var terminalHosted: Bool { switch self { case .codex, .agy: false; case .claude, .pi: true } }
     /// Protocol-driven native session timeline (no embedded Ghostty terminal during runs).
     public var usesNativeFeed: Bool { self == .agy }
-    /// Runs in its terminal or in the panel, as the user chooses for each agent. Antigravity always uses the panel.
+    /// Supports switching between Terminal and Chat UI. Antigravity always uses Chat UI.
     public var canUsePanel: Bool { self != .agy }
     /// Direct ACP stdio JSON-RPC client owned by `YmuxCore`.
     public var usesACP: Bool { self == .agy }
@@ -117,7 +117,7 @@ extension Settings {
         models.panelProviders = panelProviders
         return models
     }
-    /// Whether this provider's new agents open in the panel. A remote host follows the Mac's choice.
+    /// Whether this provider's new agents open in Chat UI. A remote host follows the Mac's choice.
     public func opensInPanel(_ provider: AgentProvider) -> Bool {
         provider.canUsePanel && (clientModels.map(\.panelProviders) ?? panelProviders)?.contains(provider) == true
     }

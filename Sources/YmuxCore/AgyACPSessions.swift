@@ -221,6 +221,25 @@ public enum AgyToolOutputFiles {
     var reportedModel: ModelChoice?
     var peakContextTokens = 0
     var contextWindowSize = 0
+    var usage = AgyUsageCounter()
+    var latestUsage: Int?
+    var sandboxRequests = Set<String>()
+    var toolClocks: [String: Date] = [:]
+    var approvalStarts: [String: Date] = [:]
+    var decisions: [String: FeedDecision] = [:]
+
+    func decided(_ call: String, _ value: FeedDecision) {
+        if let waiting = approvalStarts.removeValue(forKey: call), let start = toolClocks[call] {
+            toolClocks[call] = start.addingTimeInterval(Date().timeIntervalSince(max(waiting, start)))
+        }
+        decisions[call] = value
+    }
+
+    func finishTool(_ call: String, at now: Date = Date()) -> Int? {
+        guard let start = toolClocks.removeValue(forKey: call), approvalStarts[call] == nil,
+              start <= now else { return nil }
+        return Int(now.timeIntervalSince(start) * 1000)
+    }
 
     var pendingPermissions: [String: PendingPermission] = [:]
     var runningTools: [String: String] = [:]
@@ -551,6 +570,8 @@ extension Coordinator {
             if agyACPSessions[id] === acp {
                 agyACPSessions.removeValue(forKey: id)
             }
+            if !acp.activePromptIDs.isEmpty { callLedgers[id]?.resetSegment() }
+            acp.usage.invalidate()
             acp.closing = true
             acp.feedFlushTask?.cancel()
             client.stop()
@@ -574,7 +595,7 @@ extension Coordinator {
         ]]
     }
 
-    private func agySystemPrompt(for session: Session) -> (text: String, digest: String?, parts: ApplicationContextParts?) {
+    func agySystemPrompt(for session: Session) -> (text: String, digest: String?, parts: ApplicationContextParts?) {
         let context = terminalContext(session)
         var appendText = context.text
         if session.readOnly {
@@ -729,6 +750,8 @@ extension Coordinator {
 
     private func handleAgyProcessExit(_ id: String, acp: AgyACPSession, status: Int32, stderrText: String) {
         guard !acp.closing else { return }
+        acp.usage.invalidate()
+        callLedgers[id]?.resetSegment()
         acp.activeStatus = nil
         let message: String
         if status == 0 {
@@ -923,6 +946,11 @@ extension Coordinator {
 
     private func startAgyPromptTask(id: String, acp: AgyACPSession, threadID: String, turnID: String, visibleText: String, wireText: String, isSteer: Bool) {
         let promptID = UUID()
+        acp.latestUsage = nil
+        acp.usage.begin(overlapping: !acp.activePromptIDs.isEmpty || isSteer)
+        let log = ledger(id)
+        if isSteer { log.resetSegment() } else { log.begin(turnID) }
+        log.injection(wireText)
         acp.activePromptIDs.insert(promptID)
         if !isSteer {
             acp.currentTurnID = turnID
@@ -944,7 +972,7 @@ extension Coordinator {
         if visibleText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("/compact") {
             acp.expectingCompaction = true
         }
-        appendAgyFeedItem(acp, AgentFeedItem(kind: .user, text: visibleText, timestampKnown: true))
+        appendAgyFeedItem(acp, AgentFeedItem(kind: .user, text: wireText, timestampKnown: true))
         flushAgyFeed(id, acp: acp)
 
         if !isSteer {
@@ -973,6 +1001,11 @@ extension Coordinator {
                 guard acp.activePromptIDs.isEmpty else { return }
                 guard self.agyACPSessions[id] === acp else { return }
 
+                if case .success(let response) = result,
+                   var call = acp.usage.take(object(response.value["usage"]), turn: turnID, size: acp.contextWindowSize) {
+                    call.stop = stopReason
+                    self.recordCall(call, for: id, used: acp.latestUsage ?? call.prompt + call.output, acp: acp)
+                }
                 let finalTurnID = acp.currentTurnID ?? turnID
                 acp.currentTurnID = nil
                 let wasInterrupted = acp.interrupting || stopReason == "cancelled"
@@ -1009,6 +1042,14 @@ extension Coordinator {
                 if let errorMessage, !wasInterrupted {
                     self.appendAgyFeedItem(acp, AgentFeedItem(kind: .status, text: errorMessage, title: "Error", timestampKnown: true))
                 }
+                if acp.usage.valid, errorMessage == nil, let receipt = self.ledger(id).finish() {
+                    self.appendAgyFeedItem(acp, receipt)
+                } else if !acp.usage.valid || errorMessage != nil { self.ledger(id).breakContinuity() }
+                acp.usage.invalidate()
+                acp.toolClocks.removeAll()
+                acp.approvalStarts.removeAll()
+                acp.decisions.removeAll()
+                acp.sandboxRequests.removeAll()
                 self.flushAgyFeed(id, acp: acp)
 
                 if let index = self.state.sessions.firstIndex(where: { $0.id == id }) {
@@ -1095,7 +1136,9 @@ extension Coordinator {
         case "user_message_chunk":
             let rawText = string(object(update["content"])["text"])
             guard !rawText.isEmpty else { return }
-            let text = Self.stripAgyInjectedContext(rawText)
+            let text = rawText
+            if acp.replayingHistory { ledger(id).injection(rawText) }
+            else { callLedgers[id]?.interrupt() }
             if var last = acp.feedItems.last, last.kind == .user {
                 last.text += text
                 acp.feedItems[acp.feedItems.count - 1] = last
@@ -1182,6 +1225,19 @@ extension Coordinator {
         case "usage_update":
             if let size = update["size"] as? Int, size > 0 { acp.contextWindowSize = size }
             if let used = update["used"] as? Int, used >= 0 {
+                acp.latestUsage = used
+                defer {
+                    let log = ledger(id)
+                    let usage = object(object(object(update["_meta"])["antigravity"])["turnUsage"])
+                    if !acp.replayingHistory, let turn = acp.currentTurnID,
+                       let sample = acp.usage.take(usage, turn: turn, size: acp.contextWindowSize) {
+                        recordCall(sample, for: id, used: used, acp: acp)
+                    } else {
+                        log.meter.used = used
+                        if acp.contextWindowSize > 0 { log.meter.ceiling = acp.contextWindowSize }
+                        log.channel.update(log.meter)
+                    }
+                }
                 if let index = state.sessions.firstIndex(where: { $0.id == id }) {
                     setContext(index, tokens: used)
                 }
@@ -1209,8 +1265,8 @@ extension Coordinator {
                 if autoDrop || manualDrop {
                     let prev = acp.peakContextTokens
                     acp.peakContextTokens = used
-                    acp.expectingCompaction = false
                     noteAgyCompaction(id, acp: acp, previousTokens: prev, newTokens: used)
+                    acp.expectingCompaction = false
                 } else {
                     acp.peakContextTokens = max(acp.peakContextTokens, used)
                 }
@@ -1324,6 +1380,19 @@ extension Coordinator {
             appendAgyFeedItem(acp, item)
         }
 
+        if let i = acp.feedItems.lastIndex(where: { $0.id == itemID }) {
+            if !args.isEmpty { acp.feedItems[i].measure(args) }
+            if let text = extracted.fullOutput ?? extracted.output { acp.feedItems[i].outputBytes = text.utf8.count }
+            if let code = object(update["rawOutput"])["exit_code"] as? Int { acp.feedItems[i].exitCode = code }
+            if !acp.replayingHistory, !callID.isEmpty {
+                if status == .completed || status == .failed || status == .cancelled {
+                    if let ms = acp.finishTool(callID) { acp.feedItems[i].durationMs = ms }
+                    if acp.sandboxRequests.remove(callID) != nil { acp.feedItems[i].bypassRequested = true }
+                    if let verdict = acp.decisions.removeValue(forKey: callID) { acp.feedItems[i].decision = verdict }
+                    ledger(id).tool(itemID, acp.feedItems[i].text)
+                } else if acp.toolClocks[callID] == nil { acp.toolClocks[callID] = Date() }
+            }
+        }
         if !acp.replayingHistory, !callID.isEmpty {
             let finished = status == .completed || status == .failed || status == .cancelled
             if finished {
@@ -1356,7 +1425,9 @@ extension Coordinator {
         } else {
             subtitle = nil
         }
-        let item = AgentFeedItem(kind: .compaction, title: "Context compacted", subtitle: subtitle, timestampKnown: true)
+        callLedgers[id]?.resetSegment()
+        var item = AgentFeedItem(kind: .compaction, title: "Context compacted", subtitle: subtitle, timestampKnown: true)
+        item.compactionReason = acp.expectingCompaction || newTokens == nil ? "manual request" : "inferred from usage drop"
         if let newTokens {
             acp.pendingCompaction = nil
             acp.peakContextTokens = newTokens
@@ -1399,22 +1470,25 @@ extension Coordinator {
         let allowOptionID = options.first { string($0["kind"]).hasPrefix("allow") }.map { string($0["optionId"]) } ?? "allow"
         let denyOptionID = options.first { string($0["kind"]).hasPrefix("reject") }.map { string($0["optionId"]) } ?? "deny"
 
-        func replySelected(_ optionID: String) {
+        if args["BypassSandbox"] as? Bool == true, !toolCallID.isEmpty { acp.sandboxRequests.insert(toolCallID) }
+        let review = object(object(object(params["_meta"])["antigravity"])["autoReview"])
+        func replySelected(_ optionID: String, source: String) {
+            acp.decided(toolCallID, FeedDecision(optionID == allowOptionID ? "Allowed" : "Denied", source: source, reason: review["reason"] as? String))
             try? acp.client.respond(id: wireID, result: ["outcome": ["outcome": "selected", "optionId": optionID]])
         }
 
         // 1. Auto-approve ymux's own per-session Streamable HTTP MCP server (<1 ms, zero popups).
         if toolName == "call_mcp_tool", string(args["ServerName"]) == acp.mcpServerName {
-            replySelected(allowOptionID)
+            replySelected(allowOptionID, source: "ymux MCP")
             return
         }
 
         // 2. Enforce read-only sessions strictly at the ACP permission gate (never bypassed by auto-approve).
         if state.sessions.first(where: { $0.id == id })?.readOnly == true {
             if Self.agyReadOnlyAllowedTools.contains(toolName) {
-                replySelected(allowOptionID)
+                replySelected(allowOptionID, source: "Read-only guard")
             } else {
-                replySelected(denyOptionID)
+                replySelected(denyOptionID, source: "Read-only guard")
                 appendAgyFeedItem(acp, AgentFeedItem(kind: .status, text: "Blocked \(toolName) in read-only mode.", title: "Read-only guard", timestampKnown: true))
                 scheduleAgyFeedFlush(id, acp: acp)
             }
@@ -1427,7 +1501,7 @@ extension Coordinator {
 
         // 4. Auto-approve all non-read-only, non-denied tool calls when `agyAutoApprove` is enabled.
         if !explicitlyDenied && state.settings.autoApprovesAgy {
-            replySelected(allowOptionID)
+            replySelected(allowOptionID, source: "Auto-approve")
             return
         }
 
@@ -1435,12 +1509,13 @@ extension Coordinator {
         //    (including chained commands where every segment matches an allowed rule).
         let activeRules = activeAgyRules(id)
         if !explicitlyDenied && AgyApprovalRule.matchesAny(activeRules, toolName: toolName, args: args) {
-            replySelected(allowOptionID)
+            replySelected(allowOptionID, source: "Rule")
             return
         }
 
         // 6. Escalate as a structured provider-agnostic native approval in Needs you / Inbox / Discussion.
         let key = "agy:\(id):\(toolCallID.isEmpty ? UUID().uuidString : toolCallID)"
+        acp.approvalStarts[toolCallID] = Date()
         acp.pendingPermissions[key] = AgyACPSession.PendingPermission(
             id: key,
             wireID: wireID,
@@ -1539,6 +1614,7 @@ extension Coordinator {
         try acp.client.respond(id: pending.wireID, result: [
             "outcome": ["outcome": "selected", "optionId": isAllow ? pending.allowOptionID : pending.denyOptionID]
         ])
+        acp.decided(pending.toolCallID, FeedDecision(decision, source: "User", reason: request.params["reason"] as? String))
         acp.pendingPermissions.removeValue(forKey: request.id)
         attention.removeAll { $0.id == request.id }
         if !attention.contains(where: { $0.sessionID == id }) {
@@ -1562,6 +1638,7 @@ extension Coordinator {
                 }
                 guard !matches.isEmpty else { continue }
                 for matched in matches {
+                    sessionACP.decided(matched.toolCallID, FeedDecision("Allowed", source: "Rule"))
                     sessionACP.pendingPermissions.removeValue(forKey: matched.id)
                     try? sessionACP.client.respond(id: matched.wireID, result: [
                         "outcome": ["outcome": "selected", "optionId": matched.allowOptionID]
@@ -1614,6 +1691,7 @@ extension Coordinator {
             }
             guard !approvable.isEmpty else { continue }
             for item in approvable {
+                sessionACP.decided(item.toolCallID, FeedDecision("Allowed", source: "Auto-approve"))
                 sessionACP.pendingPermissions.removeValue(forKey: item.id)
                 try? sessionACP.client.respond(id: item.wireID, result: [
                     "outcome": ["outcome": "selected", "optionId": item.allowOptionID]
@@ -1692,7 +1770,7 @@ extension Coordinator {
         }
     }
 
-    private func scheduleAgyFeedFlush(_ id: String, acp: AgyACPSession) {
+    func scheduleAgyFeedFlush(_ id: String, acp: AgyACPSession) {
         guard !acp.replayingHistory else { return }
         guard acp.feedFlushTask == nil else { return }
         acp.feedFlushTask = Task { @MainActor [weak self, weak acp] in
@@ -1728,17 +1806,6 @@ extension Coordinator {
         case "failed", "error": return .failed
         default: return .pending
         }
-    }
-
-    private static func stripAgyInjectedContext(_ raw: String) -> String {
-        var text = raw
-        if text.hasPrefix("The user submitted through ymux:\n") {
-            text = String(text.dropFirst("The user submitted through ymux:\n".count))
-        }
-        if let range = text.range(of: "\n\n<ymux-application-context>") {
-            text = String(text[..<range.lowerBound])
-        }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func formatToolPresentation(name: String, args: Object, fallbackTitle: String) -> (title: String, subtitle: String) {

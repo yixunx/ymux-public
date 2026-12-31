@@ -689,6 +689,22 @@ import YmuxProtocol
         }
     }
 
+    func testApprovalTimeIsExcludedAndUnknownWaitIsOmitted() throws {
+        let (f, _) = try makeFixture()
+        defer { f.c.claudeTransport?.stop(); f.tearDown() }
+        let client = try AgyACPClient(executable: "/bin/false", cwd: f.root.path, addDirs: [], environment: [:])
+        let acp = AgyACPSession(sessionID: f.lead, client: client)
+        let now = Date()
+        acp.toolClocks["x"] = now.addingTimeInterval(-62)
+        acp.approvalStarts["x"] = now.addingTimeInterval(-60)
+        acp.decided("x", FeedDecision("Allowed", source: "User"))
+        XCTAssertEqual(try XCTUnwrap(acp.finishTool("x")), 2000, accuracy: 100)
+        XCTAssertNil(acp.finishTool("x"))
+        acp.toolClocks["y"] = now
+        acp.approvalStarts["y"] = now
+        XCTAssertNil(acp.finishTool("y"))
+    }
+
     func testOnlyForeverCascadesToAnotherWritableSession() throws {
         let (f, _) = try makeFixture()
         let c = f.c
@@ -746,6 +762,31 @@ import YmuxProtocol
         c.state.sessions[f.index(f.lead)].readOnly = true
         try await c.send(f.lead, text: "TRY_WRITE_IN_READONLY", caller: "human")
         try await wait("read-only precedes allow") { c.view.session(f.lead)?.latestOutput.contains("WRITE_DENIED_PLAN_MODE") == true }
+    }
+
+    func testAgyDiscussionPromptStartsAndSteersExactlyOnce() async throws {
+        for quickChat in [false, true] {
+            let (f, _) = try makeFixture()
+            let c = f.c, id = quickChat ? f.worker : f.manager
+            defer { c.stopAllAgyACPSessions(); c.claudeTransport?.stop(); f.tearDown() }
+            let index = f.index(id)
+            c.state.sessions[index].parentID = nil
+            c.state.sessions[index].goalID = nil
+            c.state.sessions[index].modelChoice = c.state.sessions[f.index(f.worker)].modelChoice
+            c.state.sessions[index].threadID = "agy-new-" + id
+            c.state.sessions[index].standalone = quickChat
+            c.state.sessions[index].quickChat = quickChat
+            let start = try await c.promptSession(id, text: "HOLD_FOR_STEER")
+            let steer = try await c.promptSession(id, text: "STEER_FINISH")
+            XCTAssertEqual(start, .started)
+            XCTAssertEqual(steer, .steered)
+            try await wait("steered reply") { c.view.session(id)?.reportedTurnStatus == "completed" }
+            _ = try await c.promptSession(id, text: "/compact")
+            try await wait("compact") { c.view.session(id)?.activeTurn == nil }
+            let entries = quickChat ? c.quickChatDiscussion : c.managerDiscussion
+            XCTAssertEqual(entries.map(\.kind), ["reply", "reply", "message"])
+            XCTAssertEqual(entries.map(\.body), ["HOLD_FOR_STEER", "STEER_FINISH", "STEERED_DONE"])
+        }
     }
 
     func testConcurrentSteerAndInterrupt() async throws {
@@ -1149,6 +1190,10 @@ import YmuxProtocol
         }
 
         let liveItems = c.liveOutput.feedState(for: id).items
+        let batch = try XCTUnwrap(c.ledger(id).inspectionCalls(feed: liveItems, additionsOnly: true).first)
+        XCTAssertEqual(batch.toolIDs, ["tool:mcp-large-1", "tool:read-big-1"])
+        XCTAssertEqual(batch.delta, 5000)
+        XCTAssertEqual(batch.toolEntries?.first?.title, "ymux_read_goal")
         let mcpItem = try XCTUnwrap(liveItems.first { $0.id == "tool:mcp-large-1" })
         XCTAssertEqual(mcpItem.title, "ymux_read_goal", "Follow-up tool_call_update omitting name/title must not overwrite title with 'Tool'")
         XCTAssertEqual(mcpItem.subtitle, "ymux_4efdf013")
@@ -1280,6 +1325,11 @@ import YmuxProtocol
         XCTAssertTrue(cmdItem.arguments!.contains("BypassSandbox: false"))
         XCTAssertTrue(cmdItem.arguments!.contains("WaitMsBeforeAsync: 5000"))
         XCTAssertEqual(cmdItem.output, "All passed")
+        XCTAssertEqual(cmdItem.bypassRequested, false)
+        XCTAssertEqual(cmdItem.outputBytes, 10)
+        XCTAssertEqual(cmdItem.exitCode, 0)
+        XCTAssertNotNil(cmdItem.durationMs)
+        XCTAssertFalse(liveItems.contains { $0.receipt != nil })
 
         // 2. Hibernate & wake -> session/load replay without protocol timestamps MUST mark timestampKnown = false
         let past = Date().addingTimeInterval(-600)
@@ -1549,6 +1599,12 @@ for line in sys.stdin:
         elif "TOOL_OUTPUTS_DEMO:" in text:
             path = text.split("TOOL_OUTPUTS_DEMO:", 1)[1].splitlines()[0].strip()
             uri = "file://" + path
+            def usage(used, inp, out):
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                    "sessionUpdate": "usage_update", "used": used, "size": 1000000,
+                    "_meta": {"antigravity": {"turnUsage": {"inputTokens": inp, "cachedReadTokens": 0, "outputTokens": out}}}
+                }}})
+            usage(1010, 1000, 10)
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
                 "sessionUpdate": "tool_call", "toolCallId": "mcp-large-1", "name": "call_mcp_tool", "status": "in_progress", "kind": "execute",
                 "args": {"ServerName": "ymux_4efdf013", "ToolName": "ymux_read_goal", "Arguments": {}}
@@ -1565,6 +1621,7 @@ for line in sys.stdin:
                 "rawOutput": big_text,
                 "content": [{"type": "content", "content": {"type": "text", "text": big_text}}]
             }}})
+            usage(6030, 7010, 30)
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "TOOL_OUTPUTS_OK"}, "messageId": "m-tools"}}})
             send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
         elif "BUILD_CONTEXT_94K" in text:
@@ -1598,7 +1655,7 @@ for line in sys.stdin:
             }}})
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
                 "sessionUpdate": "tool_call_update", "toolCallId": "args-cmd-1", "status": "completed",
-                "rawOutput": "All passed"
+                "rawOutput": {"output":"All passed", "exit_code":0}
             }}})
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ARGS_PRESERVED_OK"}, "messageId": "m-args"}}})
             send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})

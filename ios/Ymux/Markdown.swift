@@ -139,16 +139,122 @@ struct MarkdownTable: Equatable {
     }
 }
 
-/// A post's Markdown: text blocks as selectable `Text`, tables as grids that
+/// SwiftUI's selectable Text on iPhone copies the entire block. A read-only
+/// UITextView gives a long press word selection and draggable handles (#538).
+struct SelectablePostText: UIViewRepresentable {
+    let text: AttributedString
+    @Environment(AppModel.self) private var model: AppModel?
+    @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var open: OpenURLAction?
+        var parts: [MentionText.Part] = []
+        var typeSize: DynamicTypeSize?
+        func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+            guard case .link(let url) = textItem.content else { return defaultAction }
+            return UIAction { [weak self] _ in self?.open?(url) }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.backgroundColor = .clear
+        view.isEditable = false
+        view.isSelectable = true
+        view.isScrollEnabled = false
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.open = openURL
+        let goals = MentionText.mentionsGoals(text) ? model?.goalMentions : nil
+        let parts = goals.map { MentionText.parts(text, goals: $0) } ?? [.text(text)]
+        // Replacing attributedText on an unrelated update discards an active selection.
+        guard coordinator.parts != parts || coordinator.typeSize != typeSize else { return }
+        coordinator.parts = parts
+        coordinator.typeSize = typeSize
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+        view.attributedText = Self.render(parts, traits: traits)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+    }
+
+    static func render(_ parts: [MentionText.Part], traits: UITraitCollection) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        func append(_ part: AttributedString, color: UIColor = .label) {
+            for run in part.runs {
+                let intent = run.inlinePresentationIntent ?? []
+                let style: UIFont.TextStyle
+                switch run.swiftUI.font {
+                case .title2.bold(): style = .title2
+                case .title3.bold(): style = .title3
+                case .headline: style = .headline
+                case .system(.callout, design: .monospaced): style = .callout
+                default: style = .body
+                }
+                var font = UIFont.preferredFont(forTextStyle: style, compatibleWith: traits)
+                if style == .callout || intent.contains(.code) {
+                    font = .monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
+                }
+                var symbols = font.fontDescriptor.symbolicTraits
+                if style == .title2 || style == .title3 || intent.contains(.stronglyEmphasized) { symbols.insert(.traitBold) }
+                if intent.contains(.emphasized) { symbols.insert(.traitItalic) }
+                if let descriptor = font.fontDescriptor.withSymbolicTraits(symbols) { font = UIFont(descriptor: descriptor, size: 0) }
+                var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+                if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                attributes[.link] = run.link
+                result.append(NSAttributedString(string: String(part[run.range].characters), attributes: attributes))
+            }
+        }
+        for part in parts {
+            switch part {
+            case .text(let part): append(part)
+            case .goal(let goal, let title):
+                if let symbol = goal.status.symbol {
+                    let mark = NSTextAttachment()
+                    let configuration = UIImage.SymbolConfiguration(textStyle: .caption2)
+                    mark.image = UIImage(systemName: symbol, withConfiguration: configuration)?
+                        .withTintColor(UIColor(MentionText.color(goal.status)), renderingMode: .alwaysOriginal)
+                    result.append(NSAttributedString(attachment: mark))
+                    append(AttributedString("\u{00A0}"))
+                }
+                append(title)
+                append(AttributedString(goal.suffix), color: .secondaryLabel)
+            }
+        }
+        return result
+    }
+}
+
+/// A post's Markdown: selectable text blocks and tables as grids that
 /// scroll sideways when they're wider than the screen.
 struct MarkdownView: View {
     let segments: [MarkdownSegment]
-    init(_ source: String) { segments = MarkdownText.segments(source) }
+    let selectRanges: Bool
+    init(_ source: String, selectRanges: Bool = false) {
+        segments = MarkdownText.segments(source)
+        self.selectRanges = selectRanges
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(segments.indices, id: \.self) { index in
                 switch segments[index] {
-                case .text(let text): MentionText(text).textSelection(.enabled)
+                case .text(let text):
+                    if selectRanges {
+                        // Keep the same VoiceOver text and individual links as the SwiftUI post.
+                        SelectablePostText(text: text)
+                            .accessibilityRepresentation { MentionText(text).textSelection(.enabled) }
+                    } else { MentionText(text).textSelection(.enabled) }
                 case .table(let table): MarkdownTableView(table: table)
                 }
             }

@@ -17,7 +17,7 @@ final class VAWorkspaceThemeTests: XCTestCase {
             let theme = WorkspaceTheme.resolve(id)
             XCTAssertEqual(theme.id, id)
             XCTAssertEqual(theme.terminalPalette?.count, 16, id)
-            XCTAssertEqual(theme.roles?.count, WorkspaceTheme.Role.allCases.count, id)
+            try assertCompleteThemeRoles(theme)
             XCTAssertEqual(theme.syntax?.count, WorkspaceTheme.SyntaxToken.allCases.count, id)
             let file = try ThemeFiles.theme(Data(ThemeFiles.json(theme).utf8), name: id)
             XCTAssertEqual(file.id, "file-\(id)")
@@ -122,7 +122,7 @@ final class VAWorkspaceThemeTests: XCTestCase {
                 let file = try ThemeFiles.theme(Data(ThemeFiles.json(theme).utf8), name: theme.id)
                 XCTAssertEqual(file.id, "file-\(theme.id)")
                 XCTAssertEqual(ThemeFiles.json(file), ThemeFiles.json(theme))
-                XCTAssertEqual(theme.roles?.count, WorkspaceTheme.Role.allCases.count, theme.id)
+                try assertCompleteThemeRoles(theme)
                 XCTAssertEqual(theme.syntax?.count, WorkspaceTheme.SyntaxToken.allCases.count, theme.id)
             }
         }

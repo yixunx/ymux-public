@@ -131,13 +131,13 @@ struct DiscussionText: View {
                 ForEach(Array(DiscussionParts.split(markdown).enumerated()), id: \.offset) { _, part in
                     switch part {
                     // Tables and blocks as everywhere else (MarkdownView).
-                    case .text(let text): MarkdownView(text)
+                    case .text(let text): MarkdownView(text, selectRanges: goalID != AttachmentImages.manager)
                     case .image(let path): AttachmentThumbnail(model: model, goalID: goalID, path: path)
                     }
                 }
             }
         } else {
-            MarkdownView(markdown)
+            MarkdownView(markdown, selectRanges: goalID != AttachmentImages.manager)
         }
     }
 }

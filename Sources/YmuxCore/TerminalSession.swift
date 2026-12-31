@@ -77,7 +77,7 @@ extension Coordinator {
             if let choice = session.modelChoice { forwarded["model"] = choice.model; if !choice.effort.isEmpty { var config = object(forwarded["config"]); config["model_reasoning_effort"] = choice.effort; forwarded["config"] = config } }
             forwarded["cwd"] = session.workspace
         }
-        if method == "thread/rollback" { forgetDeliveredContext(threadID: session.threadID) }
+        if method == "thread/rollback" { callLedgers[session.id]?.resetSegment(); forgetDeliveredContext(threadID: session.threadID) }
         if method == "turn/start" || method == "turn/steer" {
             try validateGoalSessionProject(session)
             forwarded = turnParameters(forwarded, session: session)

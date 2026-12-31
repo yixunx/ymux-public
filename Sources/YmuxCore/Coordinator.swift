@@ -197,6 +197,8 @@ import Combine
     public var cleansLegacyAgyConfig = false
     var agyLegacyCleaned = false
     var agyACPSessions: [String: AgyACPSession] = [:]
+    /// Usage is independent of whether the panel has been opened.
+    var callLedgers: [String: CallLedger] = [:]
     /// Timelines of Claude Code, Codex and Pi agents whose panel was opened (SessionFeed.swift).
     var sessionFeeds: [String: SessionFeed] = [:]
     var agyConnecting: [String: Task<AgyACPSession, Error>] = [:]
@@ -1360,7 +1362,7 @@ import Combine
         }
     }
     public func embeddedTerminalCommand(_ id: String) throws -> String {
-        if let s = state.sessions.first(where: { $0.id == id }), s.provider == .agy { throw YmuxError.message("Antigravity uses the native session panel. Use Open in Antigravity TUI from the session menu when idle.") }
+        if let s = state.sessions.first(where: { $0.id == id }), s.provider == .agy { throw YmuxError.message("Antigravity uses Chat UI. Use Open in Antigravity TUI from the session menu when idle.") }
         if let s = state.sessions.first(where: { $0.id == id }), s.provider.terminalHosted { return try terminalCLITerminalCommand(s) }
         guard let s = state.sessions.first(where: { $0.id == id }), !s.archived, !s.threadID.isEmpty, canStartWork else { throw YmuxError.message("Connect a valid session first") }
         guard !externalTerminalIsOpen(id) else { throw YmuxError.message("Close this session's external terminal before attaching here") }
@@ -1499,15 +1501,10 @@ import Combine
                 clearCodexTurnAttention(session.id, turn: turnID)
                 codexFileChanges = codexFileChanges.filter { !$0.key.hasPrefix(session.threadID + "/") }
             }
-            var discussionTurn = turn
-            if Self.isCodexPolicyRefusal(turn) {
-                discussionTurn["items"] = [["type": "agentMessage", "text": Self.codexRefusalMessage]]
-            }
-            recordDiscussionReply(session.id, turn: discussionTurn)
         }
         finishInboxWait(session.id, reason: "Turn finished")
-        if !compactionOnly { recordCompletion(sessionID: session.id, turn: turn) }
-        state.sessions[i].updatedAt = Date()
+        if compactionOnly { state.sessions[i].updatedAt = Date() }
+        else { recordCompletion(sessionID: session.id, turn: turn) }
         saveUI()
         if session.pendingClaudeInput != nil {
             Task { [weak self] in await self?.deliverClaudeInput(session.id) }

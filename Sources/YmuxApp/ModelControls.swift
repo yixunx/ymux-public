@@ -6,18 +6,15 @@ struct SessionModelBadge: View {
     let session: Session
     @Environment(\.workspaceTheme) private var theme
     var body: some View {
-        // The provider color marks only the icon; the text takes the theme's, so it
-        // stays readable on light themes (#216).
+        let label = session.modelChoice?.label ?? "Codex · provider default"
         Label {
-            Text(session.modelChoice.map { "\($0.model) · \($0.effort.isEmpty ? "default" : $0.effort)" } ?? "Codex · provider default")
-                .foregroundStyle(theme.secondaryTextColor)
+            Text(session.modelChoice?.shortLabel ?? label)
         } icon: {
-            Image(systemName: session.provider.symbol)
-                .foregroundStyle(session.provider == .claude ? Color.orange : session.provider == .pi ? Color.purple : session.provider == .agy ? Color.blue : Color.mint)
+            HarnessGlyph(provider: session.provider).frame(width: 12, height: 12)
         }
-            .font(.system(size: 10, weight: .medium))
-            .lineLimit(1).help(session.modelChoice?.label ?? "Codex · provider default")
-            .accessibilityLabel(session.modelChoice?.label ?? "Codex · provider default")
+        .foregroundStyle(theme.secondaryTextColor)
+        .font(.system(size: 10, weight: .medium))
+        .lineLimit(1).help(label).accessibilityLabel(label)
     }
 }
 struct ModelChoicePicker: View {
@@ -95,11 +92,11 @@ struct ModelSettings: View {
                 if provider.canUsePanel {
                     VStack(alignment: .leading, spacing: 4) {
                         Picker("New \(provider.title) agents open in", selection: Binding(get: { model.view.state.settings.opensInPanel(provider) }, set: { model.state.settings.setOpensInPanel(provider, $0); model.saveUI() })) {
-                            Text("Terminal").tag(false); Text("Panel").tag(true)
+                            Text("Terminal").tag(false); Text("Chat UI").tag(true)
                         }.pickerStyle(.segmented).fixedSize().accessibilityIdentifier("panel-default-" + provider.rawValue)
-                        Text("The panel shows the conversation as it does for Antigravity\(provider == .codex ? "" : ", and \(provider.title) runs without its terminal"). Switch any agent from its ••• menu.")
+                        Text("Chat UI shows the conversation in the agent panel\(provider == .codex ? "" : " without starting \(provider.title)’s terminal"). Switch views from the agent’s ••• menu.")
                             .font(.caption).foregroundStyle(.secondary)
-                    }
+                    }.id("agentInterface")
                 }
                 HStack(spacing: 8) {
                     HStack(spacing: 5) {
@@ -182,7 +179,10 @@ private struct ProviderSwitcher: View {
                 let selected = provider == selection, count = count(provider)
                 Button { selection = provider } label: {
                     VStack(spacing: 2) {
-                        HStack(spacing: 5) { Image(systemName: provider.symbol); Text(provider.title).lineLimit(1) }.font(.callout.weight(selected ? .semibold : .regular))
+                        HStack(spacing: 5) {
+                            HarnessGlyph(provider: provider).frame(width: 14, height: 14)
+                            Text(provider.title).lineLimit(1)
+                        }.font(.callout.weight(selected ? .semibold : .regular))
                         Text("\(count) model\(count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 7)

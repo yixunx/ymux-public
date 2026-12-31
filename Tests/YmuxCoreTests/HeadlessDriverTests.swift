@@ -78,6 +78,35 @@ import YmuxProtocol
         XCTAssertEqual(feed.map(\.id), live.map(\.id)); XCTAssertEqual(feed.map(\.text), live.map(\.text)); XCTAssertEqual(feed.map(\.output), live.map(\.output))
     }
 
+    func testHeadlessClaudeDiscussionPromptStartsAndSteersExactlyOnce() async throws {
+        c.state.sessions[0].manager = true
+        try await startClaude()
+        _ = try await c.promptSession(id, text: "Wait for me")
+        try await until("running") { status == "Running command…" }
+        let steer = try await c.promptSession(id, text: "Go on")
+        XCTAssertEqual(steer, .steered)
+        try await until("the reply") { session.reportedTurnStatus == "completed" }
+        XCTAssertEqual(c.managerDiscussion.map(\.body), ["Wait for me", "Go on", "Went on."])
+        XCTAssertEqual(c.managerDiscussion.map(\.kind), ["reply", "reply", "message"])
+        _ = try await c.promptSession(id, text: "/clear")
+        XCTAssertTrue(c.managerDiscussion.isEmpty)
+    }
+
+    func testClaudeInspectionUsesFinalDeltaOnceAndCachesControl() async throws {
+        try await startClaude()
+        _ = try await c.promptSession(id, text: "Measure")
+        try await until("usage") { self.c.ledger(self.id).calls.count == 1 && self.session.activeTurn == nil }
+        let log = c.ledger(id)
+        XCTAssertEqual(log.calls.first?.output, 83)
+        XCTAssertEqual(log.calls.first?.ttftMs, 120)
+        XCTAssertEqual(log.calls.first?.turnDurationMs, 15000)
+        XCTAssertNil(log.meter.ceiling)
+        let request = SessionInspectRequest(sessionID: id, threadID: thread, tab: "context")
+        for _ in 0..<2 { _ = try await c.inspectSession(request) }
+        XCTAssertEqual(log.meter.ceiling, 400000)
+        XCTAssertEqual(self.log.compactMap { ($0 as? Object)?["context"] as? String }, ["summary"])
+    }
+
     func testClaudeAsksIsStoppedAndCleared() async throws {
         try await startClaude()
         _ = try await c.promptSession(id, text: "Touch a file")
@@ -143,10 +172,74 @@ import YmuxProtocol
         XCTAssertTrue(c.attention.isEmpty); XCTAssertEqual(feed.first { $0.kind == .tool }?.toolStatus, .completed)
     }
 
+    func testCodexCompactionAndReview() throws {
+        c.state.sessions[0].modelChoice = ModelChoice(provider: .codex, model: "codex", effort: "high")
+        let feed = SessionFeed(sessionID: id, threadID: thread)
+        c.sessionFeeds[id] = feed
+        let log = c.ledger(id)
+        log.begin("turn")
+        log.record(.init(id: "a", turnID: "turn", prompt: 115000, output: 500))
+        let marker: Object = ["type": "contextCompaction", "id": "compacted"]
+        c.noteCodexFeed(id, "item/started", ["item": marker])
+        c.noteCodexCompaction(0, threadID: thread, turnID: "turn")
+        c.noteCodexFeed(id, "item/completed", ["item": marker])
+        c.noteCodexFeed(id, "thread/tokenUsage/updated", ["turnId": "turn", "tokenUsage":
+            ["last": ["inputTokens": 18500, "outputTokens": 12, "cachedInputTokens": 0]]])
+        XCTAssertNil(log.calls.last?.drop)
+        XCTAssertTrue(feed.items.first?.subtitle?.contains("115") == true)
+        c.noteCodexFeed(id, "item/autoApprovalReview/completed", ["targetItemId": "t",
+             "review": ["status": "approved", "riskLevel": "low", "rationale": "Read only"]])
+        c.noteCodexFeed(id, "item/completed", ["item": ["type": "commandExecution", "id": "t", "command": "pwd"]])
+        XCTAssertEqual(feed.items.last?.decision?.reason, "Read only")
+        XCTAssertEqual(feed.items.last?.decision?.risk, "low")
+    }
+
+    func testClaudeApprovalMetadataByTool() throws {
+        let feed = SessionFeed(sessionID: id, threadID: thread)
+        let args: Object = ["file_path": "a.swift", "offset": 5, "limit": 20]
+        let request: Object = ["id": "t", "type": "tool_use", "name": "Read", "input": args]
+        feed.addClaudeRow(["type": "assistant", "message": ["id": "m", "content": [request]] as Object])
+        let metadata: [Object] = [["id": "other"], ["id": "t", "permission_decision": ["source": "rule", "decision": "allow"]]]
+        let result: Object = ["type": "tool_result", "tool_use_id": "t", "content": "中文"]
+        feed.addClaudeRow(["type": "user", "message": ["content": [result]], "tool_result_meta": metadata])
+        let tool = try XCTUnwrap(feed.items.first)
+        XCTAssertEqual(tool.decision?.source, "rule")
+        XCTAssertEqual(tool.decision?.decision, "allow")
+        XCTAssertEqual(tool.outputBytes, 6)
+        XCTAssertEqual(tool.argumentBytes, jsonText(args).utf8.count)
+        XCTAssertEqual(tool.readOffset, 5)
+        XCTAssertEqual(tool.readLimit, 20)
+    }
+
+    func testToolBatchesAtCodexAndPiCallBoundaries() throws {
+        let log = c.ledger(id)
+        func usage(_ input: Int) {
+            c.noteCodexFeed(id, "thread/tokenUsage/updated", ["turnId": "codex", "tokenUsage": [
+                "last": ["inputTokens": input, "outputTokens": 20], "total": ["totalTokens": input + 20]]])
+        }
+        usage(1000)
+        for tool in ["x", "x", "y"] {
+            c.noteCodexFeed(id, "item/completed", ["item": ["type": "commandExecution", "id": tool]])
+        }
+        usage(2000)
+        XCTAssertEqual(log.calls.last?.toolIDs, ["x", "y"])
+        XCTAssertEqual(log.calls.last?.delta, 980)
+
+        c.piMessage(["role": "user"], id: id, history: true)
+        c.piMessage(["role": "assistant", "usage": ["input": 2000, "output": 10]], id: id, history: true)
+        for tool in ["p", "q"] {
+            c.piMessage(["role": "toolResult", "toolCallId": tool, "toolName": "read"], id: id, history: true)
+        }
+        c.piMessage(["role": "assistant", "usage": ["input": 3010, "output": 10]], id: id, history: true)
+        XCTAssertEqual(log.calls.last?.toolIDs, ["p", "q"])
+        XCTAssertEqual(log.calls.last?.delta, 1000)
+    }
+
     func testCodexItems() throws {
         let shown = SessionFeed(sessionID: "s", threadID: "t")
         func items(_ item: Object) -> [AgentFeedItem] { c.codexFeedItems(item, feed: shown) }
-        let command = try XCTUnwrap(items(["type": "commandExecution", "id": "1", "command": "/bin/zsh -lc 'swift build'", "cwd": "/w", "status": "failed", "exitCode": 1, "aggregatedOutput": "error: no"]).first)
+        let command = try XCTUnwrap(items(["type": "commandExecution", "id": "1", "command": "/bin/zsh -lc 'swift build'", "cwd": "/w", "status": "failed", "exitCode": 1, "durationMs": 12500, "aggregatedOutput": "error: no"]).first)
+        XCTAssertEqual(command.exitCode, 1); XCTAssertEqual(command.durationMs, 12500)
         XCTAssertEqual(command.title, "swift build"); XCTAssertEqual(command.toolStatus, .failed); XCTAssertEqual(command.output, "error: no")
         let edits = items(["type": "fileChange", "id": "2", "status": "completed", "changes": [
             ["path": "/w/a.md", "kind": ["type": "update"] as Object, "diff": "@@ -1,2 +1,2 @@\n one\n-two\n+three"], ["path": "/w/b.md", "kind": ["type": "add"] as Object, "diff": "new"]] as [Object]])
@@ -196,6 +289,10 @@ import YmuxProtocol
         m = json.loads(line)
         if m["type"] == "control_request":
             kind = m["request"]["subtype"]
+            if kind == "get_context_usage":
+                with open(os.environ["STANDIN_LOG"], "a") as f: f.write(json.dumps({"context": m["request"]["detail"]}) + "\\n")
+                send({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {"rawMaxTokens": 400000}}})
+                continue
             send({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {"current_permission_mode": "default", "models": []}}})
             if kind == "interrupt" and turn: result("w", "stopped"); end("", stop_reason=None)
         elif m["type"] == "control_response":
@@ -212,7 +309,12 @@ import YmuxProtocol
                 text("Went on."); end("Went on."); continue
             turn = key; life(key, "started"); send({"type": "system", "subtype": "init", "session_id": thread, "permissionMode": "default"})
             save({"type": "user", "uuid": key, "message": {"role": "user", "content": said}})
-            if "Wait" in said: tool("w", "Bash", {"command": "sleep 60"})
+            if "Measure" in said:
+                send({"type": "stream_event", "ttft_ms": 120, "event": {"type": "message_start", "message": {"id": "m", "usage": {"input_tokens": 1000}}}})
+                for chunk in ["a", "b"]: row("assistant", [{"type":"text","text":chunk}], id="m", usage={"input_tokens":1000,"output_tokens":6})
+                for _ in range(2): send({"type":"stream_event","api_message_id":"m","event":{"type":"message_delta","usage":{"output_tokens":83},"delta":{"stop_reason":"end_turn"}}})
+                end("ab", duration_ms=15000)
+            elif "Wait" in said: tool("w", "Bash", {"command": "sleep 60"})
             elif "Touch" in said:
                 tool("t", "Bash", {"command": "touch a"}); ask = str(uuid.uuid4()); asked[ask] = True
                 send({"type": "control_request", "request_id": ask, "request": {"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "t", "input": {"command": "touch a"}}})

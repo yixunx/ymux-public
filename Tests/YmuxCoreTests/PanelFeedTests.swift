@@ -2,7 +2,7 @@ import XCTest
 import YmuxProtocol
 @testable import YmuxCore
 
-/// Agents in the panel on another host: what changed in a feed instead of all of it, the switch, the default, and the phone's view.
+/// Agents using Chat UI on another host: what changed in a feed instead of all of it, the switch, the default, and the phone's view.
 @MainActor final class PanelFeedTests: XCTestCase {
     private func item(_ id: Int, _ text: String = "") -> AgentFeedItem { AgentFeedItem(id: "i\(id)", kind: .assistant, text: text, timestamp: Date(timeIntervalSince1970: Double(id))) }
     private func wait(_ what: String = "condition", _ condition: @escaping () async throws -> Bool) async throws {
@@ -80,6 +80,61 @@ import YmuxProtocol
         let there = h.remote.liveOutput.feedState(for: id), here = h.c.liveOutput.feedState(for: id)
         return there.revision == here.revision && there.activeStatus == here.activeStatus && there.items.map(\.id) == here.items.map(\.id) && there.items.map(\.text) == here.items.map(\.text)
     }
+    func testToolDetailsResolvedOnDemandForBothTabs() async throws {
+        let h = try await hosted(), id = h.f.worker
+        let feed = openPanel(h), log = h.c.ledger(id)
+        log.record(.init(id: "1", turnID: "a", prompt: 10, output: 1))
+        log.record(.init(id: "2", turnID: "b", prompt: 20, output: 2))
+        log.tool("r", "read_file")
+        log.tool("m", "call_mcp_tool")
+        log.tool("gone", "read_file")
+        log.record(.init(id: "3", turnID: "b", prompt: 802, output: 2))
+        var read = AgentFeedItem(id: "r", kind: .tool, text: "read_file", title: "Read SKILL.md", subtitle: "/a/SKILL.md", output: "preview")
+        read.argumentBytes = 52
+        read.outputBytes = 18200
+        let mcp = AgentFeedItem(id: "m", kind: .tool, text: "call_mcp_tool", title: "ymux_read_goal", output: "中文")
+        h.c.liveOutput.setFeed([read, mcp], for: id)
+        let revision = h.c.liveOutput.feedState(for: id).revision
+        for tab in ["context", "calls"] {
+            let result = try await h.remote.inspectSession(.init(sessionID: id, threadID: feed.threadID, tab: tab))
+            let batch = try XCTUnwrap(result.sections.first { $0.shape == "ledger" }?.calls?.last)
+            XCTAssertEqual(batch.turnNumber, 2)
+            XCTAssertEqual(batch.callInTurn, 2)
+            XCTAssertEqual(batch.delta, 780)
+            let entries = try XCTUnwrap(batch.toolEntries)
+            XCTAssertEqual(entries.map(\.canJump), [true, true, false])
+            XCTAssertEqual(entries.map(\.outputBytes), [18200, 6, nil])
+            XCTAssertEqual(entries.first?.argumentBytes, 52)
+            XCTAssertEqual(entries.first?.subtitle, "/a/SKILL.md")
+            XCTAssertEqual(entries.last?.id, "gone")
+        }
+        XCTAssertEqual(h.c.liveOutput.feedState(for: id).revision, revision)
+        XCTAssertNil(log.calls.last?.toolEntries)
+        XCTAssertNil(log.calls.last?.turnNumber)
+    }
+
+    func testRemoteInspectionAndOlderHostFallback() async throws {
+        let h = try await hosted(), id = h.f.worker
+        let feed = openPanel(h)
+        await h.remote.loadSessionFeed(id)
+        try await wait("feed ready") { h.remote.liveOutput.feed(for: id).count == 1 }
+        let revision = h.remote.liveOutput.feedState(for: id).revision
+        h.c.ledger(id).record(.init(id: "1", turnID: "t", prompt: 75000, output: 42))
+        try await wait("meter") { h.remote.liveOutput.meterChannel(for: id).value?.used == 75000 }
+        XCTAssertEqual(h.remote.liveOutput.feedState(for: id).revision, revision)
+        let request = SessionInspectRequest(sessionID: id, threadID: feed.threadID, tab: "instructions")
+        h.c.ledger(id).document("Turn context", "private-injection", source: "test")
+        let response = try await h.remote.inspectSession(request)
+        XCTAssertTrue(response.sections.contains { $0.document == "private-injection" })
+        let encoded = try JSONEncoder().encode(h.c.liveOutput.feed(for: id))
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("private-injection"))
+        let old = try await hosted(withholding: ["session.inspect"])
+        do {
+            _ = try await old.remote.inspectSession(request)
+            XCTFail("An older host should not receive an inspection request")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("Update ymux")) }
+    }
+
     func testAMacFollowsARemoteAgentInThePanel() async throws {
         let h = try await hosted(), id = h.f.worker; _ = openPanel(h)
         // Usually read before the host published its first item, which then comes as a change.
@@ -100,8 +155,9 @@ import YmuxProtocol
     }
     func testAnOlderHostKeepsItsTerminals() async throws {
         let h = try await hosted(withholding: [HostAPI.Feature.sessionPanel.rawValue]), id = h.f.worker
-        XCTAssertEqual(h.remote.headlessBlocker(id), "Update ymux on remote-box to use the panel for this agent.")
-        do { try await h.remote.setHeadless(id, true); XCTFail() } catch {}
+        XCTAssertEqual(h.remote.headlessBlocker(id), "Update ymux on remote-box to use Chat UI for this agent.")
+        do { try await h.remote.setHeadless(id, true); XCTFail() }
+        catch { XCTAssertEqual(error.localizedDescription, "Chat UI isn't available for a remote host in this version") }
         // Its feeds still come whole.
         _ = openPanel(h); await h.remote.loadSessionFeed(id)
         h.c.feed(id) { $0.stream("Hello", id: "a", kind: .assistant) }

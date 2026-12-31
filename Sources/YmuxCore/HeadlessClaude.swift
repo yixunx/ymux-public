@@ -18,12 +18,14 @@ import YmuxProtocol
     /// Reports to ymux go one after the other.
     private var reports: Task<Void, Never>?
 
+    private var pendingContext: String?
+    private var usageStart: (id: String, usage: Object, ttft: Int?, model: String?)?
     private var turn: String?, interrupting = false, compacting = false
     /// Messages ymux wrote and Claude Code hasn't said it took: message → who waits for that.
     private var handing: [String: (Result<String, Error>) -> Void] = [:]
     /// `/clear` typed or asked for: it runs without a turn and ends in a new conversation.
     private var clearing: String?, clearedThread: String?, clearDone: ((Error?) -> Void)?
-    private var tools: Set<String> = [], tasks: [(id: String, title: String)] = [], taskEnded = false
+    private var tools: Set<String> = [], toolNames: [String: String] = [:], tasks: [(id: String, title: String)] = [], taskEnded = false
     /// What the conversation scheduled for itself, and why that may not be all of it. `Stop` says it in full at
     /// each turn's end; until the first one, a resumed conversation has what ymux saved of it.
     private var schedules: [ClaudeSchedule] = [], unknown: [String] = [], wakeupPrompts: Set<String> = []
@@ -55,7 +57,7 @@ import YmuxProtocol
         do {
             let answer = try await control(["subtype": "initialize", "sdkMcpServers": ["ymux"], "hooks": ["Stop": [["hookCallbackIds": ["stop"]]]]], timeout: 60)
             mode = string(answer["current_permission_mode"])
-            if resumes { row = await lastRow() }
+            if resumes { row = await lastRow(); model?.ledger(id).resumed = true }
             let ready = try await tell("ready", ["threadId": threadID, "features": ["quiesce", "emptyPromptBox", "verbatim", "dialogs", "headless"]])
             if resumes {
                 // What ymux saved counts if nothing was said since.
@@ -205,6 +207,9 @@ import YmuxProtocol
 
     // MARK: Talking to Claude Code
 
+    func contextSummary() async throws -> Object {
+        try await control(["subtype": "get_context_usage", "detail": "summary"], timeout: 6)
+    }
     private func control(_ request: Object, timeout: TimeInterval = 30) async throws -> Object {
         let key = UUID().uuidString
         let answer: UncheckedObject = try await withCheckedThrowingContinuation { waiting in
@@ -221,6 +226,9 @@ import YmuxProtocol
         process.send(["type": "control_response", "response": ["subtype": "success", "request_id": request, "response": response] as Object])
     }
     @discardableResult private func write(_ text: String, more: Object = [:]) -> String {
+        model?.ledger(id).interrupt()
+        if turn == nil { pendingContext = text.contains("<ymux-application-context>") ? text : nil }
+        else { model?.ledger(id).injection(text) }
         let key = UUID().uuidString.lowercased()
         process.send(["type": "user", "message": ["role": "user", "content": text], "parent_tool_use_id": NSNull(), "session_id": threadID, "uuid": key].merging(more) { $1 })
         return key
@@ -270,7 +278,7 @@ import YmuxProtocol
             // Taken into the running turn, or the start of its own.
             if state == "queued", turn != nil { handing.removeValue(forKey: key)?(.success(turn!)) }
             if state == "started" { if turn == nil { begin(row: key) }; handing.removeValue(forKey: key)?(.success(turn!)) }
-        case "conversation_reset": clearedThread = threadID
+        case "conversation_reset": model?.ledger(id).resetSegment(); clearedThread = threadID
         case "system": system(m)
         case "stream_event": streamed(m)
         case "assistant", "user": message(m)
@@ -293,14 +301,33 @@ import YmuxProtocol
             tasks = (m["tasks"] as? [Object] ?? []).map { (string($0["task_id"]), string($0["description"])) }
             reportWork()
         case "task_notification": if turn == nil { taskEnded = true }
-        case "compact_boundary": show(m)
+        case "compact_boundary": model?.ledger(id).resetSegment(); show(m)
+        case "hook_response": model?.ledger(id).interrupt()
         default: break
         }
     }
     private func streamed(_ m: Object) {
         guard string(m["parent_tool_use_id"]).isEmpty else { return }
         let event = object(m["event"]), delta = object(event["delta"])
-        guard string(event["type"]) == "content_block_delta" else { return }
+        switch string(event["type"]) {
+        case "message_start":
+            let msg = object(event["message"])
+            usageStart = (string(msg["id"]), object(msg["usage"]), m["ttft_ms"] as? Int ?? event["ttft_ms"] as? Int, msg["model"] as? String)
+            return
+        case "message_delta":
+            guard let model, let turn else { return }
+            let key = m["api_message_id"] as? String ?? usageStart?.id ?? ""
+            let first = usageStart?.id == key ? usageStart : nil
+            let final = object(event["usage"])
+            guard final["output_tokens"] != nil,
+                  var call = InspectionCall(claude: (first?.usage ?? [:]).merging(final) { $1 }, id: key,
+                                            turn: turn, stop: delta["stop_reason"] as? String, ttft: first?.ttft) else { return }
+            call.model = first?.model
+            model.recordCall(call, for: id)
+            return
+        case "content_block_delta": break
+        default: return
+        }
         let key = "\(string(m["api_message_id"]))#\(event["index"] as? Int ?? 0)"
         if let text = delta["text"] as? String { answer += text; model?.feed(id) { $0.stream(text, id: key, kind: .assistant) } }
         if let text = delta["thinking"] as? String { model?.feed(id) { $0.stream(text, id: key, kind: .thought) } }
@@ -313,14 +340,30 @@ import YmuxProtocol
         if string(m["type"]) == "assistant" {
             usedModel = string(body["model"])
             for block in blocks where string(block["type"]) == "tool_use" {
-                tools.insert(string(block["id"])); answer = ""
+                let callID = string(block["id"])
+                tools.insert(callID); answer = ""
+                if !callID.isEmpty, toolNames.count < 400 { toolNames[callID] = SessionFeed.claudeToolName(string(block["name"])) }
                 // Not in the lists until this turn's Stop, which an interrupted turn doesn't have.
                 if ["CronCreate", "CronDelete", "ScheduleWakeup"].contains(string(block["name"])), unknown.isEmpty { unknown = ["schedules changed"]; reportWork() }
                 if string(block["name"]) == "ScheduleWakeup" { wakeupPrompts.insert(string(object(block["input"])["prompt"])) }
             }
         } else {
             let ended = blocks.filter { string($0["type"]) == "tool_result" }.map { string($0["tool_use_id"]) }
+            if ended.isEmpty || blocks.contains(where: { string($0["type"]) == "text" }) {
+                model?.ledger(id).interrupt()
+                if turn != nil, !string(m["uuid"]).isEmpty, handing[string(m["uuid"])] == nil {
+                    model?.ledger(id).injection(SessionFeed.resultText(body["content"]))
+                }
+            } else {
+                for tool in ended {
+                    let name = model?.sessionFeeds[id]?.items.last(where: { $0.id == tool })?.text
+                        ?? toolNames.removeValue(forKey: tool)
+                        ?? "Tool"
+                    model?.ledger(id).tool(tool, name)
+                }
+            }
             tools.subtract(ended)
+            for tool in ended { toolNames.removeValue(forKey: tool) }
             if !ended.isEmpty, let turn { Task { await deliverMail(turn) } }
         }
     }
@@ -339,17 +382,20 @@ import YmuxProtocol
 
     private func begin(row: String, starter: String? = nil) {
         let key = UUID().uuidString
+        model?.ledger(id).begin(key)
+        if let pendingContext { model?.ledger(id).injection(pendingContext); self.pendingContext = nil }
         turn = key; interrupting = false; answer = ""; taskEnded = false
         report("event", ["kind": "started", "turnId": key, "threadId": threadID, "row": row, "pending": 0, "startedBy": starter ?? ""])
         model?.feed(id) { $0.beginTurn() }
     }
     private func end(_ m: Object) {
         guard let ended = turn else { return }
-        turn = nil; tools = []
+        turn = nil; tools = []; toolNames = [:]
         let failed = m["is_error"] as? Bool == true
         report("event", ["kind": "completed", "turnId": ended, "threadId": threadID, "answer": string(m["result"]).isEmpty ? answer : string(m["result"]),
                          "model": usedModel, "reason": failed ? "error" : string(m["stop_reason"]), "aborted": interrupting])
         interrupting = false; answer = ""
+        model?.finishCalls(id, durationMs: m["duration_ms"] as? Int)
         model?.feed(id) { $0.settle() }
         wake()
     }
@@ -381,6 +427,11 @@ import YmuxProtocol
             if value["closed"] as? Bool == true { return }
             guard let chosen = value["answer"] as? Object else { continue }
             if let answers = chosen["answers"] { answer(key, ["behavior": "allow", "updatedInput": input.merging(["answers": answers]) { $1 }, "toolUseID": call]); return }
+            model?.feed(id) { feed in
+                if let i = feed.items.lastIndex(where: { $0.id == call }) {
+                    feed.items[i].decision = FeedDecision(string(chosen["decision"]), source: "User", reason: request["decision_reason"] as? String)
+                }
+            }
             switch string(chosen["decision"]) {
             case "allow_once": answer(key, ["behavior": "allow", "updatedInput": input, "toolUseID": call])
             case "allow_similar": answer(key, ["behavior": "allow", "updatedInput": input, "updatedPermissions": suggestions, "toolUseID": call])

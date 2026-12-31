@@ -1021,6 +1021,12 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         if inFlightFeedLoads[id] != nil, change.base != nil { heldFeedChanges[id, default: []].append(change); return }
         if !liveOutput.applyRemoteFeed(change, epoch: feedEpoch) { Task { await loadSessionFeed(id) } }
     }
+    public func inspectSession(_ request: SessionInspectRequest) async throws -> SessionInspection {
+        guard hello?.supports(.sessionInspect) == true else {
+            throw YmuxError.message("Update ymux on \(config.name) to see session details.")
+        }
+        return try await client.inspectSession(request)
+    }
     public func loadSessionFeed(_ id: String) async {
         guard link == .connected, hello?.supports(.agyACP) == true else { return }
         if let existing = inFlightFeedLoads[id] {
@@ -1041,7 +1047,7 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         await task.value
     }
     public func setHeadless(_ id: String, _ headless: Bool) async throws {
-        guard hello?.supports(.sessionPanel) == true else { throw Self.unavailable("The panel") }
+        guard hello?.supports(.sessionPanel) == true else { throw Self.unavailable("Chat UI") }
         _ = try await client.setSessionPanel(id, headless)
         // What it held before isn't in the order of what comes next.
         liveOutput.clearFeed(for: id)
@@ -1050,7 +1056,7 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
     /// What this Mac can tell; the host checks the rest.
     public func headlessBlocker(_ id: String) -> String? {
         guard link == .connected else { return "\(config.name) isn't connected." }
-        guard hello?.supports(.sessionPanel) == true else { return "Update ymux on \(config.name) to use the panel for this agent." }
+        guard hello?.supports(.sessionPanel) == true else { return "Update ymux on \(config.name) to use Chat UI for this agent." }
         guard let s = view.session(id), s.provider.canUsePanel, !s.archived, !s.isHistoryOnly else { return "Choose an active Claude Code, Codex or Pi agent." }
         if s.provider == .codex { return nil }
         return s.activeTurn != nil ? "It's working; wait for it to finish." : view.isHeldUp(id) ? "Answer its open request first." : nil

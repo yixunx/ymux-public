@@ -170,6 +170,7 @@ public struct HostCaller: Sendable, Equatable {
         case appState(HostAPI.AppRef), appSetState(HostAPI.AppSetState), appReload(HostAPI.AppReload)
         case restartInfo, restart(HostAPI.Restart)
         case sessionPrompt(HostAPI.SessionPrompt)
+        case sessionInspect(SessionInspectRequest)
         case sessionFeed(HostAPI.SessionFeedRequest), sessionInterrupt(HostAPI.SessionInterruptRequest), sessionSetPanel(HostAPI.SessionPanel), sessionTimeline(HostAPI.SessionTimelineRequest)
         case triggers, decideTrigger(HostAPI.TriggerDecision), runTriggerOnce(HostAPI.TriggerRunOnce)
         // Version 2.
@@ -191,7 +192,7 @@ public struct HostCaller: Sendable, Equatable {
         var onlyReads: Bool {
             switch self {
             case .hello, .subscribe, .goalsList, .goalGet, .discussion, .projects, .models, .attachment, .scheduledGoals, .runningAgents, .triggers,
-                 .manager, .managerList, .managerDiscussion, .managerAttachment, .appState, .restartInfo, .workspace, .reviewAvailability, .sessionFeed, .sessionTimeline: true
+                 .manager, .managerList, .managerDiscussion, .managerAttachment, .appState, .restartInfo, .workspace, .reviewAvailability, .sessionFeed, .sessionInspect, .sessionTimeline: true
             default: false
             }
         }
@@ -265,6 +266,7 @@ public struct HostCaller: Sendable, Equatable {
             case .hostRestartInfo: request = .restartInfo
             case .hostRestart: request = .restart(try params(HostAPI.Restart.self))
             case .sessionPrompt: request = .sessionPrompt(try params(HostAPI.SessionPrompt.self))
+            case .sessionInspect: request = .sessionInspect(try params(SessionInspectRequest.self))
             case .sessionFeed: request = .sessionFeed(try params(HostAPI.SessionFeedRequest.self))
             case .sessionInterrupt: request = .sessionInterrupt(try params(HostAPI.SessionInterruptRequest.self))
             case .sessionSetPanel: request = .sessionSetPanel(try params(HostAPI.SessionPanel.self))
@@ -338,6 +340,9 @@ public struct HostCaller: Sendable, Equatable {
         case .reviewAvailability(let query):
             return HostAPI.ReviewAvailability(available: model.reviewGuide(query.guideID) != nil)
         case .workspace: return workspaceFeed.workspace()
+        case .sessionInspect(let p):
+            guard caller.kind == .human else { throw HostAPI.Failure(.forbidden, "Only the user can inspect instructions.") }
+            return try await model.inspectSession(p)
         case .sessionFeed(let p): return try await sessionFeed(p, outbox: outbox)
         case .sessionTimeline(let p): return try await sessionTimeline(p)
         case .sessionInterrupt(let p): return try await sessionInterrupt(p)
@@ -466,8 +471,8 @@ public struct HostCaller: Sendable, Equatable {
     private func attachTerminal(_ p: HostAPI.TerminalAttach, outbox: HostOutbox) async throws -> HostAPI.TerminalAttached {
         guard let backend = ptyBackend else { throw HostAPI.Failure(.rejected, "This host shows its agents' terminals in its own window") }
         guard let session = model.state.sessions.first(where: { $0.id == p.sessionID && !$0.archived }) else { throw HostAPI.Failure(.notFound, "No such agent") }
-        if session.provider == .agy { throw HostAPI.Failure(.rejected, "Antigravity uses the native session feed instead of a remote PTY terminal.") }
-        if session.usesNativeFeed { throw HostAPI.Failure(.rejected, "This agent runs without a terminal. Update ymux on your Mac to see its conversation.") }
+        if session.provider == .agy { throw HostAPI.Failure(.rejected, "Antigravity uses Chat UI and has no remote terminal to attach.") }
+        if session.usesNativeFeed { throw HostAPI.Failure(.rejected, "This agent uses Chat UI. Update ymux on your Mac to see its conversation.") }
         if session.provider == .pi, !features.contains(HostAPI.Feature.piHarness.rawValue) { throw HostAPI.Failure(.rejected, "Update this host to attach Pi terminals.") }
         guard (2...1000).contains(p.columns), (2...1000).contains(p.rows) else { throw HostAPI.Failure(.badRequest, "A terminal is 2 to 1000 columns and rows") }
         if backend.process(session.id) == nil {
@@ -1086,7 +1091,9 @@ public struct HostCaller: Sendable, Equatable {
         workspaceFeed.followFeeds()
         await loadFeed(session)
         if p.changes == true { workspaceFeed.readsChanges(outbox, of: session.id) }
-        return workspaceFeed.feedLog.whole(session.id, model.liveOutput.feedState(for: session.id))
+        var answer = workspaceFeed.feedLog.whole(session.id, model.liveOutput.feedState(for: session.id))
+        answer.meter = model.liveOutput.meterChannel(for: session.id).value
+        return answer
     }
     private func loadFeed(_ session: Session) async {
         if session.provider == .agy, model.view.attachesTerminalWhenShown(session), model.canStartWork(provider: .agy) {
@@ -1095,7 +1102,7 @@ public struct HostCaller: Sendable, Equatable {
         // Its history is read once; from then on the feed follows the agent.
         if session.provider != .agy, session.usesNativeFeed { await model.loadSessionFeed(session.id) }
     }
-    /// The phone's view of an agent in the panel (`session.timeline`). It asks again as soon as it has an answer, so a
+    /// The phone's view of an agent using Chat UI (`session.timeline`). It asks again as soon as it has an answer, so a
     /// slow connection gets fewer, larger steps instead of a queue.
     private func sessionTimeline(_ p: HostAPI.SessionTimelineRequest) async throws -> HostAPI.SessionFeedSnapshot {
         guard let goal = model.state.goals?.first(where: { $0.id == p.goalID }) else { throw HostAPI.Failure(.notFound, "No goal \(p.goalID)") }
@@ -1129,7 +1136,7 @@ public struct HostCaller: Sendable, Equatable {
         return HostAPI.CommandResult(outcome: "interrupted", duplicate: false)
     }
 
-    /// The Mac's switch between an agent's terminal and the panel (`session.setPanel`).
+    /// The Mac's switch between an agent's terminal and Chat UI (`session.setPanel`).
     private func sessionSetPanel(_ p: HostAPI.SessionPanel) async throws -> HostAPI.CommandResult {
         _ = try requestID(p.requestID)
         guard let session = model.state.sessions.first(where: { $0.id == p.sessionID && !$0.archived }) else { throw HostAPI.Failure(.notFound, "No such agent") }

@@ -42,6 +42,18 @@ YMUX_NO_PHONE=1 swift build                        # only the Swift build; swift
 
 `YMUX_NO_PHONE=1` in the environment does what `--no-phone` does for `dev.sh` and `build`. `install.sh` always builds and installs the full app, with phone access, as does `release.sh` on this Mac. Package.swift reads it: without it, the app and `ymux-probe` link the phone modules and are compiled with `YMUX_PHONE`, which only `Sources/YmuxMain/PhoneExtension.swift` and `ymux-probe`'s `--phone-fixture` line test. Only the small YmuxMain module and the probe differ, so both variants share a build folder and switching between them takes seconds. Release builds have their own, `.build/ship`. A build checks its executable and fails if a build without phone access contains the YmuxPhone module, or one with it doesn't. `ymux --version` ends with "no phone" (Info.plist `YmuxVariant`); **About ymux** doesn't mention it (#457). `scripts/verify.sh` builds this variant as well. Every release publishes it as `ymux-macos-arm64.zip`, the name releases always used, and the full app as `ymux-full-macos-arm64.zip` (below).
 
+## macOS release symbols
+
+For both release variants, `distribute.py` saves a flat dSYM with `dsymutil --flat`, runs `strip -x` on the app’s copy of the executable, then checks the Mach-O UUID, Breakpad’s `_catch_exception_raise` export (#196) and the phone variant before signing. The SwiftPM build product, Dev and Preview keep their local symbols.
+
+These flat dSYM files use the default `.dwarf` suffix because `atos` expects a directory for `.dSYM`. The build Mac keeps the latest ten distinct UUIDs per variant in `dist/ymux-debug/<UUID>.dwarf` (full) and `dist/nophone/ymux-debug/<UUID>.dwarf` (without phone access). Rebuilding the same UUID replaces its file. These files stay outside the apps, ZIPs and GitHub release assets.
+
+Match the ymux image UUID in the crash report with `xcrun dwarfdump --uuid <file>`. To resolve a frame, use the image’s load address and the frame’s runtime address (load address plus image offset).
+
+```sh
+xcrun atos -arch arm64 -o "dist/ymux-debug/$UUID.dwarf" -l "$LOAD_ADDRESS" "$FRAME_ADDRESS"
+```
+
 ## Linux build and tests
 
 YmuxCore and YmuxProtocol must build and pass their tests on Linux too (docs/architecture.md, "Module layout and portability"). With Docker Desktop running:
@@ -285,13 +297,13 @@ Approvals and questions: `AgentRequestCardTests` (each request's options and res
 
 Run `scripts/linux-test.sh --filter 'AgyACPTests|AgyRemoteTests'` to exercise direct stdio ACP, per-session HTTP MCP, native approvals, feed streaming, and remote host calls against a stand-in ACP executable on Linux. On macOS, run `swift test --filter 'AgyACPTests|AgyRemoteTests'`. For a live check, use isolated data and settings paths against `agy` (`gemini-helium-low`) and clean up created conversations with `agy conversations clean --yes <id>`.
 
-Agents in the panel: `HeadlessDriverTests` (Claude Code and Pi as stand-ins that speak their protocols), `HeadlessRequestTests`, `PanelFeedTests` and `AgentFeedPresentationTests` cover it without a CLI. With real CLIs, the cheapest models and folders of their own under `/private/tmp`:
+`HeadlessDriverTests` (stand-ins for the Claude Code and Pi protocols), `HeadlessRequestTests`, `PanelFeedTests` and `AgentFeedPresentationTests` cover **Chat UI** without a CLI. The following probes use real CLIs, the cheapest models and their own folders under `/private/tmp`.
 
-- `ymux-probe --session-feed codex|claude|pi OUT` runs one agent in the panel: an edit, commands, an approval, a message during a turn, Stop, a tool of ymux's, a switch to the terminal and back, and a restart. `OUT` gets the feeds as JSON.
+- `ymux-probe --session-feed codex|claude|pi OUT` runs one agent in Chat UI and checks an edit, commands, an approval, a message during a turn, Stop, a tool of ymux's, a switch to the terminal and back, and a restart. `OUT` gets the feeds as JSON.
 - `ymux-probe --headless-requests claude|pi` checks the folder-trust card and Pi's dialogs. The first saves the trust of its throwaway folder in your `~/.claude.json`.
 - `ymux-probe --panel-host DIR codex claude pi` is a host with a real agent of each kind in its terminal, on `DIR/host.sock` until `DIR/stop` exists; `--remote-panel DIR <kind> [--switches N]` is the Mac and a phone at its other end. `DIR/mac` is a data folder for ymux Dev that has this host. Unlike ymuxd, it doesn't mark folders trusted in your settings.
-- `ymux-probe --session-feed-fixture DIR` writes Dev data (`DIR/data`) with one goal and a Claude Code, a Codex and a Pi agent in the panel, each after a real turn.
-- For screenshots, run signed Dev on either with `YMUX_CAPTURE_PAST_SESSIONS=1` and write commands to `<out>/cmd` ("Past sessions" below): `goal <title>`, `agent <title>`, `prompt <title>|<text>`, `until idle|done|card|tool <title>` (`done` allows what it asks on the way), `allow <title>`, `mode panel|terminal <title>`, `settings models`, `shot-settings <name>`. They find agents on remote hosts too.
+- `ymux-probe --session-feed-fixture DIR` writes Dev data (`DIR/data`) with one goal and a Claude Code, a Codex and a Pi agent using Chat UI, each after a real turn.
+- For screenshots, run signed Dev on either with `YMUX_CAPTURE_PAST_SESSIONS=1` and write commands to `<out>/cmd` ("Past sessions" below): `goal <title>`, `agent <title>`, `prompt <title>|<text>`, `until idle|done|card|tool <title>` (`done` allows what it asks on the way), `allow <title>`, `mode panel|terminal <title>`, `settings models`, `shot-settings <name>`. The capture command uses `panel` for Chat UI. It finds agents on remote hosts too.
 
 `ymux-probe --headless-pi --root <isolated-run-dir> --pi <absolute-pi-executable>` runs a real PTY worker on macOS or Linux, discovers pi models, calls a ymux tool and checks completion. Set `PI_CODING_AGENT_DIR` to an isolated folder and provide credentials through the login shell or pi auth. It uses `moonshotai/kimi-k2.6` with thinking off and an inert parent fixture; it does not prove an LLM manager started the worker. Run again with `--restart` and the same root/executable/state directory to check the same session and remembered answer. This probe is Mac-only; `ymuxd` pi execution is deliberately disabled. Neither the probe nor the app installs pi globally.
 

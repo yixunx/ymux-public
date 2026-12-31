@@ -195,11 +195,12 @@ public extension WorkspaceDiscussionActions {
     func send(_ id: String, text: String, caller: String, expectedRevision: Int?, title: String?) async throws
     func steer(_ id: String, text: String) async throws
     @discardableResult func promptSession(_ id: String, text: String, steers: Bool) async throws -> HostAPI.SessionPromptOutcome
+    func inspectSession(_ request: SessionInspectRequest) async throws -> SessionInspection
     func loadSessionFeed(_ id: String) async
     func fullToolOutput(sessionID: String, itemID: String) -> String?
     func fullToolOutputEntry(sessionID: String, itemID: String) -> (text: String, isComplete: Bool)?
     func openInNativeTUI(_ id: String) async throws
-    /// Moves an idle agent between its terminal and the panel, and why it can't now.
+    /// Switches between Terminal and Chat UI, or explains why the switch is blocked.
     func setHeadless(_ id: String, _ headless: Bool) async throws
     func headlessBlocker(_ id: String) -> String?
     func canArchiveSettledSession(_ s: Session) -> Bool

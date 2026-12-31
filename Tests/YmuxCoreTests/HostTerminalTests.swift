@@ -85,9 +85,12 @@ import XCTest
         let s = try await fixture()
         defer { s.backend.stopAll() }
         s.c.state.sessions[0].modelChoice = ModelChoice(provider: .agy, model: "helium", effort: "low")
+        XCTAssertThrowsError(try s.c.embeddedTerminalCommand(s.session.id)) { error in
+            XCTAssertEqual(error.localizedDescription, "Antigravity uses Chat UI. Use Open in Antigravity TUI from the session menu when idle.")
+        }
         let client = try await connect(s.service)
         do { _ = try await client.attachTerminal(sessionID: s.session.id, columns: 100, rows: 30); XCTFail() }
-        catch { XCTAssertTrue(error.localizedDescription.contains("native session feed"), error.localizedDescription) }
+        catch { XCTAssertTrue(error.localizedDescription.contains("Antigravity uses Chat UI"), error.localizedDescription) }
     }
 
     func testAttachingAtTheSameSizeStillRedraws() async throws {

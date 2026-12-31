@@ -156,16 +156,19 @@ struct AgentMark: View {
 /// Provider glyph and model in a quiet monochrome chip. Provider never borrows a status color.
 struct ModelChip: View {
     let session: Session
+    var showsProvider = true
     @Environment(\.workspaceTheme) private var theme
     var body: some View {
         let choice = session.modelChoice
         HStack(spacing: 4) {
-            Image(systemName: session.provider.symbol).font(.system(size: 9, weight: .semibold))
+            if showsProvider { HarnessGlyph(provider: session.provider).frame(width: 12, height: 12) }
             Text(choice.map { $0.model + ($0.effort.isEmpty ? "" : " · " + $0.effort) } ?? "Codex default").lineLimit(1)
         }
         .font(.caption).foregroundStyle(.secondary)
         .padding(.horizontal, 6).padding(.vertical, 2)
         .background(.quaternary.opacity(theme.chipFillOpacity), in: Capsule())
         .help(choice?.label ?? "Codex · provider default")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(choice?.label ?? "Codex · provider default")
     }
 }

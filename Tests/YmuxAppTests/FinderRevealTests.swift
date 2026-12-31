@@ -117,13 +117,22 @@ final class FinderRevealTests: XCTestCase {
     @MainActor func testNativeFeedHitRequiresALocalLinkUnderThePointer() throws {
         let view = FeedProseTextView.SizedProseTextView(usingTextLayoutManager: false)
         view.frame = NSRect(x: 0, y: 0, width: 320, height: 100)
-        let text = NSMutableAttributedString(string: "Doc other")
-        text.addAttribute(.link, value: file!, range: NSRange(location: 0, length: 3))
+        let markdown = "[`Doc`](\(file.absoluteString)) other"
+        guard case .prose(let text) = FeedMarkdownCache.shared.renderFixture(
+            for: markdown, fontSize: 16, theme: .graphite, highlightQuery: "Doc"
+        ).segments.first else { return XCTFail("Missing linked inline code") }
+        XCTAssertEqual(text.string, "Doc other")
+        view.textContainer?.replaceLayoutManager(FeedProseLayoutManager())
         view.textStorage?.setAttributedString(text)
         let layout = try XCTUnwrap(view.layoutManager), container = try XCTUnwrap(view.textContainer)
         layout.ensureLayout(for: container)
         let glyph = layout.boundingRect(forGlyphRange: NSRange(location: 1, length: 1), in: container)
         let point = NSPoint(x: glyph.midX + view.textContainerOrigin.x, y: glyph.midY + view.textContainerOrigin.y)
+        let link = try XCTUnwrap(text.attribute(.link, at: 1, effectiveRange: nil) as? URL)
+        var opened: URL?
+        let coordinator = FeedProseTextView.Coordinator { opened = $0 }
+        XCTAssertTrue(coordinator.textView(view, clickedOnLink: link, at: 1))
+        XCTAssertEqual(opened, file)
         XCTAssertEqual(view.revealTarget(at: point), file)
         XCTAssertNil(view.revealTarget(at: NSPoint(x: 300, y: point.y)))
         view.remote = true

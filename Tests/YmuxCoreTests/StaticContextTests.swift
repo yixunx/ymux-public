@@ -165,6 +165,7 @@ import YmuxProtocol
             XCTAssertTrue(lead.contains(rule), rule)
         }
         XCTAssertTrue(manager.contains("Goals run on this host unless the user names a remote host"))
+        XCTAssertTrue(manager.contains("reply with exactly \"Nothing new.\""))
         for detail in ["revision_note on each step", "Once they approve or answer", "new_project_requested"] { XCTAssertFalse(lead.contains(detail), detail) }
     }
 

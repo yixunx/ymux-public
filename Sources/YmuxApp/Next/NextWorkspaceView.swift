@@ -140,7 +140,8 @@ struct NextWorkspaceView: View {
     @State private var obsidian = ObsidianWorkspaceSync()
     /// The page's agent, or the goal manager beside the page (#398). Any move to another page, or
     /// to another Inbox item, brings the page's agent back.
-    @State private var agentPanelMode = AgentPanelMode.agent
+    @State private var panelSelection = AgentPanelSelection()
+    private var agentPanelMode: AgentPanelMode { panelSelection.mode }
     /// New goal is a sidebar destination like any other, so it's highlighted while open (#129).
     private var composing: Bool { destination == .newGoal }
     /// The agent panel: its own header in the title bar strip, then the inspector.
@@ -159,14 +160,17 @@ struct NextWorkspaceView: View {
                 if agentPanelMode != .agent {
                     AgentPanelModeBar(mode: agentPanelMode, agentName: pageAgentName, offersNewGoal: inboxItemOnPage) { mode in
                         switch mode {
-                        case .agent: agentPanelMode = .agent
+                        case .agent: panelSelection.select(.agent)
                         case .goalManager: commands.send(.goalManagerPanel)
                         case .newGoal: openNewGoalPanel()
+                        case .app: break
                         }
                     }
                 }
                 Group {
                     switch agentPanelMode {
+                    case .app(let controller):
+                        InlineAppPanel(controller: controller).id(ObjectIdentifier(controller))
                     // This Mac's goal manager, whatever host the page is on.
                     case .goalManager:
                         if let manager = model.view.goalManager(panelManagerID) ?? model.view.topManager {
@@ -287,6 +291,7 @@ struct NextWorkspaceView: View {
                              scopes: inboxScopes, selectScope: selectInboxScope)
                 } }
                 .environment(\.inboxHidden, inboxHidden)
+                .environment(\.agentPanelSelection, panelSelection)
                 .frame(minWidth: WorkspaceLayout.detailMinWidth, maxWidth: .infinity, maxHeight: .infinity)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
                 .background(theme.backgroundColor)
@@ -299,7 +304,8 @@ struct NextWorkspaceView: View {
                     // The hosted window merges inspector toolbar items into the main toolbar, so the
                     // panel draws its own header in the title bar strip above it, like the sidebar's toggle.
                     inspectorPanel
-                    .background(theme.backgroundColor)
+                    .modifier(AgentPanelAppearance(model: agentPanelMode == .agent ? pageModel : model,
+                                                   mode: agentPanelMode, managerID: panelManagerID, theme: theme))
                     .savesWidth(WorkspaceLayout.inspectorKey, min: 300)
                     .inspectorColumnWidth(min: 300, ideal: inspectorWidth, max: max(300, width))
                 }
@@ -318,14 +324,14 @@ struct NextWorkspaceView: View {
             recordCurrentPlace()
             inbox.openCurrent = {
                 // Each item opens with its own agent in the panel (#398).
-                agentPanelMode = .agent
+                panelSelection.select(.agent)
                 if let item = inbox.current { showInboxItem(item) }
                 showInboxPage()
                 inbox.session?.opened()
                 recordCurrentPlace()
             }
             commands.keyboard.escape = {
-                if agentPanelMode != .agent { agentPanelMode = .agent; return true }
+                if agentPanelMode != .agent { panelSelection.select(.agent); return true }
                 if inbox.active { exitInbox(); return true }
                 // Back to the list from a past conversation (#479).
                 if conversationTab == .pastSessions, let past = pastSessions(on: destination), past.reading != nil { past.reading = nil; return true }
@@ -336,6 +342,7 @@ struct NextWorkspaceView: View {
         }
         .onDisappear {
             if inbox.active { exitInbox() }
+            panelSelection.dismissApp()
             inbox.openCurrent = nil
             commands.keyboard.escape = nil
             commands.keyboard.revealsReply = nil
@@ -345,7 +352,11 @@ struct NextWorkspaceView: View {
             if case .goal(let id) = destination { goalTabs.shown(id, tab: value.rawValue) }
             recordCurrentPlace()
         }
+        .onChange(of: agentPanelMode) { _, mode in
+            if mode.app != nil { showAgentPanel() }
+        }
         .onChange(of: showInspector) { _, value in
+            if !value { panelSelection.dismissApp() }
             commands.inspectorShown = value
             // The panel shown or hidden on a review is for that review only (#318).
             if !Self.isReview(destination) { saveInspectorPreference(value) }
@@ -372,7 +383,7 @@ struct NextWorkspaceView: View {
         .onChange(of: destination) { old, value in
             if let request = discussionReveal, value != .goal(request.goalID) { discussionReveal = nil }
             PerfMarks.mark("destination")
-            agentPanelMode = .agent
+            panelSelection.select(.agent)
             pendingSelection?.cancel(); pendingSelection = nil
             let restored = restoringInboxOrigin
             restoringInboxOrigin = false
@@ -822,7 +833,7 @@ struct NextWorkspaceView: View {
     }
 
     private func saveInspectorPreference(_ value: Bool) {
-        if workspace.isPrimary { UserDefaults.standard.set(value, forKey: "nextInspector") }
+        if workspace.isPrimary, WorkspaceLayout.enabled { UserDefaults.standard.set(value, forKey: "nextInspector") }
     }
 
     /// Shows the agent panel, and keeps it shown on the page it's on, even one
@@ -1083,12 +1094,12 @@ struct NextWorkspaceView: View {
             renamingManager = id
         case .managerInPanel(let id):
             selectPanelManager(id)
-            agentPanelMode = .goalManager
+            panelSelection.select(.goalManager)
             showAgentPanel()
         case .goalManagerPanel:
             guard let manager = model.view.recentManager else { commands.createRole = "manager"; return }
             selectPanelManager(manager.id)
-            agentPanelMode = .goalManager
+            panelSelection.select(.goalManager)
             showAgentPanel()
         case .askAside:
             guard let goal, goal.status != "done", !pageModel.view.isRemote else { return }
@@ -1194,7 +1205,7 @@ struct NextWorkspaceView: View {
             do { newGoalNote = try local.ui.startNewGoal(besideGoal: goalID, projectIDs: host.view.goalProjectIDs(goal), on: host) }
             catch { model.ui.errorMessage = error.localizedDescription; return }
         } else if inbox.current?.id != detachedFor { newGoalNote = nil }
-        agentPanelMode = .newGoal
+        panelSelection.select(.newGoal)
         showAgentPanel()
     }
     private func detachSideGoal() {
@@ -1204,7 +1215,7 @@ struct NextWorkspaceView: View {
     }
     /// Made from the panel: the item stays, the panel shows its agent again, and the block under the card says so.
     private func panelCreated(_ goal: Goal) {
-        agentPanelMode = .agent
+        panelSelection.select(.agent)
         detachedFor = nil
         if let item = inbox.current { inbox.created = .init(goalID: goal.id, title: goal.title, side: goal.spunOffFrom != nil, itemID: item.id) }
     }
@@ -3074,7 +3085,11 @@ extension NextWorkspaceView {
             return
         }
         if ProcessInfo.processInfo.environment["YMUX_CAPTURE_INLINE_APPS"] != nil {
-            await InlineAppCapture.run(model, out: out) { destination = $0; if case .goal = $0 { tab = .discussion } }; return
+            await InlineAppCapture.run(model, out: out, collapse: { showInspector = false }, escape: { _ = commands.keyboard.escape?() }) {
+                destination = $0
+                if case .goal = $0 { tab = .discussion }
+            }
+            return
         }
         let goals = model.view.state.goals ?? []
         if ProcessInfo.processInfo.environment["YMUX_CAPTURE_MANAGER_INBOX"] == "1" {

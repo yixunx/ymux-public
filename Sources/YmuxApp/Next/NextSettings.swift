@@ -211,6 +211,7 @@ struct SettingsPage: Identifiable {
     private static let models = SettingsPage(tab: .models, title: "Models", symbol: "cpu.fill", tint: .purple, keywords: "providers codex claude pi antigravity", entries: [
         .init("Default model and effort", "reasoning", anchor: "defaultModel"),
         .init("Allowed models and efforts", "enable disable reasoning providers codex claude pi antigravity", anchor: "allowedModels"),
+        .init("Terminal or Chat UI for new agents", "open in default panel codex claude code pi", anchor: "agentInterface"),
         .init("Refresh capabilities", "reload catalog models", anchor: "allowedModels"),
     ])
     private static let remoteHosts = SettingsPage(tab: .remoteHosts, title: "Remote Hosts", symbol: "server.rack", tint: .teal, keywords: "server ssh coder linux", entries: [
@@ -282,6 +283,7 @@ enum SettingsSearch {
 
     func open(_ tab: SettingsTab, anchor: String? = nil, shortcuts: String? = nil) {
         if let shortcuts { shortcutSearch = shortcuts }
+        if tab == .models, anchor == "agentInterface", !modelProvider.canUsePanel { modelProvider = .codex }
         if self.tab != tab { self.tab = tab }
         jump = anchor.map { Jump(anchor: $0, count: (jump?.count ?? 0) + 1) }
     }

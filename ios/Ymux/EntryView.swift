@@ -148,6 +148,8 @@ struct EntryView: View {
     /// For the entry's images; without them, an image shows as its name.
     var model: AppModel? = nil
     var goalID = ""
+    /// Only goal discussions have message links. Manager entries share this view.
+    var goalTitle: String? = nil
     /// The goal's lead session, whose posts read "Lead agent".
     var leadID: String? = nil
     /// The name of every agent post, where only one agent writes (the goal manager).
@@ -157,13 +159,14 @@ struct EntryView: View {
     var openChoices: [String: ActionChoices] = [:]
     var actionReplies: [String: String] = [:]
     var onChoiceSend: ((String) -> Void)? = nil
+    @State private var copied = false
     @ScaledMetric(relativeTo: .subheadline) private var avatarSize: CGFloat = EntrySeparation.avatarSize
 
     private var name: String { EntrySeparation.name(entry, leadID: leadID, agentName: agentName) }
     private var mine: Bool { entry.authorID == "human" }
 
     var body: some View {
-        if EntrySeparation.isSystemLine(entry) { systemLine }
+        if EntrySeparation.isSystemLine(entry) { withCopyLink(systemLine) }
         else if entry.kind == "description" { description }
         else if mine { message.padding(.vertical, 16).modifier(YourBand()) }
         else { message.padding(.vertical, 16) }
@@ -187,7 +190,7 @@ struct EntryView: View {
     private var description: some View {
         let edited = entry.editedAt.map { " · Edited " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
         return VStack(alignment: .leading, spacing: 6) {
-            Text("Goal · " + time + edited).font(.caption.weight(.semibold)).textCase(.uppercase).foregroundStyle(.secondary)
+            withCopyLink(Text("Goal · " + time + edited).font(.caption.weight(.semibold)).textCase(.uppercase).foregroundStyle(.secondary))
             DiscussionText(markdown: entry.markdown, goalID: goalID, model: model)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -198,7 +201,7 @@ struct EntryView: View {
 
     private var message: some View {
         VStack(alignment: .leading, spacing: 8) {
-            header
+            withCopyLink(header)
             if quiet {
                 Text("Update · in response to: " + (entry.quotedAction ?? "ymux")).font(.caption).foregroundStyle(.secondary)
             } else if let quoted = entry.quotedAction {
@@ -244,6 +247,32 @@ struct EntryView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("entryHeader")
+    }
+
+    /// Keep the link action beside the metadata so long presses in the body always select text (#538).
+    @ViewBuilder private func withCopyLink(_ metadata: some View) -> some View {
+        if let goalTitle, entry.deletedAt == nil {
+            HStack(spacing: 4) {
+                metadata
+                Spacer(minLength: 0)
+                Button {
+                    UIPasteboard.general.string = GoalReference.markdownLink(title: goalTitle, id: goalID, entryID: entry.id)
+                    copied = true
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "link")
+                        .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                        .frame(width: 32).padding(.vertical, 6).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).padding(.vertical, -6)
+                .accessibilityLabel(copied ? "Link copied" : "Copy Link")
+                .accessibilityIdentifier("copyMessageLink-\(entry.id)")
+                .task(id: copied) {
+                    guard copied else { return }
+                    try? await Task.sleep(for: .seconds(1.5))
+                    copied = false
+                }
+            }
+        } else { metadata }
     }
 
     private var time: String { entry.createdAt.formatted(date: .abbreviated, time: .shortened) }

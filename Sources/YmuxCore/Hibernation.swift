@@ -121,7 +121,7 @@ enum KnownPermissionMode: Equatable {
 enum HibernationPolicy {
     static let idleTime: TimeInterval = 15 * 60
     /// What Hibernate Now waits for instead: Claude Code can still start a turn right after one.
-    static let manualIdleTime: TimeInterval = Coordinator.freshLeadQuietPeriod
+    static let manualIdleTime: TimeInterval = 10
     static let soonestCheck: TimeInterval = 5 * 60
     /// Claude Code deletes conversations not written for 30 days (`cleanupPeriodDays`).
     static let latestCheck: TimeInterval = 14 * 86400

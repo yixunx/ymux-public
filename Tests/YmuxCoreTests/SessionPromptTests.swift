@@ -140,6 +140,8 @@ final class SessionPromptTests: XCTestCase {
         XCTAssertEqual(pi.requests.first { $0.0 == "ready" }?.1["features"] as? [String], ["verbatim"])
         pi.context.setObject(Self.text, forKeyedSubscript: "phoneText" as NSString)
         pi.poll("{id: 'v1', operation: 'verbatim', text: phoneText, context: 'ymux context', human: true}")
+        pi.context.evaluateScript("handlers.input({source: 'extension', text: phoneText}, ctx)")
+        XCTAssertFalse(pi.requests.contains { $0.0 == "prompt" }, "Pi only reports interactive input to the terminal prompt handler")
         let first = try XCTUnwrap(pi.sent.first)
         XCTAssertEqual(Data(string(first["text"]).utf8), Data(Self.text.utf8), "byte for byte")
         XCTAssertTrue(first["options"] is NSNull, "idle: a new turn, no delivery mode")
@@ -215,6 +217,82 @@ final class SessionPromptTests: XCTestCase {
         do { _ = try await c.promptSession(lead.id, text: " \n\t "); XCTFail("nothing to send") } catch { XCTAssertEqual(error.localizedDescription, "Type something to send") }
     }
 
+    @MainActor private func checkDiscussion(_ c: Coordinator, quickChat: Bool, messages: [String], file: StaticString = #filePath, line: UInt = #line) {
+        let entries = quickChat ? c.quickChatDiscussion : c.managerDiscussion
+        XCTAssertEqual(entries.map(\.body), messages, file: file, line: line)
+        XCTAssertEqual(entries.map(\.kind), ["reply", "reply", "message"], file: file, line: line)
+        XCTAssertTrue((quickChat ? c.managerDiscussion : c.quickChatDiscussion).isEmpty, file: file, line: line)
+    }
+
+    @MainActor func testTerminalDiscussionPromptPrecedesFastRepliesAndSkipsCommands() async throws {
+        for quickChat in [false, true] {
+            try await checkTerminalDiscussion(.pi, quickChat: quickChat)
+            try await checkTerminalDiscussion(.claude, quickChat: quickChat)
+        }
+    }
+
+    @MainActor private func checkTerminalDiscussion(_ provider: AgentProvider, quickChat: Bool) async throws {
+        let (c, root, agent) = try await claudeFixture(features: ["verbatim"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        c.state.settings.piExecutable = "/usr/bin/true"
+        c.state.sessions[0].modelChoice = ModelChoice(provider: provider, model: "a/b", effort: "low")
+        c.state.goals = []
+        c.state.sessions[0].coordinatorGoalID = nil
+        c.state.sessions[0].manager = !quickChat
+        c.state.sessions[0].standalone = quickChat
+        c.state.sessions[0].quickChat = quickChat
+        let id = agent.id, thread = agent.threadID
+        let heartbeat = beat(c, id); defer { heartbeat.cancel() }
+        func submit(_ text: String, result: Object, complete: Bool = false) async throws {
+            let sending = Task { @MainActor in try await c.promptSession(id, text: text) }
+            let sent = try await command(c, id)
+            XCTAssertEqual(string(sent["operation"]), "verbatim")
+            XCTAssertEqual(string(sent["text"]), text)
+            if provider == .claude {
+                // Even if a plugin-origin prompt is echoed, it's not terminal input.
+                _ = try await c.terminalCLIRequest(id, operation: "prompt", body: ["binding": "binding", "threadId": thread, "text": text, "origin": ["kind": "plugin", "asUser": true] as Object])
+            }
+            if complete {
+                c.client.onNotification?("turn/completed", ["threadId": thread, "turn": ["id": "run", "status": "completed", "items": [["type": "agentMessage", "text": "Done"]]]])
+            }
+            _ = try await c.terminalCLIRequest(id, operation: "ack", body: ["id": string(sent["id"]), "binding": "binding", "result": result])
+            _ = try await sending.value
+        }
+        try await submit("Start", result: ["turn": ["id": "run"]])
+        c.client.onNotification?("turn/started", ["threadId": thread, "turn": ["id": "run"]])
+        try await submit("More", result: ["steered": true], complete: true)
+        try await submit(" /compact", result: [:])
+        checkDiscussion(c, quickChat: quickChat, messages: ["Start", "More", "Done"])
+    }
+
+    @MainActor func testCodexDiscussionPromptRecordsStartAndSteerButNotCommandsOrRefusals() async throws {
+        for quickChat in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let c = try Coordinator(directory: root)
+            defer { c.client.disconnect(); try? FileManager.default.removeItem(at: root) }
+            let server = try WebSocketFixture(refusesTurns: 1); defer { withExtendedLifetime(server) {} }
+            try await c.client.connect(endpoint: server.endpoint, token: "test")
+            var manager = Session(projectID: "meta", title: "Manager", workspace: root.path, manager: !quickChat)
+            manager.standalone = quickChat; manager.quickChat = quickChat
+            manager.threadID = "thread"; manager.activity = "Idle"
+            c.state.sessions = [manager]
+            let id = manager.id
+            let path = try XCTUnwrap(c.discussionPath(id))
+            c.noteDiscussionTurn(id, caller: "inbox")
+            do { _ = try await c.promptSession(id, text: "Rejected"); XCTFail("refused") } catch is NothingDelivered {}
+            _ = try await c.promptSession(id, text: " /clear")
+            XCTAssertEqual(c.state[keyPath: path]?.turnTrigger, "New messages in its inbox")
+            _ = try await c.promptSession(id, text: "First")
+            c.client.onNotification?("turn/started", ["threadId": "thread", "turn": ["id": "run"]])
+            c.noteDiscussionTurn(id, caller: "inbox")
+            do { _ = try await c.promptSession(id, text: "Blocked", steers: false); XCTFail("busy") } catch is SessionTurnRunning {}
+            XCTAssertNotNil(c.state[keyPath: path]?.turnTrigger)
+            _ = try await c.promptSession(id, text: "More")
+            c.client.onNotification?("turn/completed", ["threadId": "thread", "turn": ["id": "run", "status": "completed", "items": [["type": "agentMessage", "text": "Done"]]]])
+            checkDiscussion(c, quickChat: quickChat, messages: ["First", "More", "Done"])
+        }
+    }
+
     /// A plugin from before #396 would add ymux's text, so ymux refuses, saying how to fix it.
     @MainActor func testAnOlderPluginIsRefusedWithWhatToDo() async throws {
         let (c, root, lead) = try await claudeFixture(features: ["quiesce", "cronList", "commands", "emptyPromptBox"])
@@ -260,5 +338,13 @@ final class SessionPromptTests: XCTestCase {
         XCTAssertFalse(c.threadHoldsPolicy(c.state.sessions[0]), "Its policy is still sent with ymux's next message")
         XCTAssertEqual(c.state.sessions[0].handoffContext, "a handoff ymux would send")
         XCTAssertTrue(c.state.receipts.isEmpty)
+        var worker = Session(projectID: "meta", title: "Worker", workspace: root.path)
+        worker.threadID = "worker"; worker.parentID = lead.id
+        var side = Session(projectID: "meta", title: "Aside", workspace: root.path)
+        side.threadID = "aside"; side.standalone = true; side.sideChatGoalID = goal.id
+        c.state.sessions += [worker, side]
+        for agent in [worker, side] { _ = try await c.promptSession(agent.id, text: "Hello") }
+        XCTAssertNil(c.state.managerDiscussion)
+        XCTAssertNil(c.state.quickChatDiscussion)
     }
 }
