@@ -41,8 +41,11 @@ struct GroupMetrics {
 }
 
 extension FeedWorkRow {
-    func diagnostics(remote: Bool) -> String {
+    func diagnostics(remote: Bool, stamp: FeedStamp) -> String {
         var facts = [String]()
+        if item.hasKnownTimestamp, let start = stamp.full { facts.append("Started " + start) }
+        if isThought { return facts.joined() }
+        if let end = stamp.ended { facts.append("Ended " + end) }
         if let ms = item.durationMs { facts.append(InspectionCall.duration(ms)) }
         if let code = item.exitCode { facts.append("exit \(code)") }
         if let bytes = item.argumentBytes { facts.append("Arguments \(bytes) B (JSON)") }

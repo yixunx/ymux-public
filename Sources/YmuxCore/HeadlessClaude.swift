@@ -1,5 +1,10 @@
 import Foundation
 import YmuxProtocol
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// One `claude -p` process with stream-json in both directions: the protocol under Claude's Agent SDK.
 ///
@@ -10,7 +15,12 @@ import YmuxProtocol
     private let id: String, binding: String
     private weak var model: Coordinator?
     private let process: JSONLineProcess
-    private var threadID: String
+    private var threadID: String {
+        didSet { if threadID != oldValue { handed.removeAll() } }
+    }
+    /// Stream-json doesn't echo our input. Keep recent sends until JSONL catches up.
+    private var handed: [AgentFeedItem] = []
+    func handedUsers(for thread: String) -> [AgentFeedItem] { thread == threadID ? handed : [] }
     private var stopping = false
     private var requests: [String: (Result<UncheckedObject, Error>) -> Void] = [:]
     private var heartbeat: Task<Void, Never>?
@@ -168,7 +178,7 @@ import YmuxProtocol
             guard turn != nil else { return [:] }
             interrupting = true
             return try await control(["subtype": "interrupt"], timeout: 20)
-        case "snapshot": return ["path": try saveTranscript()]
+        case "snapshot": return ["path": try await saveTranscript()]
         case "quiesce":
             return ["idle": isIdle, "draft": "", "queued": 0, "compacting": compacting, "surfaces": ["terminal"], "runningTools": tools.count,
                     "tasks": tasks.map(\.title), "schedules": schedules.map(\.object), "unknown": unknown, "permissionMode": mode]
@@ -239,7 +249,12 @@ import YmuxProtocol
             let key = write(text)
             handing[key] = { waiting.resume(with: $0) }
             let shown = SessionFeed.userText(text)
-            if !shown.isEmpty { model?.feed(id) { $0.upsert(AgentFeedItem(id: key, kind: .user, text: shown, timestampKnown: true)); $0.activeStatus = "Thinking…" } }
+            if !shown.isEmpty {
+                let item = AgentFeedItem(id: key, kind: .user, text: shown, timestampKnown: true)
+                handed.append(item)
+                if handed.count > 16 { handed.removeFirst() }
+                model?.feed(id) { $0.upsert(item); $0.activeStatus = "Thinking…" }
+            }
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
                 self?.handing.removeValue(forKey: key)?(.failure(YmuxError.message("Claude Code didn't take the message in time")))
@@ -278,7 +293,7 @@ import YmuxProtocol
             // Taken into the running turn, or the start of its own.
             if state == "queued", turn != nil { handing.removeValue(forKey: key)?(.success(turn!)) }
             if state == "started" { if turn == nil { begin(row: key) }; handing.removeValue(forKey: key)?(.success(turn!)) }
-        case "conversation_reset": model?.ledger(id).resetSegment(); clearedThread = threadID
+        case "conversation_reset": handed.removeAll(); model?.ledger(id).resetSegment(); clearedThread = threadID
         case "system": system(m)
         case "stream_event": streamed(m)
         case "assistant", "user": message(m)
@@ -442,21 +457,41 @@ import YmuxProtocol
     }
 
     /// The conversation as ymux keeps it for a change of provider, from Claude Code's own history file.
-    private func saveTranscript() throws -> String {
+    private func saveTranscript() async throws -> String {
         guard let model, let session = model.view.session(id),
               let url = Coordinator.claudeTranscriptURL(threadID: threadID, workspace: session.workspace, projects: model.claudeProjectsDirectory) else { throw YmuxError.message("Claude Code hasn't saved this conversation") }
-        let rows = SessionFeed.claudeHistory(url, limit: .max).compactMap { row -> Object? in
+        let path = model.directory.appendingPathComponent("claude/\(id)/transcript.json")
+        try await Task.detached { [threadID] in try Self.writeTranscript(url, threadID: threadID, to: path) }.value
+        return path.path
+    }
+
+    /// Stream the export to a sibling file so a failed read or write keeps the last snapshot intact.
+    nonisolated static func writeTranscript(_ url: URL, threadID: String, to path: URL) throws {
+        var rows = try TranscriptRows(url, claude: true)
+        let folder = path.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let temp = folder.appendingPathComponent(UUID().uuidString)
+        guard FileManager.default.createFile(atPath: temp.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw YmuxError.message("Couldn't create the Claude Code transcript")
+        }
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let file = try FileHandle(forWritingTo: temp)
+        let thread = try JSONEncoder().encode(threadID)
+        try file.write(contentsOf: Data(#"{"threadId":"#.utf8) + thread + Data(#","messages":["#.utf8))
+        var first = true
+        while let row = try rows.next() {
             let message = object(row["message"]), blocks = message["content"] as? [Object] ?? []
-            guard ["user", "assistant"].contains(string(row["type"])) else { return nil }
+            guard ["user", "assistant"].contains(string(row["type"])) else { continue }
             let text = message["content"] as? String ?? blocks.map { string($0["text"]) }.joined()
             let uses: [Object] = blocks.filter { string($0["type"]) == "tool_use" }.map { ["tool": string($0["name"]), "tool_use_id": string($0["id"]), "input": object($0["input"])] }
             let results: [Object] = blocks.filter { string($0["type"]) == "tool_result" }.map { ["tool_use_id": string($0["tool_use_id"]), "text": SessionFeed.resultText($0["content"]), "isError": $0["is_error"] as? Bool ?? false] }
-            return ["role": string(row["type"]), "text": text, "toolUses": uses, "toolResults": results]
+            let entry: Object = ["role": string(row["type"]), "text": text, "toolUses": uses, "toolResults": results]
+            if !first { try file.write(contentsOf: Data(",".utf8)) }
+            try file.write(contentsOf: JSONSerialization.data(withJSONObject: entry))
+            first = false
         }
-        let folder = model.directory.appendingPathComponent("claude/\(id)"), path = folder.appendingPathComponent("transcript.json")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try JSONSerialization.data(withJSONObject: ["threadId": threadID, "messages": rows]).write(to: path, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
-        return path.path
+        try file.write(contentsOf: Data("]}".utf8))
+        try file.close()
+        guard rename(temp.path, path.path) == 0 else { throw YmuxError.message("Couldn't save the Claude Code transcript") }
     }
 }

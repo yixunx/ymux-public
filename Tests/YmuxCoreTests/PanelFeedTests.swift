@@ -4,6 +4,81 @@ import YmuxProtocol
 
 /// Agents using Chat UI on another host: what changed in a feed instead of all of it, the switch, the default, and the phone's view.
 @MainActor final class PanelFeedTests: XCTestCase {
+    func testCodexEnvelopeAndSeparateLiveStartAndCompletion() async throws {
+        let f = try HibernationFixture()
+        defer { f.tearDown() }
+        let c = f.c, id = f.worker
+        let feed = SessionFeed(sessionID: id, threadID: "t")
+        c.sessionFeeds[id] = feed
+        feed.held = []
+        let item: Object = ["type": "commandExecution", "id": "cmd", "command": "pwd"]
+        func replay(_ entry: Object) throws -> AgentFeedItem {
+            try XCTUnwrap(c.codexFeedItems(Coordinator.codexFeedEntry(entry), feed: feed).first)
+        }
+        let missing = try replay(["item": item])
+        XCTAssertFalse(missing.hasKnownTimestamp)
+        XCTAssertNil(missing.durationMs)
+        let row = try replay(["item": item, "startedAtMs": 10_250, "completedAtMs": 12_000, "turnId": "t"])
+        XCTAssertEqual(row.timestamp, Date(timeIntervalSince1970: 10.25))
+        XCTAssertEqual(row.durationMs, 1750)
+        var inner = item
+        inner["startedAtMs"] = 2000
+        inner["completedAtMs"] = 5000
+        inner["durationMs"] = 1200
+        let wrapped = try replay(["item": inner, "startedAtMs": NSNull()])
+        XCTAssertEqual(wrapped.timestamp, Date(timeIntervalSince1970: 2))
+        XCTAssertEqual(wrapped.durationMs, 1200)
+        XCTAssertEqual(wrapped.completedAt, Date(timeIntervalSince1970: 5))
+        feed.upsert(missing)
+        feed.upsert(row)
+        XCTAssertTrue(feed.items[0].hasKnownTimestamp)
+        XCTAssertEqual(feed.items[0].timestamp, row.timestamp)
+        let empty: Object = ["id": "r", "type": "reasoning", "summary": [String]()]
+        let final: Object = ["id": "r", "type": "reasoning", "summary": ["Check."]]
+        c.noteCodexFeed(id, "item/started", ["item": empty, "startedAtMs": 21_000])
+        c.noteCodexFeed(id, "item/completed", ["item": final, "completedAtMs": 22_234])
+        c.finishFeedHistory(feed, items: nil)
+        XCTAssertEqual(feed.items.last?.timestamp, Date(timeIntervalSince1970: 21))
+        XCTAssertEqual(feed.items.last?.durationMs, 1234)
+        XCTAssertTrue(feed.codexStarts.isEmpty)
+        c.noteCodexFeed(id, "item/started", ["item": ["id": "a", "type": "agentMessage"], "startedAtMs": 23_000])
+        c.noteCodexFeed(id, "item/agentMessage/delta", ["itemId": "a", "delta": "Ok"])
+        XCTAssertEqual(feed.items.last?.timestamp, Date(timeIntervalSince1970: 23))
+    }
+
+    func testClaudeHistoryUsesWireClockAndLeavesMissingDatesUnknown() throws {
+        let history = SessionFeed(sessionID: "s", threadID: "t")
+        history.held = []
+        let use: Object = ["type": "tool_use", "id": "tool", "name": "Bash", "input": ["command": "pwd"]]
+        history.addClaudeRow(["type": "assistant", "timestamp": "2026-12-01T10:00:01Z",
+                              "message": ["id": "m", "content": [use]] as Object])
+        let result: Object = ["type": "tool_result", "tool_use_id": "tool", "content": "/tmp"]
+        history.addClaudeRow(["type": "user", "timestamp": "2026-12-01T10:00:02.500Z", "message": ["content": [result]]])
+        history.addClaudeRow(["type": "user", "uuid": "u", "message": ["content": "Hello"]])
+        XCTAssertEqual(history.items.first?.timestamp, try Date("2026-12-01T10:00:01Z", strategy: .iso8601))
+        XCTAssertEqual(history.items.first?.durationMs, 1500)
+        XCTAssertEqual(history.items.last?.timestampKnown, false)
+    }
+
+    func testPiExecutionTimeAndHistoryResultWithoutInventingDuration() throws {
+        let feed = SessionFeed(sessionID: "s", threadID: "t")
+        let part: Object = ["type": "toolCall", "id": "a", "name": "bash", "arguments": ["command": "pwd"]]
+        let message: Object = ["role": "assistant", "timestamp": 1000, "content": [part]]
+        feed.addPiMessage(message)
+        feed.startPiCall("bash", id: "a", input: [:], at: Date(timeIntervalSince1970: 69))
+        XCTAssertEqual(feed.items.count, 1)
+        XCTAssertEqual(feed.items.first?.timestamp, Date(timeIntervalSince1970: 69))
+        XCTAssertTrue(feed.items[0].hasKnownTimestamp)
+
+        let history = SessionFeed(sessionID: "s", threadID: "t")
+        history.held = []
+        history.addPiMessage(message)
+        history.addPiMessage(["role": "toolResult", "toolCallId": "a", "timestamp": 71_000])
+        XCTAssertFalse(history.items[0].hasKnownTimestamp)
+        XCTAssertEqual(history.items[0].completedAt, Date(timeIntervalSince1970: 71))
+        XCTAssertNil(history.items[0].durationMs)
+    }
+
     private func item(_ id: Int, _ text: String = "") -> AgentFeedItem { AgentFeedItem(id: "i\(id)", kind: .assistant, text: text, timestamp: Date(timeIntervalSince1970: Double(id))) }
     private func wait(_ what: String = "condition", _ condition: @escaping () async throws -> Bool) async throws {
         for _ in 0..<500 { if try await condition() { return }; try await Task.sleep(nanoseconds: 20_000_000) }
@@ -133,6 +208,27 @@ import YmuxProtocol
             _ = try await old.remote.inspectSession(request)
             XCTFail("An older host should not receive an inspection request")
         } catch { XCTAssertTrue(error.localizedDescription.contains("Update ymux")) }
+    }
+
+    func testReloadRereadsOnOwningHostAndOlderHostsHideIt() async throws {
+        let h = try await hosted(), id = h.f.worker
+        let feed = openPanel(h)
+        h.c.publishFeed(feed)
+        let host: any WorkspaceHost = h.remote
+        XCTAssertTrue(host.supportsFeedReload)
+        await host.loadSessionFeed(id)
+        XCTAssertEqual(host.liveOutput.feed(for: id).map(\.text), ["Build the fence"])
+        let folder = h.c.claudeProjectsDirectory.appendingPathComponent(GoalMovePackage.claudeFolderName(h.f.project))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let path = folder.appendingPathComponent(feed.threadID + ".jsonl")
+        try #"{"type":"user","uuid":"flushed","message":{"content":"now on disk"}}"#.write(to: path, atomically: true, encoding: .utf8)
+        await host.loadSessionFeed(id)
+        XCTAssertEqual(host.liveOutput.feed(for: id).map(\.id), ["u"])
+        await host.reloadSessionFeed(id)
+        XCTAssertEqual(host.liveOutput.feed(for: id).map(\.id), ["flushed"])
+        XCTAssertEqual(h.c.liveOutput.feed(for: id).map(\.id), ["flushed"])
+        let old = try await hosted(withholding: [HostAPI.Feature.sessionFeedReload.rawValue])
+        XCTAssertFalse(old.remote.supportsFeedReload)
     }
 
     func testAMacFollowsARemoteAgentInThePanel() async throws {

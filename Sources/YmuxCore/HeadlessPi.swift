@@ -9,6 +9,7 @@ import YmuxProtocol
     private let process: JSONLineProcess
     private var stopping = false, message = ""
     private var compactReason: String?
+    private var historyRequest: String?
     private var stats: [String: (UncheckedObject?) -> Void] = [:]
     /// Extension dialogs Pi waits for, by the ID it gave them.
     private var dialogs: Set<String> = []
@@ -29,7 +30,11 @@ import YmuxProtocol
     func stop(gracefully: Bool) { closeDialogs(cancelling: false); stopping = true; process.stop(gracefully: gracefully) }
     /// Its extension asks for commands itself. Stopping the turn also ends the dialogs it waits in.
     func wake() { if model?.claudeCommands[id]?.contains(where: { string($0["operation"]) == "interrupt" }) == true { closeDialogs(cancelling: true) } }
-    func askForHistory() { process.send(["type": "get_messages", "id": "history"]) }
+    func askForHistory() {
+        let key = UUID().uuidString
+        historyRequest = key
+        process.send(["type": "get_messages", "id": key])
+    }
 
     func refreshStats() async {
         guard let model else { return }
@@ -70,7 +75,8 @@ import YmuxProtocol
         case "response" where string(m["command"]) == "get_session_stats":
             stats.removeValue(forKey: string(m["id"]))?(UncheckedObject(object(m["data"])))
         case "response" where string(m["command"]) == "get_messages":
-            guard let feed = model?.sessionFeeds[id] else { return }
+            guard let key = historyRequest, key == m["id"] as? String, let feed = model?.sessionFeeds[id] else { return }
+            historyRequest = nil
             feed.items = []
             let rows = object(m["data"])["messages"] as? [Object] ?? []
             let log = model?.ledger(id)
@@ -97,7 +103,9 @@ import YmuxProtocol
             let key = message
             model?.piMessage(object(m["message"]), id: id, history: false)
             model?.feed(id) { $0.addPiMessage(object(boxed.value["message"]), id: key) }
-        case "tool_execution_start": model?.feed(id) { $0.addPiCall(string(m["toolName"]), id: string(m["toolCallId"]), input: object(boxed.value["args"])) }
+        case "tool_execution_start":
+            let start = Date()
+            model?.feed(id) { $0.startPiCall(string(m["toolName"]), id: string(m["toolCallId"]), input: object(boxed.value["args"]), at: start) }
         case "tool_execution_update": model?.feed(id) { $0.setPiResult(string(m["toolCallId"]), object(boxed.value["partialResult"]), done: false, failed: false) }
         case "tool_execution_end":
             let tool = string(m["toolCallId"])

@@ -505,8 +505,9 @@ struct FeedProseTextView: NSViewRepresentable {
             view.setContentHuggingPriority(.required, for: .vertical)
         }
         view.delegate = context.coordinator
-        view.remote = remote
-        applyContent(to: view)
+        // A pooled view still has its previous frame and backing layer here.
+        // SwiftUI mounts it at the new host's bounds before updateNSView.
+        // Install the text there so TextKit never sees it in the old frame.
         return view
     }
 
@@ -524,13 +525,9 @@ struct FeedProseTextView: NSViewRepresentable {
         }
     }
 
-    func updateNSView(_ nsView: SizedProseTextView, context: Context) {
+    func updateNSView(_ view: SizedProseTextView, context: Context) {
         context.coordinator.onOpenLink = onOpenLink
-        nsView.remote = remote
-        applyContent(to: nsView)
-    }
-
-    private func applyContent(to view: SizedProseTextView) {
+        view.remote = remote
         view.rawPrompt = rawPrompt
         view.lineLimit = limitLines ? 8 : 0
         if view.appliedIdentity != contentIdentity || view.textStorage?.length != attributedText.length {

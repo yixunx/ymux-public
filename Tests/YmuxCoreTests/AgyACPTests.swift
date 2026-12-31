@@ -850,10 +850,21 @@ import YmuxProtocol
 
         // 3. Waking loads the same UUID via session/load, replays history, and refreshes
         //    terminalStartedAt so hibernationTick does not immediately re-hibernate it.
+        let uuid = c.state.sessions[f.index(id)].threadID
+        let logs = f.root.appendingPathComponent("brain/\(uuid)/.system_generated/logs")
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        try """
+        {"step_index":0,"type":"USER_INPUT","content":"Earlier user prompt","created_at":"2026-12-01T10:00:00Z"}
+        {"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-01T10:00:01Z"}
+        """.write(to: logs.appendingPathComponent("transcript_full.jsonl"), atomically: true, encoding: .utf8)
         try await c.wake(id, for: .user)
         XCTAssertTrue(c.view.session(id)?.isHibernated == false)
         XCTAssertTrue(c.agyACPSessions[id]?.connected == true)
-        XCTAssertTrue(c.liveOutput.feedState(for: id).items.contains { $0.kind == .assistant && $0.text == "REPLAYED_HISTORY_MSG" })
+        let replay = c.liveOutput.feedState(for: id).items
+        XCTAssertTrue(replay.allSatisfy(\.hasKnownTimestamp))
+        XCTAssertEqual(replay.first?.timestamp, try Date("2026-12-01T10:00:00Z", strategy: .iso8601))
+        XCTAssertEqual(replay.last?.timestamp, try Date("2026-12-01T10:00:01Z", strategy: .iso8601))
+        XCTAssertTrue(replay.contains { $0.kind == .assistant && $0.text == "REPLAYED_HISTORY_MSG" })
         XCTAssertTrue(c.hibernationBlockers(id).contains { $0.kind == .recentlyActive }, "Waking an Antigravity session must reset the 15-minute idle timer")
         c.hibernationTick()
         XCTAssertFalse(c.view.session(id)?.isHibernated == true, "Woken Antigravity session must not immediately re-hibernate on the next tick")
@@ -1331,7 +1342,8 @@ import YmuxProtocol
         XCTAssertNotNil(cmdItem.durationMs)
         XCTAssertFalse(liveItems.contains { $0.receipt != nil })
 
-        // 2. Hibernate & wake -> session/load replay without protocol timestamps MUST mark timestampKnown = false
+        // 2. A repeated tool ID keeps its live times. Other rows have no matching transcript.
+        try Data().write(to: f.root.appendingPathComponent("replay-tool"))
         let past = Date().addingTimeInterval(-600)
         c.state.sessions[f.index(id)].updatedAt = past
         c.state.receipts = []
@@ -1343,7 +1355,12 @@ import YmuxProtocol
 
         let replayedItems = c.liveOutput.feedState(for: id).items
         XCTAssertFalse(replayedItems.isEmpty)
-        XCTAssertTrue(replayedItems.allSatisfy { $0.timestampKnown == false && !$0.hasKnownTimestamp },
+        let replayed = try XCTUnwrap(replayedItems.first { $0.id == cmdItem.id })
+        XCTAssertEqual(replayed.timestamp, cmdItem.timestamp)
+        XCTAssertEqual(replayed.durationMs, cmdItem.durationMs)
+        XCTAssertEqual(replayed.completedAt, cmdItem.completedAt)
+        XCTAssertTrue(replayed.hasKnownTimestamp)
+        XCTAssertTrue(replayedItems.filter { $0.id != cmdItem.id }.allSatisfy { $0.timestampKnown == false && !$0.hasKnownTimestamp },
                       "session/load replay items without protocol timestamps must never claim known timestamps")
 
         // 3. Protocol-supplied timestamp (future-proofing) is parsed accurately even during replay.
@@ -1426,6 +1443,9 @@ for line in sys.stdin:
             "args": {"steps": [{"title": "Old step", "status": "done"}]}
         }}})
         import os
+        if os.path.exists(os.path.join(os.environ.get("HOME", ""), "replay-tool")):
+            send({"jsonrpc":"2.0", "method":"session/update", "params":{"sessionId":sid,"update":{
+                "sessionUpdate":"tool_call","toolCallId":"args-cmd-1","name":"run_command","status":"completed"}}})
         saved_path = os.path.join(os.environ.get("HOME", ""), ".system_generated", "steps", "24", "output.txt")
         if os.path.exists(saved_path):
             uri = "file://" + saved_path
@@ -1442,7 +1462,7 @@ for line in sys.stdin:
                 "rawOutput": big_replay,
                 "content": [{"type": "content", "content": {"type": "text", "text": big_replay}}]
             }}})
-        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "REPLAYED_HISTORY_MSG"}, "messageId": "replay-1"}}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "REPLAYED_HISTORY_MSG"}, "messageId": "step-1"}}})
         send({"jsonrpc": "2.0", "id": req_id, "result": {}})
     elif method == "session/set_config_option":
         if params.get("configId") == "mode":

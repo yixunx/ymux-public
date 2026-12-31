@@ -368,6 +368,9 @@ struct NextAgentInspector: View {
         Button("Open project notes") { AgentActions.openNotes(model, s) }
         Button("Reveal workspace in Finder") { AgentActions.reveal(s) }
         Button("Refresh status") { AgentActions.refresh(model, s) }.disabled(!AgentActions.canRefresh(model, s))
+        if workspaceView.showsNativeFeed(s), s.provider.canUsePanel, model.supportsFeedReload {
+            Button("Reload Feed") { Task { await model.reloadSessionFeed(s.id) } }
+        }
         if s.isHibernated {
             Button("Resume") { AgentActions.resume(model, s) }.disabled(!AgentActions.canResume(model, s))
         } else if s.provider.supportsHibernation, !s.isHistoryOnly {

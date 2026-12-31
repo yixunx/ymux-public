@@ -57,6 +57,8 @@ public struct AgentFeedItem: Codable, Identifiable, Equatable, Sendable {
     /// `nil` on payloads from older builds is treated as known for backward compatibility.
     public var timestampKnown: Bool?
 
+    /// Wall-clock completion, independent of execution duration (which can exclude approval waits).
+    public var completedAt: Date?
     public var durationMs: Int?
     public var exitCode: Int?
     public var contextDelta: Int?
@@ -122,7 +124,10 @@ public extension HostAPI {
         /// The client takes `session.feed.changed` for this agent from now on, instead of the whole feed at every change
         /// (feature `session.panel`).
         public var changes: Bool?
-        public init(sessionID: String, changes: Bool? = nil) { self.sessionID = sessionID; self.changes = changes }
+        public var reload: Bool?
+        public init(sessionID: String, changes: Bool? = nil, reload: Bool? = nil) {
+            self.sessionID = sessionID; self.changes = changes; self.reload = reload
+        }
     }
 
     /// `session.timeline` (feature `session.timeline`): the end of a goal's agent's conversation, for the phone. With what

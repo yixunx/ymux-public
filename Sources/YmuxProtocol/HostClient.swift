@@ -264,8 +264,9 @@ public actor HostClient {
         try await call(.sessionInspect, request)
     }
     /// Fetches a session's current structured native timeline (`session.feed`).
-    public func sessionFeed(_ sessionID: String) async throws -> HostAPI.SessionFeedSnapshot {
-        try await call(.sessionFeed, HostAPI.SessionFeedRequest(sessionID: sessionID, changes: supports(.sessionPanel) ? true : nil))
+    public func sessionFeed(_ sessionID: String, reload: Bool = false) async throws -> HostAPI.SessionFeedSnapshot {
+        try await call(.sessionFeed, HostAPI.SessionFeedRequest(sessionID: sessionID, changes: supports(.sessionPanel) ? true : nil,
+                                                              reload: reload && supports(.sessionFeedReload) ? true : nil))
     }
     /// The end of an agent's conversation (`session.timeline`), or with `known` what changed since, once something does.
     public func sessionTimeline(goalID: String, sessionID: String, known: HostAPI.SessionFeedSnapshot? = nil) async throws -> HostAPI.SessionFeedSnapshot {

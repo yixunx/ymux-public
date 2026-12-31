@@ -20,6 +20,7 @@ import YmuxProtocol
         var findQuery: String = ""
         var windowState: FeedWindowState = FeedWindowState()
         var hasUnseenReply: Bool = false
+        var inspection = InspectionDrawerState()
     }
 
     struct BuildCacheKey: Equatable, Sendable {
@@ -31,6 +32,9 @@ import YmuxProtocol
         let filterQuery: String
         let visibleTurns: Int
         let maxBlocks: Int
+        var locale = Locale.current
+        var timeZone = TimeZone.current
+        var today = Calendar.current.startOfDay(for: Date())
     }
 
     @Published private(set) var states: [String: SessionUIState] = [:]
@@ -45,6 +49,21 @@ import YmuxProtocol
 
     func state(for key: String) -> SessionUIState {
         states[key] ?? SessionUIState()
+    }
+
+    func selectThread(_ threadID: String, for key: String) {
+        guard state(for: key).inspection.threadID != threadID else { return }
+        update(key) { $0.inspection = InspectionDrawerState(threadID: threadID) }
+    }
+
+    func inspection(for key: String, threadID: String) -> Binding<InspectionDrawerState> {
+        Binding(get: {
+            let saved = self.state(for: key).inspection
+            return saved.threadID == threadID ? saved : InspectionDrawerState(threadID: threadID)
+        }, set: { value in
+            guard self.state(for: key).inspection.threadID == threadID else { return }
+            self.update(key) { $0.inspection = value }
+        })
     }
 
     func scrollAnchor(for key: String) -> FeedScrollAnchor? {

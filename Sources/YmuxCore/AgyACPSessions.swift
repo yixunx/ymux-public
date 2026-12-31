@@ -24,7 +24,9 @@ struct AgyBoundedToolOutputStore {
     private var values: [String: Entry] = [:]
     private(set) var totalBytes = 0
 
-    mutating func store(_ text: String, for itemID: String) {
+    mutating func store(_ text: String, for itemID: String, older: Bool = false) {
+        // Codex pages arrive newest first. An older output must not evict a newer one.
+        if older, order.count >= Self.maxItems || (!order.isEmpty && totalBytes + text.utf8.count > Self.maxTotalBytes) { return }
         let stored: String
         let isComplete: Bool
         if text.utf8.count > Self.maxTotalBytes {
@@ -45,7 +47,7 @@ struct AgyBoundedToolOutputStore {
                 totalBytes -= old.text.utf8.count
             }
         }
-        order.append(itemID)
+        if older { order.insert(itemID, at: 0) } else { order.append(itemID) }
         values[itemID] = Entry(text: stored, isComplete: isComplete)
         totalBytes += storedBytes
     }
@@ -201,6 +203,7 @@ public enum AgyToolOutputFiles {
     let mcpServerName: String
     var acpSessionID: String = ""
     var connected = false
+    var replay = AgyTranscriptTimes.Replay()
     var replayingHistory = false
     var suppressingReplayFeed = false
     var closing = false
@@ -246,6 +249,17 @@ public enum AgyToolOutputFiles {
     var backgroundTools: Set<String> = []
 
     var feedItems: [AgentFeedItem] = []
+
+    /// agy may give a thought and its reply the same step ID. Keep their feed IDs
+    /// distinct, and fall back to fresh IDs for missing or reused identifiers.
+    func messageItemID(_ kind: AgentFeedItem.Kind, message: String) -> String {
+        let id = kind.rawValue + ":" + message
+        guard message.hasPrefix("step-"), !feedItems.contains(where: { $0.id == id }) else {
+            return UUID().uuidString
+        }
+        return id
+    }
+
     var fullToolOutputs = AgyBoundedToolOutputStore()
     var steps: [AgentFeedStep] = []
     var stepsUpdatedInCurrentTurn = false
@@ -477,6 +491,12 @@ extension Coordinator {
                 var loadParams: Object = ["sessionId": latest.threadID, "cwd": latest.workspace, "mcpServers": mcpServers]
                 if !addDirs.isEmpty { loadParams["additionalDirectories"] = addDirs }
                 if !meta.isEmpty { loadParams["_meta"] = meta }
+                let previous = acp.feedItems.isEmpty ? liveOutput.feed(for: id) : acp.feedItems
+                let brain = agyMCPDirectory.deletingLastPathComponent().appendingPathComponent("brain")
+                let transcript = Task.detached(priority: .utility) { [conversation = latest.threadID] in
+                    AgyTranscriptTimes.read(brainDir: brain, conversationID: conversation)
+                }
+                defer { acp.replay = .init() }
                 acp.replayingHistory = true
                 acp.feedItems = []
                 acp.fullToolOutputs.clear()
@@ -487,7 +507,10 @@ extension Coordinator {
                     acp.acpSessionID = latest.threadID
                     acp.replayingHistory = false
                     if acp.feedItems.isEmpty {
-                        acp.feedItems = liveOutput.feed(for: id)
+                        acp.feedItems = previous
+                    } else {
+                        let times = await transcript.value
+                        times.restore(&acp.feedItems, replay: acp.replay, previous: previous)
                     }
                     if !acp.steps.isEmpty, (!acp.stepsUpdatedInCurrentTurn || Self.agyStepsAreAllTerminal(acp.steps)) {
                         acp.steps = []
@@ -1152,19 +1175,24 @@ extension Coordinator {
                 let stamp = Self.resolveAgyUpdateTimestamp(update, replayingHistory: acp.replayingHistory)
                 appendAgyFeedItem(acp, AgentFeedItem(kind: .user, text: text, timestamp: stamp.date, timestampKnown: stamp.known))
             }
+            if acp.replayingHistory, let item = acp.feedItems.last { acp.replay.user(item.id, text: text) }
             scheduleAgyFeedFlush(id, acp: acp)
 
         case "agent_thought_chunk":
             let text = string(object(update["content"])["text"])
             guard !text.isEmpty else { return }
+            let msgID = string(update["messageId"])
             if let thoughtID = acp.currentThoughtItemID,
+               !acp.replayingHistory || msgID.isEmpty || acp.replay.messages[thoughtID] == msgID,
                let idx = acp.feedItems.lastIndex(where: { $0.id == thoughtID }),
                idx == acp.feedItems.count - 1 {
                 acp.feedItems[idx].text += text
             } else {
                 let stamp = Self.resolveAgyUpdateTimestamp(update, replayingHistory: acp.replayingHistory)
-                let item = AgentFeedItem(kind: .thought, text: text, title: "Thinking", timestamp: stamp.date, timestampKnown: stamp.known)
+                let item = AgentFeedItem(id: acp.messageItemID(.thought, message: msgID), kind: .thought,
+                                         text: text, title: "Thinking", timestamp: stamp.date, timestampKnown: stamp.known)
                 acp.currentThoughtItemID = item.id
+                if acp.replayingHistory { acp.replay.messages[item.id] = msgID }
                 appendAgyFeedItem(acp, item)
             }
             if !acp.replayingHistory {
@@ -1185,8 +1213,10 @@ extension Coordinator {
                 acp.feedItems[idx].text += text
             } else {
                 let stamp = Self.resolveAgyUpdateTimestamp(update, replayingHistory: acp.replayingHistory)
-                let item = AgentFeedItem(kind: .assistant, text: text, timestamp: stamp.date, timestampKnown: stamp.known)
+                let item = AgentFeedItem(id: acp.messageItemID(.assistant, message: msgID), kind: .assistant,
+                                         text: text, timestamp: stamp.date, timestampKnown: stamp.known)
                 acp.currentAssistantItemID = item.id
+                if acp.replayingHistory { acp.replay.messages[item.id] = msgID }
                 acp.lastAssistantMessageID = msgID.isEmpty ? nil : msgID
                 if !acp.replayingHistory {
                     acp.currentAssistantText = ""
@@ -1356,6 +1386,9 @@ extension Coordinator {
             }
             acp.feedItems[existingIdx] = item
         } else {
+            if acp.replayingHistory {
+                acp.replay.tools.append((itemID, .init(name: name, args: args)))
+            }
             let formattedArgs = Self.formatToolArguments(args, toolName: name, hasDiff: extracted.diffNew != nil)
             let item = AgentFeedItem(
                 id: itemID,
@@ -1386,7 +1419,11 @@ extension Coordinator {
             if let code = object(update["rawOutput"])["exit_code"] as? Int { acp.feedItems[i].exitCode = code }
             if !acp.replayingHistory, !callID.isEmpty {
                 if status == .completed || status == .failed || status == .cancelled {
-                    if let ms = acp.finishTool(callID) { acp.feedItems[i].durationMs = ms }
+                    let end = Date()
+                    if let ms = acp.finishTool(callID, at: end) {
+                        acp.feedItems[i].durationMs = ms
+                        acp.feedItems[i].completedAt = end
+                    }
                     if acp.sandboxRequests.remove(callID) != nil { acp.feedItems[i].bypassRequested = true }
                     if let verdict = acp.decisions.removeValue(forKey: callID) { acp.feedItems[i].decision = verdict }
                     ledger(id).tool(itemID, acp.feedItems[i].text)

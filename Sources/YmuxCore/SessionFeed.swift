@@ -9,6 +9,8 @@ import YmuxProtocol
     var items: [AgentFeedItem] = []
     var steps: [AgentFeedStep] = []
     var activeStatus: String?
+    /// Empty reasoning blocks can stay invisible until item/completed.
+    var codexStarts: [String: (date: Date, wireMs: Double?)] = [:]
     var outputs = AgyBoundedToolOutputStore()
     var compactionInput: (itemID: String, tokens: Int)?
     /// Calls that haven't returned: item ID → what the panel says meanwhile.
@@ -18,15 +20,20 @@ import YmuxProtocol
     var flushTask: Task<Void, Never>?
     /// Claude Code: blocks seen of each API message, which arrives one block at a time.
     private var blocks: [String: Int] = [:]
+    private var blockOrder: [String] = []
 
     init(sessionID: String, threadID: String) { self.sessionID = sessionID; self.threadID = threadID }
 
     static let itemLimit = 400
 
-    func upsert(_ item: AgentFeedItem) {
+    func upsert(_ item: AgentFeedItem, replaceStart: Bool = false) {
         if let at = items.lastIndex(where: { $0.id == item.id }) {
             var next = item
-            next.timestamp = items[at].timestamp; next.timestampKnown = items[at].timestampKnown
+            if !item.hasKnownTimestamp || (items[at].hasKnownTimestamp && !replaceStart) {
+                next.timestamp = items[at].timestamp
+                next.timestampKnown = items[at].timestampKnown
+            }
+            next.completedAt = item.completedAt ?? items[at].completedAt
             next.output = item.output ?? items[at].output
             next.arguments = item.arguments ?? items[at].arguments
             next.diffOld = item.diffOld ?? items[at].diffOld; next.diffNew = item.diffNew ?? items[at].diffNew
@@ -44,22 +51,44 @@ import YmuxProtocol
             items[at] = next
         } else {
             items.append(item)
-            if items.count > Self.itemLimit { items.removeFirst(items.count - Self.itemLimit) }
+            if items.count > Self.itemLimit {
+                let evicted = items.removeFirst()
+                running.removeAll { $0.id == evicted.id }
+            }
         }
         if item.kind == .tool || item.kind == .background {
             running.removeAll { $0.id == item.id }
             if item.toolStatus == .inProgress || item.toolStatus == .pending { running.append((item.id, Self.label(item))) }
         }
     }
+    /// History can lag an input already delivered to the provider. Insert it before that turn's
+    /// first result, then replay held events normally (upsert uses the same provider ID).
+    func reconcile(_ users: [AgentFeedItem]) {
+        var start = items.startIndex
+        for user in users {
+            if let at = items.firstIndex(where: { $0.id == user.id }) {
+                start = max(start, at + 1)
+                continue
+            }
+            // Provider timestamps have millisecond precision, while the local clock can be finer.
+            // If history begins with an untimestamped assistant/tool row and no leading user prompt,
+            // place the first handed prompt ahead of it rather than appending after the reply.
+            let index = items[start...].firstIndex { $0.hasKnownTimestamp && $0.timestamp.timeIntervalSince(user.timestamp) > -0.001 }
+                ?? (start == items.startIndex && items.first.map { !$0.hasKnownTimestamp && $0.kind != .user } == true ? start : items.endIndex)
+            items.insert(user, at: index)
+            start = index + 1
+        }
+    }
     /// Adds streamed text to its block, which starts with it.
     func stream(_ text: String, id: String, kind: AgentFeedItem.Kind) {
         guard !text.isEmpty else { return }
         if let at = items.lastIndex(where: { $0.id == id }) { items[at].text += text }
-        else { upsert(AgentFeedItem(id: id, kind: kind, text: text, title: kind == .thought ? "Thinking" : nil, timestampKnown: true)) }
+        else { upsert(AgentFeedItem(id: id, kind: kind, text: text, title: kind == .thought ? "Thinking" : nil, timestamp: codexStarts[id]?.date ?? Date(), timestampKnown: true)) }
         activeStatus = kind == .thought ? "Thinking…" : "Responding…"
     }
     func settle() {
         for at in items.indices where items[at].toolStatus == .inProgress || items[at].toolStatus == .pending { items[at].toolStatus = .cancelled }
+        codexStarts.removeAll()
         running = []; activeStatus = nil
     }
     static func label(_ item: AgentFeedItem) -> String {
@@ -74,14 +103,15 @@ import YmuxProtocol
     // MARK: Building items
 
     /// A tool's output as the panel keeps it: a preview, and the whole text to open if it was cut.
-    func setOutput(_ text: String, on item: inout AgentFeedItem) {
+    func setOutput(_ text: String, on item: inout AgentFeedItem, older: Bool = false) {
         item.outputBytes = text.utf8.count
         let text = text.replacingOccurrences(of: "\r\n", with: "\n")
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard text.count > Coordinator.agyToolOutputLimit else { item.output = text; return }
+        let count = text.count
+        guard count > Coordinator.agyToolOutputLimit else { item.output = text; return }
         item.output = String(text.prefix(Coordinator.agyToolOutputLimit))
-        item.outputTruncated = true; item.outputTotalChars = text.count
-        outputs.store(text, for: item.id)
+        item.outputTruncated = true; item.outputTotalChars = count
+        outputs.store(text, for: item.id, older: older)
     }
     /// Keep the wire text. The panel folds application context after all chunks arrive.
     static func userText(_ raw: String) -> String {
@@ -108,7 +138,7 @@ import YmuxProtocol
     /// Runs `change` on the feed the panel opened, after any history that's still being read.
     func feed(_ id: String, _ change: @escaping (SessionFeed) -> Void) {
         guard let feed = sessionFeeds[id] else { return }
-        if feed.held != nil { feed.held?.append { change(feed) }; return }
+        if feed.held != nil { feed.held?.append { [weak feed] in if let feed { change(feed) } }; return }
         change(feed); scheduleFeed(feed)
     }
     func scheduleFeed(_ feed: SessionFeed) {
@@ -130,6 +160,7 @@ import YmuxProtocol
         for change in held { change() }
         publishFeed(feed)
     }
+    public var supportsFeedReload: Bool { true }
     /// Forgets what the panel has and reads it again.
     public func reloadSessionFeed(_ id: String) async {
         sessionFeeds[id] = nil; await loadSessionFeed(id)
@@ -148,21 +179,50 @@ import YmuxProtocol
 
     // MARK: Codex
 
+    /// Both list entries and notifications can wrap timing fields around the item.
+    static func codexFeedEntry(_ entry: Object) -> Object {
+        var item = object(entry["item"])
+        for field in ["startedAtMs", "completedAtMs"] {
+            if let ms = entry[field] as? NSNumber { item[field] = ms }
+        }
+        return item
+    }
+
     func loadCodexFeed(_ session: Session, _ feed: SessionFeed) async {
-        var rows: [Object] = [], cursor: String?
+        var items: [AgentFeedItem] = [], cursor: String?
+        let recent = codexTurnUsers[session.id]
+        var firstInTurn: String?
         repeat {
             var params: Object = ["threadId": session.threadID, "limit": Self.itemPageSize, "sortDirection": "desc"]
             if let cursor { params["cursor"] = cursor }
             guard let page = try? await client.call("thread/items/list", params, timeout: 60) else { break }
-            rows += (page["data"] as? [Object] ?? []).map { object($0["item"]) }
-            cursor = page["nextCursor"] as? String
-        } while cursor != nil && rows.count < SessionFeed.itemLimit
-        finishFeedHistory(feed, items: rows.reversed().flatMap { codexFeedItems($0, feed: feed) })
+            guard sessionFeeds[session.id] === feed else { return }
+            for entry in page["data"] as? [Object] ?? [] {
+                let shown = codexFeedItems(Self.codexFeedEntry(entry), feed: feed)
+                if let first = shown.first, recent?.turn == entry["turnId"] as? String { firstInTurn = first.id }
+                items.append(contentsOf: shown.reversed())
+            }
+            let next = page["nextCursor"] as? String
+            cursor = next == cursor || next == "" ? nil : next
+        } while cursor != nil && items.count < SessionFeed.itemLimit
+        feed.items = items.reversed()
+        if let recent, recent.thread == session.threadID {
+            // An initial input without a server timestamp still precedes the first item of its turn.
+            if let user = recent.items.first, let firstInTurn, !feed.items.contains(where: { $0.id == user.id }),
+               let at = feed.items.firstIndex(where: { $0.id == firstInTurn }) {
+                feed.items.insert(user, at: at)
+            }
+            feed.reconcile(recent.items)
+        }
+        finishFeedHistory(feed, items: feed.items)
     }
     func noteCodexFeed(_ id: String, _ method: String, _ p: Object) {
         switch method {
-        case "turn/started": ledger(id).begin(string(object(p["turn"])["id"]))
-        case "turn/completed": finishCalls(id, durationMs: object(p["turn"])["durationMs"] as? Int)
+        case "turn/started":
+            codexTurnUsers[id] = nil
+            ledger(id).begin(string(object(p["turn"])["id"]))
+        case "turn/completed":
+            finishCalls(id, durationMs: object(p["turn"])["durationMs"] as? Int)
         case "thread/tokenUsage/updated":
             let log = ledger(id), turn = p["turnId"] as? String ?? log.turn
             if turn != log.turn { log.begin(turn) }
@@ -199,16 +259,41 @@ import YmuxProtocol
             }
         default: break
         }
+        if method == "item/started" || method == "item/completed" {
+            let raw = object(p["item"])
+            if string(raw["type"]) == "userMessage", let session = view.session(id), session.headless == true,
+               let user = SessionFeed.codexUser(raw) {
+                let turn = p["turnId"] as? String ?? ledger(id).turn
+                var recent = codexTurnUsers[id] ?? (thread: session.threadID, turn: turn, items: [])
+                if recent.thread != session.threadID || recent.turn != turn { recent = (session.threadID, turn, []) }
+                if !recent.items.contains(where: { $0.id == user.id }) {
+                    recent.items.append(user)
+                    if recent.items.count > 16 { recent.items.removeFirst() }
+                    codexTurnUsers[id] = recent
+                }
+            }
+        }
         guard sessionFeeds[id] != nil else { return }
         switch method {
         case "item/started", "item/completed":
-            let item = object(p["item"])
-            if string(item["type"]) == "contextCompaction", let before = ledger(id).meter.used {
-                sessionFeeds[id]?.compactionInput = (string(item["id"]), before)
+            let entry = Self.codexFeedEntry(p), received = Date()
+            if string(entry["type"]) == "contextCompaction", let before = ledger(id).meter.used {
+                sessionFeeds[id]?.compactionInput = (string(entry["id"]), before)
             }
             feed(id) { [weak self] feed in
                 guard let self else { return }
-                for shown in self.codexFeedItems(item, feed: feed) { feed.upsert(shown) }
+                var item = entry
+                let key = string(item["id"])
+                if method == "item/started" {
+                    let ms = (item["startedAtMs"] as? NSNumber)?.doubleValue
+                    feed.codexStarts[key] = (ms.map { Date(timeIntervalSince1970: $0 / 1000) } ?? received, ms)
+                } else if let ms = feed.codexStarts[key]?.wireMs {
+                    item["startedAtMs"] = ms
+                }
+                for shown in self.codexFeedItems(item, feed: feed) {
+                    feed.upsert(shown, replaceStart: item["startedAtMs"] is NSNumber)
+                }
+                if method == "item/completed" { feed.codexStarts[key] = nil }
                 if string(item["type"]) == "reasoning", method == "item/started" { feed.activeStatus = "Thinking…" }
             }
         case "item/agentMessage/delta": feed(id) { $0.stream(string(p["delta"]), id: string(p["itemId"]), kind: .assistant) }
@@ -242,17 +327,24 @@ import YmuxProtocol
             : inner.replacingOccurrences(of: #"\""#, with: "\"").replacingOccurrences(of: #"\$"#, with: "$")
     }
     func codexFeedItems(_ item: Object, feed: SessionFeed) -> [AgentFeedItem] {
-        let id = string(item["id"]), started = item["startedAtMs"] as? Double
-        var shown = AgentFeedItem(id: id, kind: .tool, timestamp: started.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date(), timestampKnown: started != nil || feed.held == nil)
+        let id = string(item["id"]), started = (item["startedAtMs"] as? NSNumber)?.doubleValue
+        let start = started.map { Date(timeIntervalSince1970: $0 / 1000) } ?? feed.codexStarts[id]?.date
+        var shown = AgentFeedItem(id: id, kind: .tool, timestamp: start ?? Date(),
+                                  timestampKnown: start != nil || feed.held == nil)
         shown.durationMs = item["durationMs"] as? Int
+        if let end = (item["completedAtMs"] as? NSNumber)?.doubleValue, end >= (started ?? 0) {
+            shown.completedAt = Date(timeIntervalSince1970: end / 1000)
+            if shown.durationMs == nil, let started { shown.durationMs = Int(exactly: end - started) }
+        }
         shown.exitCode = item["exitCode"] as? Int
         shown.decision = callLedgers[feed.sessionID]?.pendingReviews[id]
         if let args = item["arguments"] as? Object { shown.measure(args) }
         shown.toolStatus = ["inProgress": .inProgress, "failed": .failed, "declined": .cancelled][string(item["status"])] ?? .completed
         switch string(item["type"]) {
         case "userMessage":
-            shown.kind = .user; shown.toolStatus = nil; shown.text = SessionFeed.userText(Self.userText(item))
-            return shown.text.isEmpty ? [] : [shown]
+            guard var user = SessionFeed.codexUser(item) else { return [] }
+            user.timestampKnown = shown.timestampKnown
+            return [user]
         case "agentMessage", "plan":
             shown.kind = .assistant; shown.toolStatus = nil; shown.text = string(item["text"])
             return shown.text.isEmpty ? [] : [shown]
@@ -270,7 +362,7 @@ import YmuxProtocol
             shown.measure(["command": string(item["command"]), "cwd": string(item["cwd"])])
             shown.arguments = "command: " + command + "\ncwd: " + string(item["cwd"])
             if let code = item["exitCode"] as? Int, code != 0 { shown.toolStatus = .failed }
-            if let output = item["aggregatedOutput"] as? String { feed.setOutput(output, on: &shown) }
+            if let output = item["aggregatedOutput"] as? String { feed.setOutput(output, on: &shown, older: feed.held != nil) }
             return [shown]
         case "fileChange":
             return (item["changes"] as? [Object] ?? []).enumerated().map { at, change in
@@ -291,14 +383,14 @@ import YmuxProtocol
             shown.arguments = Self.formatToolArguments(object(item["arguments"]), toolName: shown.text)
             let content = object(item["result"])["content"] as? [Object] ?? []
             if !content.isEmpty || item["error"] is Object {
-                feed.setOutput(content.map { string($0["text"]) }.filter { !$0.isEmpty }.joined(separator: "\n") + string(object(item["error"])["message"]), on: &shown)
+                feed.setOutput(content.map { string($0["text"]) }.filter { !$0.isEmpty }.joined(separator: "\n") + string(object(item["error"])["message"]), on: &shown, older: feed.held != nil)
             }
             return [shown]
         case "dynamicToolCall":
             shown.text = "call_mcp_tool"; shown.title = string(item["tool"]); shown.subtitle = string(item["tool"]).hasPrefix("ymux_") ? "ymux" : string(item["namespace"])
             shown.arguments = Self.formatToolArguments(object(item["arguments"]), toolName: shown.text)
             if item["success"] as? Bool == false { shown.toolStatus = .failed }
-            if let content = item["contentItems"] as? [Object] { feed.setOutput(content.map { string($0["text"]) }.joined(separator: "\n"), on: &shown) }
+            if let content = item["contentItems"] as? [Object] { feed.setOutput(content.map { string($0["text"]) }.joined(separator: "\n"), on: &shown, older: feed.held != nil) }
             return [shown]
         case "collabAgentToolCall":
             shown.kind = .background; shown.text = "invoke_subagent"; shown.title = string(item["tool"]); shown.subtitle = String(string(item["prompt"]).prefix(120))
@@ -317,15 +409,28 @@ import YmuxProtocol
 
     func loadClaudeFeed(_ session: Session, _ feed: SessionFeed) async {
         let thread = session.threadID, workspace = session.workspace, projects = claudeProjectsDirectory
-        let rows = await Task.detached { UncheckedObject(["rows": Self.claudeTranscriptURL(threadID: thread, workspace: workspace, projects: projects).map { SessionFeed.claudeHistory($0) } ?? []]) }.value
-        guard sessionFeeds[session.id] === feed else { return }
-        let history = rows.value["rows"] as? [Object] ?? []
         let log = ledger(session.id)
-        let backfill = log.calls.isEmpty
-        for row in history {
-            feed.addClaudeRow(row)
-            if backfill { log.claudeHistory(row) }
-        }
+        // Do not mix history into a turn that starts while we read. Publish a backfill only
+        // if the live ledger still needs it when the snapshot is complete.
+        let history = log.calls.isEmpty ? CallLedger(thread: thread, basis: log.meter.basis, channel: ContextMeterChannel()) : nil
+        await Task.detached { [weak self] in
+            guard let url = Self.claudeTranscriptURL(threadID: thread, workspace: workspace, projects: projects),
+                  var rows = try? TranscriptRows(url, claude: true) else { return }
+            while let row = try? rows.next() {
+                let boxed = UncheckedObject(row)
+                let current = await MainActor.run { [weak self] in
+                    guard self?.sessionFeeds[feed.sessionID] === feed else { return false }
+                    feed.addClaudeRow(boxed.value)
+                    history?.claudeHistory(boxed.value)
+                    return true
+                }
+                if !current { break }
+            }
+        }.value
+        guard sessionFeeds[session.id] === feed else { return }
+        if let history { log.backfillClaude(history) }
+        let agent = (terminals as? AgentRuns)?.headless[session.id] as? HeadlessClaude
+        feed.reconcile(agent?.handedUsers(for: thread) ?? [])
         // A call the last process never finished isn't running now.
         if view.session(session.id)?.activeTurn == nil { feed.settle() }
         finishFeedHistory(feed, items: feed.items)
@@ -336,28 +441,39 @@ import YmuxProtocol
     /// Pi gives its history over the protocol, so it needs its process.
     func loadPiFeed(_ session: Session, _ feed: SessionFeed) async {
         try? await ensureTerminalCLI(session.id)
+        guard sessionFeeds[session.id] === feed else { return }
         guard let agent = (terminals as? AgentRuns)?.headless[session.id] as? HeadlessPi else { finishFeedHistory(feed, items: nil); return }
         agent.askForHistory()
     }
 }
 
 extension SessionFeed {
-    /// The last rows of a Claude Code history file; a long conversation's has tens of megabytes.
-    nonisolated static func claudeHistory(_ url: URL, limit: Int = 6_000_000) -> [Object] {
-        guard let file = try? FileHandle(forReadingFrom: url), let size = try? file.seekToEnd() else { return [] }
-        defer { try? file.close() }
-        let start = size > UInt64(limit) ? size - UInt64(limit) : 0
-        guard (try? file.seek(toOffset: start)) != nil, let data = try? file.readToEnd() else { return [] }
-        return data.split(separator: 10).dropFirst(start > 0 ? 1 : 0).compactMap { (try? JSONSerialization.jsonObject(with: Data($0))) as? Object }
+    static func codexUser(_ raw: Object) -> AgentFeedItem? {
+        let text = userText(Coordinator.userText(raw))
+        guard !text.isEmpty else { return nil }
+        let sent = (raw["startedAtMs"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
+        return AgentFeedItem(id: string(raw["id"]), kind: .user, text: text, timestamp: sent ?? Date(), timestampKnown: true)
     }
-    /// The ID of the main conversation's last message.
+
+    /// The ID of the main conversation's last message, including a user tool result.
     nonisolated static func lastClaudeRow(_ url: URL) -> String {
-        string(claudeHistory(url, limit: 2_000_000).last { ["user", "assistant"].contains(string($0["type"])) && $0["isSidechain"] as? Bool != true }?["uuid"])
+        guard var rows = try? TranscriptRows(url, claude: true) else { return "" }
+        var last = ""
+        while let row = try? rows.next() {
+            if ["user", "assistant"].contains(string(row["type"])), row["isSidechain"] as? Bool != true {
+                last = string(row["uuid"])
+            }
+        }
+        return last
     }
     nonisolated static func resultText(_ content: Any?) -> String {
         content as? String ?? (content as? [Object] ?? []).map { string($0["type"]) == "image" ? "[image]" : string($0["text"]) }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
-    private static func date(_ row: Object) -> Date? { (row["timestamp"] as? String).flatMap { try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) } }
+    private static func date(_ row: Object) -> Date? {
+        guard let raw = row["timestamp"] as? String else { return nil }
+        return (try? Date(raw, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+            ?? (try? Date(raw, strategy: .iso8601))
+    }
     func beginTurn() {
         if Coordinator.agyStepsAreAllTerminal(steps) { steps = [] }
         activeStatus = "Thinking…"
@@ -367,13 +483,24 @@ extension SessionFeed {
     /// ID from either, so history read while a turn runs doesn't show twice.
     func addClaudeRow(_ row: Object) {
         guard row["isSidechain"] as? Bool != true, string(row["parent_tool_use_id"]).isEmpty else { return }
-        let message = object(row["message"]), key = string(row["uuid"]), date = Self.date(row) ?? Date()
-        func add(_ item: AgentFeedItem) { var item = item; item.timestamp = date; item.timestampKnown = true; upsert(item) }
+        let message = object(row["message"]), key = string(row["uuid"])
+        let date = Self.date(row) ?? (held == nil && row["timestamp"] == nil ? Date() : nil)
+        func add(_ item: AgentFeedItem) {
+            var item = item
+            if let date { item.timestamp = date }
+            item.timestampKnown = date != nil
+            upsert(item)
+        }
         switch string(row["type"]) {
         case "assistant":
             let id = string(message["id"])
             for block in message["content"] as? [Object] ?? [] {
-                let at = blocks[id, default: 0]; blocks[id] = at + 1
+                let at = blocks[id, default: 0]
+                if at == 0 {
+                    blockOrder.append(id)
+                    if blockOrder.count > Self.itemLimit { blocks[blockOrder.removeFirst()] = nil }
+                }
+                blocks[id] = at + 1
                 switch string(block["type"]) {
                 case "text" where !string(block["text"]).isEmpty: add(AgentFeedItem(id: "\(id)#\(at)", kind: .assistant, text: string(block["text"])))
                 case "thinking" where !string(block["thinking"]).isEmpty: add(AgentFeedItem(id: "\(id)#\(at)", kind: .thought, text: string(block["thinking"]), title: "Thinking"))
@@ -395,8 +522,9 @@ extension SessionFeed {
                         let reason = items[i].decision?.reason ?? permission["reason_type"] as? String
                         items[i].decision = FeedDecision(decision, source: permission["source"] as? String, reason: reason)
                     }
-                    if items[i].hasKnownTimestamp, Self.date(row) != nil || row["timestamp"] == nil {
-                        items[i].durationMs = max(0, Int(date.timeIntervalSince(items[i].timestamp) * 1000))
+                    if let date, items[i].hasKnownTimestamp, date >= items[i].timestamp {
+                        items[i].completedAt = date
+                        items[i].durationMs = Int(date.timeIntervalSince(items[i].timestamp) * 1000)
                     }
                 }
             }
@@ -482,30 +610,52 @@ extension SessionFeed {
     // MARK: Pi
 
     func addPiMessage(_ message: Object, id: String = UUID().uuidString) {
-        let sent = (message["timestamp"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
-        func add(_ item: AgentFeedItem) { var item = item; if let sent { item.timestamp = sent }; item.timestampKnown = true; upsert(item) }
+        let sent = (message["timestamp"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+        func add(_ item: AgentFeedItem) { var item = item; if let sent { item.timestamp = sent }; item.timestampKnown = sent != nil || held == nil; upsert(item) }
         let parts = message["content"] as? [Object] ?? [["type": "text", "text": string(message["content"])]]
         switch string(message["role"]) {
         case "user":
             let text = Self.userText(Self.resultText(parts))
+            // Pi stores the input before emitting message_end. Either the event or get_messages
+            // can arrive first, and Pi doesn't supply a stable message ID.
+            if let sent, items.contains(where: { $0.kind == .user && $0.timestamp == sent && $0.text == text }) { return }
             if !text.isEmpty { add(AgentFeedItem(id: id, kind: .user, text: text)) }
         case "assistant":
             for (at, part) in parts.enumerated() {
                 switch string(part["type"]) {
                 case "text" where !string(part["text"]).isEmpty: add(AgentFeedItem(id: "\(id)#\(at)", kind: .assistant, text: string(part["text"])))
                 case "thinking" where !string(part["thinking"]).isEmpty: add(AgentFeedItem(id: "\(id)#\(at)", kind: .thought, text: string(part["thinking"]), title: "Thinking"))
-                case "toolCall": addPiCall(string(part["name"]), id: string(part["id"]), input: object(part["arguments"]), sent: sent)
+                case "toolCall": addPiCall(string(part["name"]), id: string(part["id"]), input: object(part["arguments"]))
                 default: break
                 }
             }
             if let error = message["errorMessage"] as? String, string(message["stopReason"]) == "error" { add(AgentFeedItem(id: id + "#error", kind: .status, text: error, title: "Error")) }
-        case "toolResult": setPiResult(string(message["toolCallId"]), message, done: true, failed: message["isError"] as? Bool == true)
+        case "toolResult":
+            let tool = string(message["toolCallId"])
+            setPiResult(tool, message, done: true, failed: message["isError"] as? Bool == true)
+            if let sent, let i = items.lastIndex(where: { $0.id == tool }) {
+                items[i].completedAt = sent
+            }
         default: break
         }
     }
-    func addPiCall(_ tool: String, id: String, input: Object, sent: Date? = nil) {
+    func startPiCall(_ tool: String, id: String, input: Object, at date: Date) {
+        addPiCall(tool, id: id, input: input)
+        if let i = items.lastIndex(where: { $0.id == id }) {
+            items[i].timestamp = date
+            items[i].timestampKnown = true
+        }
+    }
+
+    func addPiCall(_ tool: String, id: String, input: Object) {
         guard !items.contains(where: { $0.id == id }) else { return }
-        func upsert(_ item: AgentFeedItem) { var item = item; item.measure(input); if let sent { item.timestamp = sent }; item.timestampKnown = true; self.upsert(item) }
+        // The enclosing message can precede execution by minutes. History has only the result time.
+        func upsert(_ item: AgentFeedItem) {
+            var item = item
+            item.measure(input)
+            item.timestampKnown = false
+            self.upsert(item)
+        }
         // Pi's own tools are Claude Code's under lower-case names.
         let path = string(input["path"])
         switch tool {

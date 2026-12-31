@@ -114,6 +114,8 @@ public enum HostAPI {
         /// Protocol 2: Claude Code, Codex and Pi in Chat UI: `session.setPanel`,
         /// `panel` on workspace sessions and `panelProviders` in the model settings.
         case sessionPanel = "session.panel"
+        /// Protocol 2: the owner can rebuild a Chat UI feed from provider history.
+        case sessionFeedReload = "session.feed.reload"
         /// `session.timeline`, and `panel` on agent statuses: the conversation of an agent using Chat UI (versions 1 and 2).
         case sessionTimeline = "session.timeline"
         /// Structured native approval cards on goal summaries and `attention.answer` over protocol v1 & v2.

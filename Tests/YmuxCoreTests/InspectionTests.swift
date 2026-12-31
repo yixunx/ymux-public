@@ -148,6 +148,20 @@ import YmuxProtocol
         XCTAssertNil(log.breakdown)
     }
 
+    func testCodexRolloutKeepsEarlyUsageAndHonorsRollback() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let call = #"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":20,"output_tokens":5},"total_token_usage":{"total_tokens":25}}}}"#
+        let padding = #"{"type":"response_item","payload":{"type":"function_call_output","output":"\#(String(repeating: "x", count: 6_100_000))"}}"#
+        let rows = [#"{"type":"turn_context","payload":{"turn_id":"t"}}"#, call, padding]
+        try rows.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(CallLedger.codexHistory(url).map(\.id), ["t:25"])
+        for reset in [#"{"type":"compacted"}"#, #"{"type":"event_msg","payload":{"type":"thread_rolled_back"}}"#] {
+            try [call, reset].joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+            XCTAssertTrue(CallLedger.codexHistory(url).isEmpty)
+        }
+    }
+
     func testCodexAndPiUsage() async throws {
         let codex = try XCTUnwrap(InspectionCall(codex: ["last": ["inputTokens": 81000, "cachedInputTokens": 80200, "outputTokens": 350,
                                                                       "reasoningOutputTokens": 100], "modelContextWindow": 270000], turn: "t"))

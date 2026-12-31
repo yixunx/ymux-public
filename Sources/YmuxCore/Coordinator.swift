@@ -1,5 +1,6 @@
 import Foundation
 import YmuxPrompts
+import YmuxProtocol
 #if canImport(Combine)
 import Combine
 #endif
@@ -201,6 +202,8 @@ import Combine
     var callLedgers: [String: CallLedger] = [:]
     /// Timelines of Claude Code, Codex and Pi agents whose panel was opened (SessionFeed.swift).
     var sessionFeeds: [String: SessionFeed] = [:]
+    /// Codex can report userMessage before the panel opens and before thread/items/list includes it.
+    var codexTurnUsers: [String: (thread: String, turn: String, items: [AgentFeedItem])] = [:]
     var agyConnecting: [String: Task<AgyACPSession, Error>] = [:]
     var agySessionRules: [String: [AgyApprovalRule]] = [:]
     var agyAllowRulesCache = AgyAllowRulesCache()

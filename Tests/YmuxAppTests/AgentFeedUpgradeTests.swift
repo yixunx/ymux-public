@@ -8,6 +8,25 @@ import YmuxProtocol
 
 final class AgentFeedUpgradeTests: XCTestCase {
 
+    @MainActor func testNarrowTimestampColumnReservesEightDigitsBesideMetrics() throws {
+        let date = try Date("2026-01-01T12:00:44Z", strategy: .iso8601)
+        let block = FeedBlock.assistant(id: "x", text: "Reply", timestamp: date)
+        let formatter = FeedStampFormatter(locale: Locale(identifier: "en_GB"), timeZone: TimeZone(secondsFromGMT: 0)!)
+        let stamp = try XCTUnwrap(formatter.stamps(for: [FeedTurn(id: "t", blocks: [block], isActiveTurn: false)])["x"])
+        XCTAssertEqual(stamp.short, "12:00:44")
+        for size: CGFloat in [14, 18] {
+            let column = FeedTimestampColumn(stamp: stamp, fontSize: size, theme: .githubLight)
+            let width = NSHostingView(rootView: column).fittingSize.width
+            let measured = NSHostingView(rootView: Text(verbatim: stamp.short).font(.system(size: size - 3).monospacedDigit())).fittingSize.width
+            XCTAssertGreaterThanOrEqual(width, measured)
+            for panel: CGFloat in [300, 420, 900] {
+                let metrics = Text("+42 −7  exit 1").font(.system(size: size - 1.5).monospacedDigit()).fixedSize()
+                let available = panel - 34 - 18 - 7
+                XCTAssertLessThan(width + NSHostingView(rootView: metrics).fittingSize.width, available)
+            }
+        }
+    }
+
     // MARK: - Prepend Anchor Preservation (Math + Real NSScrollView)
 
     func testPrependAdjustedOriginYMathFlippedAndUnflipped() {
@@ -173,6 +192,78 @@ final class AgentFeedUpgradeTests: XCTestCase {
     }
 
     // MARK: - TextKit 1 Markdown Measurement & Styling
+
+    @MainActor
+    func testPooledProseKeepsFirstAndLastLinesVisibleWhenShrinking() throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try Coordinator(directory: root)
+        model.state.settings.terminalFontSize = 16
+        func session(_ name: String, _ count: Int) -> Session {
+            let session = Session(projectID: "p", title: name, workspace: root.path, manager: false)
+            let lines = (1...count).map { "\(name) line \($0)" }.joined(separator: "\n")
+            // Keep the entire first paragraph as a folded prompt preview.
+            let text = lines + "\n\n" + String(repeating: "folded ", count: 250)
+            model.liveOutput.setFeed([.init(id: name, kind: .user, text: text)], for: session.id)
+            return session
+        }
+        let tall = session("Tall", 11), target = session("Target", 9), short = session("Short", 1)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1164, height: 740),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingController(rootView: AgentSessionFeedView(model: model, session: short))
+        host.sizingOptions = []
+        window.contentView = host.view
+        typealias Prose = FeedProseTextView.SizedProseTextView
+        func find(_ view: NSView) -> Prose? {
+            if let prose = view as? Prose { return prose }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        func show(_ session: Session) throws -> Prose {
+            host.rootView = AgentSessionFeedView(model: model, session: session)
+            let end = Date().addingTimeInterval(3)
+            repeat {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                host.view.layoutSubtreeIfNeeded()
+                if let view = find(host.view), view.string.hasPrefix(session.title), view.bounds.height > 0 { break }
+            } while Date() < end
+            let view = try XCTUnwrap(find(host.view))
+            XCTAssertTrue(view.string.hasPrefix(session.title))
+            return view
+        }
+        _ = try show(short)
+        let baseline = try show(target)
+        let frame = baseline.convert(baseline.bounds, to: host.view)
+        let taller = try show(tall)
+        XCTAssertGreaterThan(taller.frame.height, frame.height)
+        // Observe the real pool handoff, before a subsequent layout or redraw can repair it.
+        let center = NotificationCenter.default
+        var handoffHeight: CGFloat?
+        let token = center.addObserver(forName: NSTextStorage.didProcessEditingNotification,
+                                       object: taller.textStorage, queue: .main) { [prefix = target.title] _ in
+            MainActor.assumeIsolated {
+                if taller.string.hasPrefix(prefix) { handoffHeight = taller.bounds.height }
+            }
+        }
+        defer { center.removeObserver(token) }
+        let view = try show(target)
+        XCTAssertTrue(view === taller)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(handoffHeight), frame.height)
+        XCTAssertEqual(view.convert(view.bounds, to: host.view), frame)
+        XCTAssertEqual(view.bounds.origin, .zero)
+        XCTAssertEqual(view.textContainerOrigin, .zero)
+        let layout = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        layout.ensureLayout(for: container)
+        func glyph(_ index: Int) -> NSRect {
+            let rect = layout.boundingRect(forGlyphRange: NSRange(location: index, length: 1), in: container)
+            return view.convert(rect, to: host.view)
+        }
+        XCTAssertEqual(glyph(0).minY, frame.minY)
+        let last = glyph(layout.numberOfGlyphs - 1)
+        XCTAssertTrue(frame.contains(last))
+        XCTAssertEqual(last.maxY, frame.maxY)
+    }
 
     @MainActor
     func testShortFeedKeepsCommittedLayoutThroughProbesAndSessionReuse() throws {

@@ -12,12 +12,14 @@ actor AgentFeedBuilder {
     final class Snapshot: Sendable {
         let key: Key
         let result: FeedBuildResult
+        let stamps: [String: FeedStamp]
         let prompts: [String: FeedMarkdown.Prompt]
         let markdown: [String: [FeedMarkdown.Segment]]
 
-        init(key: Key, result: FeedBuildResult, prompts: [String: FeedMarkdown.Prompt] = [:], markdown: [String: [FeedMarkdown.Segment]]) {
+        init(key: Key, result: FeedBuildResult, stamps: [String: FeedStamp] = [:], prompts: [String: FeedMarkdown.Prompt] = [:], markdown: [String: [FeedMarkdown.Segment]]) {
             self.key = key
             self.result = result
+            self.stamps = stamps
             self.prompts = prompts
             self.markdown = markdown
         }
@@ -25,6 +27,7 @@ actor AgentFeedBuilder {
 
     private let cache = FeedPresentationCache()
     private var last: Snapshot?
+    private var formatter: FeedStampFormatter?
 
     func build(key: Key, items: [AgentFeedItem], directories: [URL], fullOutputs: [String: String]) throws -> Snapshot {
         try Task.checkCancellation()
@@ -63,7 +66,11 @@ actor AgentFeedBuilder {
             }
         }
         try Task.checkCancellation()
-        let snapshot = Snapshot(key: key, result: result, prompts: prompts, markdown: markdown)
+        if last?.key.locale != key.locale || last?.key.timeZone != key.timeZone {
+            formatter = FeedStampFormatter(locale: key.locale, timeZone: key.timeZone)
+        }
+        let stamps = formatter?.stamps(for: result.turns, today: key.today) ?? [:]
+        let snapshot = Snapshot(key: key, result: result, stamps: stamps, prompts: prompts, markdown: markdown)
         last = snapshot
         return snapshot
     }

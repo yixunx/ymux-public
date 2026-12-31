@@ -64,6 +64,14 @@ struct NavigationPlace: Equatable {
     @Published fileprivate(set) var region: FocusRegion?
 }
 
+/// The active panel owns a short detour within the current workspace page.
+/// Its identity doubles as the token when a panel is replaced.
+@MainActor protocol WorkspaceLocalHistory: AnyObject {
+    func canGo(forward: Bool) -> Bool
+    func move(forward: Bool)
+    func dismiss()
+}
+
 /// Keyboard-only navigation for the workspace window: focus regions and their
 /// outline, back/forward history, recents for ⌘P and the ⇧⌘J cursor. Focus moves
 /// through AppKit's first responder, so it works the same from a terminal, a
@@ -74,6 +82,20 @@ struct NavigationPlace: Equatable {
     private(set) weak var model: (any WorkspaceHost)?
     private(set) weak var terminals: TerminalPool?
     var history = WorkspaceHistory<NavigationPlace>()
+    weak var localHistory: (any WorkspaceLocalHistory)?
+
+    func moveLocally(forward: Bool) -> Bool {
+        guard let localHistory, localHistory.canGo(forward: forward) else { return false }
+        localHistory.move(forward: forward)
+        return true
+    }
+
+    func clearLocalHistory(owner: (any WorkspaceLocalHistory)? = nil) {
+        guard let target = owner ?? localHistory else { return }
+        target.dismiss()
+        if localHistory === target { localHistory = nil }
+    }
+
     var currentInboxItem: (() -> InboxItem?)?
     var recents = RecentList()
     /// ⇧⌘J's last stop, for when the window shows something other than a goal.

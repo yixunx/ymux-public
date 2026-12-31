@@ -753,6 +753,67 @@ final class AgentFeedPresentationTests: XCTestCase {
         XCTAssertTrue(res.autoExpandedRowIDs.contains("f1"))
     }
 
+    func testFeedStampContrastAcrossPanelThemes() {
+        for theme in WorkspaceTheme.allCases {
+            let panel = theme.agentPanelTheme()
+            XCTAssertGreaterThanOrEqual(WorkspaceTheme.contrast(panel.color(.secondaryText), panel.background), 4.5, theme.id)
+            XCTAssertGreaterThanOrEqual(WorkspaceTheme.contrast(panel.color(.mutedText), panel.background), 3.0, theme.id)
+        }
+    }
+
+    func testEveryKnownBlockAndRowHasSecondsWithoutSuppressingRepeats() throws {
+        let base = try Date("2026-12-30T11:59:55Z", strategy: .iso8601)
+        func at(_ seconds: Double) -> Date { base.addingTimeInterval(seconds) }
+        var items: [AgentFeedItem] = [
+            .init(id: "u", kind: .user, text: "Prompt", timestamp: base),
+            .init(id: "th", kind: .thought, text: "Check", timestamp: base),
+            .init(id: "read", kind: .tool, text: "read_file", toolStatus: .completed, timestamp: at(1)),
+            .init(id: "a", kind: .assistant, text: "Mid", timestamp: at(2)),
+            .init(id: "bg", kind: .background, text: "Worker", title: "Check", toolStatus: .completed, timestamp: at(5)),
+            .init(id: "s", kind: .status, text: "Status", timestamp: at(6)),
+            .init(id: "c", kind: .compaction, title: "Compact", timestamp: at(7)),
+            .init(id: "unknown", kind: .tool, text: "search", timestampKnown: false),
+            .init(id: "reply", kind: .assistant, text: "Done", timestamp: at(43205))
+        ]
+        items[2].durationMs = 2000
+        let turns = FeedPresentation.build(items: items).turns
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let us = FeedStampFormatter(locale: Locale(identifier: "en_US_POSIX"), timeZone: utc)
+        let stamps = us.stamps(for: turns, today: base)
+        for block in turns.flatMap(\.blocks) where block.startTime != nil {
+            XCTAssertNotNil(stamps[block.id]?.full)
+            XCTAssertEqual(stamps[block.id]?.seconds.count, 3)
+        }
+        XCTAssertTrue(stamps["u"]?.header?.contains("11:59:55") == true)
+        let group = try XCTUnwrap(stamps["group:th"])
+        XCTAssertEqual(group.short, "11:59:55")
+        XCTAssertEqual(group.dimming, .second)
+        XCTAssertEqual(group.rows["th"]?.short, "11:59:55")
+        XCTAssertEqual(group.rows["read"]?.short, "11:59:56")
+        XCTAssertEqual(group.rows["read"]?.dimming, .minute)
+        XCTAssertEqual(group.arrow, "→ 11:59:58")
+        XCTAssertTrue(group.arrowHelp?.contains("ended") == true)
+        XCTAssertEqual(stamps["a"]?.dimming, .minute)
+        XCTAssertEqual(stamps["unknown"]?.short, "—")
+        XCTAssertTrue(stamps["bg"]?.header?.contains("PM") == true)
+        XCTAssertTrue(stamps["reply"]?.header?.contains("Dec") == true)
+        let uk = FeedStampFormatter(locale: Locale(identifier: "en_GB"), timeZone: utc)
+        let other = uk.stamps(for: turns, today: base)
+        XCTAssertNil(other["bg"]?.header)
+        XCTAssertEqual(other["reply"]?.short, "00:00:00")
+        XCTAssertNotNil(other["reply"]?.header)
+        items[2].durationMs = nil
+        let startOnly = us.stamps(for: FeedPresentation.build(items: items).turns)
+        XCTAssertEqual(startOnly["group:th"]?.arrow, "→ 11:59:56")
+        XCTAssertTrue(startOnly["group:th"]?.arrowHelp?.contains("started") == true)
+        items[2].toolStatus = .inProgress
+        XCTAssertNil(us.stamps(for: FeedPresentation.build(items: items).turns)["group:th"]?.arrow)
+        for i in items.indices { items[i].timestampKnown = false }
+        let missing = us.stamps(for: FeedPresentation.build(items: items).turns)
+        XCTAssertEqual(missing.values.compactMap(\.header), ["Time not recorded"])
+        XCTAssertTrue(missing.values.allSatisfy { $0.short.isEmpty && $0.rows.values.allSatisfy { $0.short.isEmpty } })
+    }
+
     // MARK: - Step Timestamps & Cross-Day Formatting (#521)
 
     func testStepTimestampsRespectKnownFlagAndCrossDayFormatting() {

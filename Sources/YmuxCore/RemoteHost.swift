@@ -1027,7 +1027,15 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         }
         return try await client.inspectSession(request)
     }
-    public func loadSessionFeed(_ id: String) async {
+    public var supportsFeedReload: Bool { link == .connected && hello?.supports(.sessionFeedReload) == true }
+    public func reloadSessionFeed(_ id: String) async {
+        guard supportsFeedReload else { return }
+        // An ordinary in-flight snapshot must not swallow the explicit refresh.
+        await inFlightFeedLoads[id]?.value
+        await fetchSessionFeed(id, reload: true)
+    }
+    public func loadSessionFeed(_ id: String) async { await fetchSessionFeed(id, reload: false) }
+    private func fetchSessionFeed(_ id: String, reload: Bool) async {
         guard link == .connected, hello?.supports(.agyACP) == true else { return }
         if let existing = inFlightFeedLoads[id] {
             await existing.value
@@ -1037,7 +1045,7 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.inFlightFeedLoads.removeValue(forKey: id) }
-            let answer = try? await self.client.sessionFeed(id)
+            let answer = try? await self.client.sessionFeed(id, reload: reload)
             let held = self.heldFeedChanges.removeValue(forKey: id) ?? []
             guard let snapshot = answer, self.feedEpoch == requestEpoch else { return }
             self.liveOutput.applyRemoteFeed(snapshot, epoch: requestEpoch)

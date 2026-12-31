@@ -348,6 +348,7 @@ struct NextWorkspaceView: View {
             commands.keyboard.revealsReply = nil
         }
         .onChange(of: tab) { _, value in
+            commands.keyboard.clearLocalHistory()
             commands.tab = value
             if case .goal(let id) = destination { goalTabs.shown(id, tab: value.rawValue) }
             recordCurrentPlace()
@@ -356,7 +357,7 @@ struct NextWorkspaceView: View {
             if mode.app != nil { showAgentPanel() }
         }
         .onChange(of: showInspector) { _, value in
-            if !value { panelSelection.dismissApp() }
+            if !value { commands.keyboard.clearLocalHistory(); panelSelection.dismissApp() }
             commands.inspectorShown = value
             // The panel shown or hidden on a review is for that review only (#318).
             if !Self.isReview(destination) { saveInspectorPreference(value) }
@@ -382,6 +383,7 @@ struct NextWorkspaceView: View {
         }
         .onChange(of: destination) { old, value in
             if let request = discussionReveal, value != .goal(request.goalID) { discussionReveal = nil }
+            commands.keyboard.clearLocalHistory()
             PerfMarks.mark("destination")
             panelSelection.select(.agent)
             pendingSelection?.cancel(); pendingSelection = nil
@@ -983,6 +985,7 @@ struct NextWorkspaceView: View {
 
     private func handle(_ action: WorkspaceAction) {
         let keyboard = commands.keyboard
+        if case .history(let forward) = action, keyboard.moveLocally(forward: forward) { return }
         keyboard.bringForward()
         switch action {
         // On a review (#309), Discussion, Canvas and Artifacts are its goal's tabs.

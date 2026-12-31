@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.387.0
+
+- **Back-and-forth navigation between Chat UI Context/Calls inspection and tool calls** ([#539](https://github.com/yixunx/ymux/issues/539)).
+  - Preserves each session's Inspection Drawer state (active tab, expanded tool batches, expanded call details and instruction documents, Calls paging, scroll position, and last visited tool) per `(host, session, thread)` across jumps and reopens via the bottom Context meter, while explicit links (`Cache drop`, `Compaction Summary`) still target their destination directly.
+  - Supports Mouse Back/Forward, trackpad swipe, and `⌘←` / `⌘→` to return straight to the inspected group and jump forward again without disturbing workspace history; pressing Back a second time or leaving the goal/session falls through to normal page history.
+  - Adds a compact top return and group-stepper strip (`← Context` / `← Calls`, `Turn · Call · i / N`, previous/next tool buttons in output-size order, and `×` dismiss) with single-shot jump scrolling and persistent row highlighting while stepping.
+- **Explicit second-precision timestamps in the Chat UI right panel across all four providers** ([#540](https://github.com/yixunx/ymux/issues/540)).
+  - Fixes provider timestamp data on history replay and live execution: merges outer `startedAtMs`/`completedAtMs` entries in Codex `thread/items/list` and live notifications, streams local Antigravity `transcript_full.jsonl` logs off-main to recover step start times (preserving in-process live clocks and durations on wake/hibernate), and updates Pi tool start times on `tool_execution_start` while leaving genuinely missing timestamps unknown instead of fabricating them.
+  - Restores explicit timestamps to every work group, tool/thought row, assistant message, background task, status line, and compaction divider in a fixed-width right-aligned column (`HH:MM:SS`, dimming repeated minutes without hiding digits, showing `→` group end/last-step times, `Time not recorded` / `—` for missing clocks, and `Started`/`Ended`/duration details inside expanded tool and thought rows).
+- **Streaming Claude Code transcript loading, startup prompt reconciliation, and Chat UI `Reload Feed`.**
+  - Replaces the `6 MB` raw-byte tail cutoff in `SessionFeed.claudeHistory` and `2 MB` cutoff in `lastClaudeRow` with 128 KiB streaming line-by-line reading (`TranscriptRows`) that byte-filters ignored multi-megabyte `api-request-blob` rows before JSON decoding, preventing long or PDF-heavy turns from dropping the initial user prompt and early tool calls (and decouples Codex rollout usage backfill from the old 6 MB window).
+  - Reconciles in-flight user prompts sent before the panel opens or before disk flush across Claude Code and Codex, deduplicates overlapping Pi history events, and adds **••• → Reload Feed** on local and remote hosts (`session.feed.reload`).
+- **Avoid stale-frame prose layout when switching Chat UI sessions.**
+  - Defers installing attributed text into recycled `FeedProseTextView` instances until `updateNSView` after SwiftUI mounts the view at its new host bounds, eliminating the stale previous-height layout window when switching from a taller prompt to a shorter one.
+
 ## 0.386.0
 
 - **Right-panel Chat UI visual polish with 100% verbatim prompts** ([#537](https://github.com/yixunx/ymux/issues/537)).

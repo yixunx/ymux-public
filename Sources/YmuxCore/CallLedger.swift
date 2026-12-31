@@ -42,6 +42,21 @@ import YmuxProtocol
         meter.threadID = thread
     }
 
+    /// Import the bounded history ring without replacing a live turn, its receipt or its channel.
+    func backfillClaude(_ history: CallLedger) {
+        guard ring.isEmpty, thread == history.thread else { return }
+        if documents.isEmpty { documents = history.documents }
+        guard !history.ring.isEmpty else { return }
+        ring = history.ring
+        earlier = history.earlier
+        earlierTurns = history.earlierTurns
+        earlierInTurn = history.earlierInTurn
+        previous = history.previous
+        meter.used = history.meter.used
+        meter.callID = history.meter.callID
+        channel.update(meter)
+    }
+
     func begin(_ id: String = UUID().uuidString, at date: Date = Date()) {
         if id == turn && start != nil { return }
         pricedCalls = 0

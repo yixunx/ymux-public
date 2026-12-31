@@ -41,7 +41,8 @@ extension CallLedger {
     nonisolated static func codexHistory(_ url: URL) -> [InspectionCall] {
         guard url.pathExtension == "jsonl", (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return [] }
         var calls = [InspectionCall](), turn = UUID().uuidString
-        for row in SessionFeed.claudeHistory(url) {
+        guard var rows = try? TranscriptRows(url, claude: false) else { return [] }
+        while let row = try? rows.next() {
             let payload = object(row["payload"])
             if string(row["type"]) == "compacted" || string(payload["type"]) == "thread_rolled_back" { calls.removeAll() }
             if let id = payload["turn_id"] as? String { turn = id }

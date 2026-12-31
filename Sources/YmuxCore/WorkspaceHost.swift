@@ -197,6 +197,8 @@ public extension WorkspaceDiscussionActions {
     @discardableResult func promptSession(_ id: String, text: String, steers: Bool) async throws -> HostAPI.SessionPromptOutcome
     func inspectSession(_ request: SessionInspectRequest) async throws -> SessionInspection
     func loadSessionFeed(_ id: String) async
+    var supportsFeedReload: Bool { get }
+    func reloadSessionFeed(_ id: String) async
     func fullToolOutput(sessionID: String, itemID: String) -> String?
     func fullToolOutputEntry(sessionID: String, itemID: String) -> (text: String, isComplete: Bool)?
     func openInNativeTUI(_ id: String) async throws

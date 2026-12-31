@@ -419,6 +419,7 @@ extension AppDelegate {
             guard let current = commands.inbox.current, !commands.inbox.isAway, let id = current.goalID, let host = commands.inbox.host(current) else { return false }
             return host.view.goal(id)?.status == "active"
         case .back, .forward:
+            if keyboard.localHistory?.canGo(forward: command == .forward) == true { return true }
             return keyboard.history.canGo(forward: command == .forward) {
                 NextWorkspaceView.canShowHistoryPlace($0, local: model, inbox: commands.inbox)
             }

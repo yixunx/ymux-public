@@ -8,6 +8,137 @@ struct InspectionTarget: Equatable {
     var document: String?
 }
 
+struct InspectionDrawerState: Equatable {
+    var threadID = ""
+    var tab = "context"
+    var expandedBatches = Set<String>()
+    var expandedMetrics = Set<String>()
+    var expandedDocuments = Set<String>()
+    var earlier = 0
+    var later = 0
+    var focusTurn: String?
+    var focusDocument: String?
+    var scrollTargetCallID: String?
+    var lastVisitedToolID: String?
+
+    mutating func focus(_ target: InspectionTarget) {
+        tab = target.tab
+        if tab == "calls" {
+            focusTurn = target.turn
+            scrollTargetCallID = nil
+            earlier = 0
+            later = 0
+        } else if let id = target.document {
+            expandedDocuments.insert(id)
+            focusDocument = id
+        }
+    }
+
+    mutating func remember(_ visit: InspectionVisit) {
+        tab = visit.tab
+        scrollTargetCallID = visit.callID
+        lastVisitedToolID = visit.tool.id
+    }
+}
+
+/// Keep just the jumpable entries in the order shown when the user left the drawer.
+struct InspectionVisit: Equatable {
+    struct Tool: Equatable {
+        let id: String
+        let title: String
+        let size: String?
+    }
+
+    let tab: String
+    let callID: String
+    let context: String?
+    let tools: [Tool]
+    private(set) var index: Int
+    var tool: Tool { tools[index] }
+
+    init?(_ call: InspectionCall, tab: String, toolID: String) {
+        let tools = ToolBatch(call).byOutput.compactMap { entry in
+            entry.destination.map { Tool(id: $0, title: entry.displayTitle, size: entry.sizeLabel) }
+        }
+        guard let index = tools.firstIndex(where: { $0.id == toolID }) else { return nil }
+        self.tab = tab
+        callID = call.id
+        if let turn = call.turnNumber, let step = call.callInTurn {
+            context = "Turn \(turn) · Call \(step)"
+        } else { context = nil }
+        self.tools = tools
+        self.index = index
+    }
+
+    func stepping(by offset: Int) -> Self {
+        var next = self
+        next.index = (index + offset % tools.count + tools.count) % tools.count
+        return next
+    }
+}
+
+/// Transient history belongs to the visible panel, independently of the saved drawer.
+@MainActor @Observable final class InspectionNavigation: WorkspaceLocalHistory {
+    var isOpen = false
+    private(set) var visit: InspectionVisit?
+    var activeVisit: InspectionVisit? { isOpen ? nil : visit }
+
+    func jump(_ visit: InspectionVisit) {
+        self.visit = visit
+        isOpen = false
+    }
+
+    func canGo(forward: Bool) -> Bool { visit != nil && forward == isOpen }
+    func move(forward: Bool) { isOpen = !forward }
+    func dismiss() {
+        visit = nil
+        isOpen = false
+    }
+}
+
+struct InspectionReturnBar: View {
+    let visit: InspectionVisit
+    let back: () -> Void
+    let step: (InspectionVisit) -> Void
+    let dismiss: () -> Void
+    @Environment(\.workspaceTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: back) {
+                Label(visit.tab.capitalized, systemImage: "arrow.left").labelStyle(.titleAndIcon)
+            }
+            .foregroundStyle(theme.linkColor).fixedSize()
+            .help(Shortcuts.help("Back to \(visit.tab.capitalized)", .backArrow))
+            if visit.tools.count > 1 {
+                Divider().frame(height: 14)
+                ViewThatFits(in: .horizontal) {
+                    if let context = visit.context {
+                        Text("\(context) · \(visit.index + 1) / \(visit.tools.count)").fixedSize()
+                    }
+                    Text("\(visit.index + 1) / \(visit.tools.count)").fixedSize()
+                }.monospacedDigit().layoutPriority(1)
+            }
+            Text(visit.tool.title)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(visit.tool.title)
+            if let size = visit.tool.size { Text(size).monospacedDigit().fixedSize() }
+            if visit.tools.count > 1 {
+                Button { step(visit.stepping(by: -1)) } label: { Image(systemName: "chevron.left").frame(width: 18, height: 20) }
+                    .help("Previous tool").accessibilityLabel("Previous tool")
+                Button { step(visit.stepping(by: 1)) } label: { Image(systemName: "chevron.right").frame(width: 18, height: 20) }
+                    .help("Next tool").accessibilityLabel("Next tool")
+            }
+            Button(action: dismiss) { Image(systemName: "xmark").frame(width: 18, height: 20) }
+                .help("Dismiss").accessibilityLabel("Dismiss tool navigation")
+        }
+        .lineLimit(1).buttonStyle(.plain).font(.system(size: 12))
+        .foregroundStyle(theme.secondaryTextColor)
+        .padding(.horizontal, 12).padding(.vertical, 5).background(theme.surfaceColor)
+    }
+}
+
 struct MeterReading {
     let sample: ContextMeter
     let fresh: Int?
@@ -82,22 +213,20 @@ struct InspectionDrawer: View {
     @ObservedObject var channel: ContextMeterChannel
     let fallback: ContextMeter
     let fresh: Int?
-    let target: InspectionTarget
+    @Binding var state: InspectionDrawerState
     let close: () -> Void
-    let jump: (String) -> Void
+    let jump: (InspectionVisit) -> Void
     @Environment(\.workspaceTheme) private var theme
-    @State private var tab = ""
     @State private var sections: [InspectionSection] = []
     @State private var error: String?
     @State private var loading = true
-    @State private var open = Set<Int>()
-    private var current: String { tab.isEmpty ? target.tab : tab }
+    private var current: String { state.tab }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
                 ForEach(["context", "calls", "instructions"], id: \.self) { name in
-                    Button(name.capitalized) { tab = name }
+                    Button(name.capitalized) { state.tab = name }
                         .fontWeight(name == current ? .semibold : .regular)
                         .foregroundStyle(name == current ? theme.linkColor : theme.secondaryTextColor)
                         .accessibilityIdentifier("inspect-" + name)
@@ -109,11 +238,11 @@ struct InspectionDrawer: View {
             .padding(.horizontal, 16).padding(.vertical, 10)
             Divider()
             if current == "calls", let section = sections.first(where: { $0.tab == current && $0.shape == "ledger" }) {
-                CallList(section: section, focus: target.turn, jump: jump)
+                CallList(section: section, state: $state, jump: jump)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 14) {
                             if current == "context" || error != nil {
                                 summary(sections.filter { $0.shape == "facts" || $0.shape == "breakdown" }.compactMap(\.meter).first ?? channel.value ?? fallback)
                             }
@@ -122,16 +251,19 @@ struct InspectionDrawer: View {
                             ForEach(sections.indices, id: \.self) { index in
                                 let section = sections[index]
                                 if section.tab == current {
-                                    sectionView(section, index: index).id(index)
+                                    sectionView(section).id(index)
                                 }
                             }
                         }
                         .padding(16)
                     }
-                    .onChange(of: sections) { _, values in
-                        if let id = target.document, let index = values.firstIndex(where: { $0.itemID == id }) {
-                            open.insert(index)
-                            DispatchQueue.main.async { proxy.scrollTo(index, anchor: .top) }
+                    // Only restore when this tab loads, never when new usage arrives.
+                    .onChange(of: sections.first?.tab) { _, loaded in
+                        guard loaded == current else { return }
+                        if current == "context", let id = state.scrollTargetCallID {
+                            proxy.scrollTo(id, anchor: .top)
+                        } else if let id = state.focusDocument, let index = sections.firstIndex(where: { $0.itemID == id }) {
+                            proxy.scrollTo(index, anchor: .top)
                         }
                     }
                 }
@@ -144,10 +276,7 @@ struct InspectionDrawer: View {
             let selected = current
             loading = true
             error = nil
-            if sections.first?.tab != selected {
-                sections = []
-                open.removeAll()
-            }
+            if sections.first?.tab != selected { sections = [] }
             do {
                 let response = try await host.inspectSession(.init(sessionID: session.id, threadID: session.threadID, tab: selected))
                 guard !Task.isCancelled else { return }
@@ -180,7 +309,7 @@ struct InspectionDrawer: View {
             .padding(.horizontal, 6).padding(.vertical, 2).background(theme.raisedColor, in: Capsule())
     }
 
-    @ViewBuilder private func sectionView(_ section: InspectionSection, index: Int) -> some View {
+    @ViewBuilder private func sectionView(_ section: InspectionSection) -> some View {
         switch section.shape {
         case "facts", "breakdown":
             if let facts = section.facts, !facts.isEmpty {
@@ -213,18 +342,19 @@ struct InspectionDrawer: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(calls) { call in
-                    ToolBatchRow(call: call, compact: false, jump: jump)
+                    ToolBatchRow(call: call, compact: false, state: $state, jump: jump).id(call.id)
                 }
             }
         case "document":
             if let body = section.document {
+                let key = section.itemID ?? section.title + ":" + (section.source ?? "")
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Button {
-                            if !open.insert(index).inserted { open.remove(index) }
+                            state.expandedDocuments.formSymmetricDifference([key])
                         } label: {
                             HStack {
-                                Image(systemName: open.contains(index) ? "chevron.down" : "chevron.right").font(.caption)
+                                Image(systemName: state.expandedDocuments.contains(key) ? "chevron.down" : "chevron.right").font(.caption)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(section.title).fontWeight(.medium)
                                     Text([section.source, section.precision].compactMap { $0 }.joined(separator: " · "))
@@ -240,7 +370,7 @@ struct InspectionDrawer: View {
                             NSPasteboard.general.setString(body, forType: .string)
                         } label: { Image(systemName: "doc.on.doc").foregroundStyle(theme.linkColor) }.help("Copy")
                     }
-                    if open.contains(index) {
+                    if state.expandedDocuments.contains(key) {
                         Text(verbatim: body).font(.system(size: 11, design: .monospaced))
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -300,19 +430,26 @@ struct ToolBatch {
 private struct ToolBatchRow: View {
     let call: InspectionCall
     let compact: Bool
-    let jump: (String) -> Void
+    @Binding var state: InspectionDrawerState
+    let jump: (InspectionVisit) -> Void
     @Environment(\.workspaceTheme) private var theme
-    @State private var expanded = false
+
+    private func select(_ entry: InspectionCallTool) {
+        if let id = entry.destination, let visit = InspectionVisit(call, tab: state.tab, toolID: id) {
+            jump(visit)
+        }
+    }
 
     var body: some View {
+        let expanded = state.expandedBatches.contains(call.id)
         let batch = ToolBatch(call)
         if let first = batch.entries.first, let delta = call.delta {
             let multiple = batch.entries.count > 1
             let enabled = multiple || first.destination != nil
             VStack(alignment: .leading, spacing: 8) {
                 Button {
-                    if multiple { expanded.toggle() }
-                    else if let id = first.destination { jump(id) }
+                    if multiple { state.expandedBatches.formSymmetricDifference([call.id]) }
+                    else { select(first) }
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
@@ -340,6 +477,7 @@ private struct ToolBatchRow: View {
                         }
                     }.contentShape(Rectangle())
                 }
+                .background { if !multiple { visitedMark(first) } }
                 .disabled(!enabled)
                 .help(multiple ? batch.summary : [batch.summary, first.subtitle].compactMap { $0 }.joined(separator: "\n"))
                 if multiple && expanded {
@@ -360,7 +498,7 @@ private struct ToolBatchRow: View {
 
     private func detail(_ entry: InspectionCallTool) -> some View {
         Button {
-            if let id = entry.destination { jump(id) }
+            select(entry)
         } label: {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -372,8 +510,15 @@ private struct ToolBatchRow: View {
                 arrow(entry)
             }.contentShape(Rectangle())
         }
+        .background { visitedMark(entry) }
         .disabled(entry.destination == nil)
         .help([entry.displayTitle, entry.subtitle].compactMap { $0 }.joined(separator: "\n"))
+    }
+
+    @ViewBuilder private func visitedMark(_ entry: InspectionCallTool) -> some View {
+        if let id = entry.destination, id == state.lastVisitedToolID {
+            RoundedRectangle(cornerRadius: 5).fill(theme.linkColor.opacity(0.12)).padding(-4)
+        }
     }
 
     private func arrow(_ entry: InspectionCallTool) -> some View {
@@ -407,14 +552,16 @@ struct CallPage {
 
 private struct CallList: View {
     let section: InspectionSection
-    let focus: String?
-    let jump: (String) -> Void
-    @State private var earlier = 0
-    @State private var later = 0
+    @Binding var state: InspectionDrawerState
+    let jump: (InspectionVisit) -> Void
     @Environment(\.workspaceTheme) private var theme
 
     var body: some View {
-        let page = CallPage(section.calls ?? [], focus: focus, earlier: earlier, later: later)
+        let calls = section.calls ?? []
+        let target = calls.first { $0.id == state.scrollTargetCallID }
+        let page = CallPage(calls, focus: target?.turnID ?? state.focusTurn, earlier: state.earlier, later: state.later)
+        // Give each call a direct lazy-stack anchor, even deep inside a long turn.
+        let visible = page.range.flatMap { page.groups[page.turns[$0]] ?? [] }
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 key(.gray, "Cached")
@@ -422,37 +569,40 @@ private struct CallList: View {
                 key(.orange, "Cache drop")
                 Spacer()
                 if page.range.lowerBound > 0 {
-                    Button("Show earlier") { earlier += 12 }.foregroundStyle(theme.linkColor)
+                    Button("Show earlier") { state.earlier += 12 }.foregroundStyle(theme.linkColor)
                 }
             }.font(.caption).padding(12)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if let count = section.earlier, count > 0 { Text("Earlier: \(count) calls").foregroundStyle(theme.mutedTextColor) }
-                        ForEach(page.range, id: \.self) { i in
-                            let id = page.turns[i]
+                        ForEach(visible) { call in
+                            let id = call.turnID
                             VStack(alignment: .leading, spacing: 7) {
-                                HStack {
-                                    Text("Turn \(page.groups[id]?.first?.turnNumber ?? i + 1)").fontWeight(.medium)
-                                    Spacer()
-                                    if let ms = page.groups[id]?.last?.turnDurationMs {
-                                        Text(InspectionCall.duration(ms)).foregroundStyle(theme.mutedTextColor)
+                                if page.groups[id]?.first?.id == call.id {
+                                    HStack {
+                                        Text("Turn \(call.turnNumber ?? (page.turns.firstIndex(of: id) ?? 0) + 1)").fontWeight(.medium)
+                                        Spacer()
+                                        if let ms = page.groups[id]?.last?.turnDurationMs {
+                                            Text(InspectionCall.duration(ms)).foregroundStyle(theme.mutedTextColor)
+                                        }
                                     }
                                 }
-                                ForEach(page.groups[id] ?? []) { call in
-                                    CallBar(call: call, scale: page.scale, jump: jump)
-                                }
-                                Divider()
-                            }.id(id)
+                                CallBar(call: call, scale: page.scale, state: $state, jump: jump)
+                                if page.groups[id]?.last?.id == call.id { Divider() }
+                            }.id(call.id)
                         }
                         if page.range.upperBound < page.turns.count {
-                            Button("Show later") { later += 12 }.foregroundStyle(theme.linkColor)
+                            Button("Show later") { state.later += 12 }.foregroundStyle(theme.linkColor)
                         }
                     }.padding(.horizontal, 16).padding(.bottom, 14)
                 }
                 .onAppear {
-                    if let focus, page.turns.contains(focus) { DispatchQueue.main.async { proxy.scrollTo(focus, anchor: .top) } }
-                    else if let last = page.turns.last { DispatchQueue.main.async { proxy.scrollTo(last, anchor: .bottom) } }
+                    if let id = target?.id ?? state.focusTurn.flatMap({ page.groups[$0]?.first?.id }) {
+                        DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }
+                    } else if let last = calls.last {
+                        DispatchQueue.main.async { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
                 }
             }
         }
@@ -465,9 +615,9 @@ private struct CallList: View {
 private struct CallBar: View {
     let call: InspectionCall
     let scale: Int
-    let jump: (String) -> Void
+    @Binding var state: InspectionDrawerState
+    let jump: (InspectionVisit) -> Void
     @Environment(\.workspaceTheme) private var theme
-    @State private var expanded = false
 
     private var details: String {
         var parts = ["\(call.prompt) input", "\(call.output) output"]
@@ -484,8 +634,8 @@ private struct CallBar: View {
         let cached = max(0, min(call.prompt, call.cacheRead ?? 0))
         let drop = min(call.prompt - cached, call.drop?.uncached ?? 0)
         VStack(alignment: .leading, spacing: 5) {
-            ToolBatchRow(call: call, compact: true, jump: jump)
-            Button { expanded.toggle() } label: {
+            ToolBatchRow(call: call, compact: true, state: $state, jump: jump)
+            Button { state.expandedMetrics.formSymmetricDifference([call.id]) } label: {
                 HStack {
                     GeometryReader { geo in
                         let unit = geo.size.width / CGFloat(scale)
@@ -504,7 +654,7 @@ private struct CallBar: View {
                 Text(drop.label).foregroundStyle(theme.attentionColor).help(drop.explanation)
                 Text(drop.explanation).font(.caption).foregroundStyle(theme.secondaryTextColor)
             }
-            if expanded { Text(details).font(.caption).foregroundStyle(theme.secondaryTextColor).textSelection(.enabled) }
+            if state.expandedMetrics.contains(call.id) { Text(details).font(.caption).foregroundStyle(theme.secondaryTextColor).textSelection(.enabled) }
         }
     }
 }

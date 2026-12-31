@@ -1089,7 +1089,11 @@ public struct HostCaller: Sendable, Equatable {
             throw HostAPI.Failure(.notFound, "No such agent")
         }
         workspaceFeed.followFeeds()
-        await loadFeed(session)
+        if p.reload == true, session.headless == true, session.provider.canUsePanel {
+            await model.reloadSessionFeed(session.id)
+        } else {
+            await loadFeed(session)
+        }
         if p.changes == true { workspaceFeed.readsChanges(outbox, of: session.id) }
         var answer = workspaceFeed.feedLog.whole(session.id, model.liveOutput.feedState(for: session.id))
         answer.meter = model.liveOutput.meterChannel(for: session.id).value

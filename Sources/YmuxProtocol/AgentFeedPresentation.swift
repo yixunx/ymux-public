@@ -1069,11 +1069,16 @@ public struct FeedWorkRow: Equatable, Identifiable, Sendable {
     public let firstErrorLine: String?
 
     public var timestamp: Date? { item.hasKnownTimestamp ? item.timestamp : nil }
+    public var completion: Date? {
+        if let end = item.completedAt { return end }
+        guard let timestamp, let ms = item.durationMs, ms >= 0 else { return nil }
+        return timestamp.addingTimeInterval(Double(ms) / 1000)
+    }
     public var hasArguments: Bool { !argumentsLines.isEmpty }
 
     public var hasDetails: Bool {
         if isThought { return !thoughtText.isEmpty }
-        return item.durationMs != nil || item.exitCode != nil || item.decision != nil || item.argumentBytes != nil || item.contextDelta != nil
+        return item.completedAt != nil || item.durationMs != nil || item.exitCode != nil || item.decision != nil || item.argumentBytes != nil || item.contextDelta != nil
             || diff != nil || outputPresentation.hasOutput || !argumentsLines.isEmpty || (fullTarget?.isEmpty == false)
     }
 }
@@ -1088,6 +1093,8 @@ public struct FeedWorkGroup: Equatable, Identifiable, Sendable {
     public let surfacedCollapsedRowIDs: [String]
     public let timestamp: Date?
     public let lastTimestamp: Date?
+    public let endTimestamp: Date?
+    public let endIsCompletion: Bool
 
     public var surfacedCollapsedRows: [FeedWorkRow] {
         let idSet = Set(surfacedCollapsedRowIDs)
@@ -1114,6 +1121,125 @@ public enum FeedBlock: Equatable, Identifiable, Sendable {
         case .compaction(let id, _, _): return id
         case .status(let id, _, _, _): return id
         }
+    }
+}
+
+extension FeedBlock {
+    public var startTime: Date? {
+        switch self {
+        case .user(_, let item, _): return item.hasKnownTimestamp ? item.timestamp : nil
+        case .singleWork(let row): return row.timestamp ?? row.completion
+        case .workGroup(let group): return group.timestamp
+        case .assistant(_, _, let date), .background(_, _, _, _, let date),
+             .status(_, _, _, let date), .compaction(_, _, let date): return date
+        }
+    }
+}
+
+/// All visible clock text for one block, including the rows of a collapsed group.
+/// The view can change disclosure state without changing the next block's reference time.
+public struct FeedStamp: Equatable, Sendable {
+    public enum Dimming: Sendable { case none, minute, second }
+    public fileprivate(set) var minute = ""
+    public fileprivate(set) var seconds = ""
+    public fileprivate(set) var dimming = Dimming.none
+    public fileprivate(set) var full: String?
+    public fileprivate(set) var header: String?
+    public fileprivate(set) var ended: String?
+    public fileprivate(set) var arrow: String?
+    public fileprivate(set) var arrowHelp: String?
+    public fileprivate(set) var rows: [String: FeedStamp] = [:]
+    public var short: String { minute + seconds }
+    public init() {}
+}
+
+/// Owned by the feed builder. Reuse these formatters across rows and streaming revisions.
+public final class FeedStampFormatter {
+    private let clock = DateFormatter()
+    private let full = DateFormatter()
+    private let dated = DateFormatter()
+    private let calendar: Calendar
+    private let twelveHour: Bool
+
+    public init(locale: Locale = .current, timeZone: TimeZone = .current) {
+        var calendar = locale.calendar
+        calendar.timeZone = timeZone
+        self.calendar = calendar
+        for formatter in [clock, full, dated] {
+            formatter.locale = locale
+            formatter.calendar = calendar
+            formatter.timeZone = timeZone
+        }
+        full.timeStyle = .medium
+        dated.dateStyle = .medium
+        dated.timeStyle = .medium
+        twelveHour = full.dateFormat.contains("a")
+        clock.dateFormat = twelveHour ? "h:mm:ss" : "HH:mm:ss"
+    }
+
+    public func stamps(for turns: [FeedTurn], today: Date = Date()) -> [String: FeedStamp] {
+        func long(_ date: Date) -> String {
+            (calendar.isDate(date, inSameDayAs: today) ? full : dated).string(from: date)
+        }
+
+        func stamp(_ date: Date?, after previous: Date?, blank: Bool) -> FeedStamp {
+            var value = FeedStamp()
+            guard let date else {
+                if !blank { value.minute = "—" }
+                return value
+            }
+            let text = clock.string(from: date)
+            value.minute = String(text.dropLast(3))
+            value.seconds = String(text.suffix(3))
+            value.full = long(date)
+            if let previous {
+                if calendar.isDate(previous, equalTo: date, toGranularity: .minute) {
+                    value.dimming = calendar.isDate(previous, equalTo: date, toGranularity: .second) ? .second : .minute
+                } else if !calendar.isDate(previous, inSameDayAs: date)
+                            || (twelveHour && calendar.component(.hour, from: previous) / 12 != calendar.component(.hour, from: date) / 12) {
+                    value.header = value.full
+                }
+            }
+            return value
+        }
+
+        var result: [String: FeedStamp] = [:]
+        var previous: Date?
+        for turn in turns {
+            let blank = turn.blocks.allSatisfy { $0.startTime == nil }
+            for block in turn.blocks {
+                let date = block.startTime
+                var value = stamp(date, after: previous, blank: blank)
+                if blank, block.id == turn.blocks.first?.id {
+                    value.header = "Time not recorded"
+                } else if case .user = block, !blank {
+                    value.header = value.full ?? value.short
+                } else if previous == nil, date != nil {
+                    value.header = value.full
+                }
+                switch block {
+                case .singleWork(let row):
+                    value.ended = row.completion.map(long)
+                case .workGroup(let group):
+                    if let end = group.endTimestamp {
+                        value.arrow = "→ " + clock.string(from: end)
+                        value.arrowHelp = (group.endIsCompletion ? "Last step ended " : "Last step started ") + long(end)
+                    }
+                    var prior = date
+                    for row in group.rows {
+                        let time = row.timestamp ?? row.completion
+                        var child = stamp(time, after: prior, blank: blank)
+                        child.ended = row.completion.map(long)
+                        value.rows[row.id] = child
+                        if let time { prior = time }
+                    }
+                default: break
+                }
+                result[block.id] = value
+                if let date { previous = date }
+            }
+        }
+        return result
     }
 }
 
@@ -1658,6 +1784,9 @@ public enum FeedPresentation {
 
                 let groupRows = isFiltering ? matchingRows : builtRows
                 let knownTimestamps = groupRows.compactMap(\.timestamp)
+                let running = groupRows.contains { $0.isInProgress || $0.isPending }
+                    || (isTailOfActiveTurn && groupRows.last?.isThought == true)
+                let last = running ? nil : groupRows.last
                 blocks.append(.workGroup(FeedWorkGroup(
                     id: groupID,
                     collapsedSummary: collapsedSummary,
@@ -1665,8 +1794,10 @@ public enum FeedPresentation {
                     failureCount: failureCount,
                     rows: groupRows,
                     surfacedCollapsedRowIDs: surfacedIDs,
-                    timestamp: knownTimestamps.min(),
-                    lastTimestamp: knownTimestamps.max()
+                    timestamp: groupRows.compactMap { $0.timestamp ?? $0.completion }.min(),
+                    lastTimestamp: knownTimestamps.max(),
+                    endTimestamp: last?.completion ?? last?.timestamp,
+                    endIsCompletion: last?.completion != nil
                 )))
             }
 

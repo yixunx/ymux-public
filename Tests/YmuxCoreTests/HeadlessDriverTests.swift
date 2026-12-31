@@ -166,6 +166,9 @@ import YmuxProtocol
         XCTAssertEqual(feed.map(\.text), ["Hi", "Hello."])
         // The stand-in goes on with a turn that asks.
         try await until("the question") { c.attention.count == 1 && status == "Running survey…" }
+        let survey = try XCTUnwrap(feed.first { $0.id == "1" })
+        XCTAssertTrue(survey.hasKnownTimestamp)
+        XCTAssertGreaterThan(survey.timestamp, Date().addingTimeInterval(-60))
         XCTAssertEqual(c.attention[0].card?.questions.first?.prefill, "12 posts")
         try await c.answer(c.attention[0], response: ["answers": ["answer": ["answers": ["15 posts"]]]])
         try await until("the turn's end") { status == nil && feed.last?.text == "You said 15 posts." }
@@ -333,7 +336,9 @@ import YmuxProtocol
         m = json.loads(line)
         if m["type"] == "get_messages":
             send(type="response", command="get_messages", id=m["id"], success=True, data={"messages": [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": [{"type": "text", "text": "Hello."}]}]})
-            send(type="agent_start"); send(type="tool_execution_start", toolName="survey", toolCallId="1", args={})
+            send(type="agent_start")
+            send(type="message_end", message={"role":"assistant", "timestamp":1000, "content":[{"type":"toolCall","name":"survey","id":"1","arguments":{}}]})
+            send(type="tool_execution_start", toolName="survey", toolCallId="1", args={})
             send(type="extension_ui_request", id="d", method="editor", title="How many?", prefill="12 posts")
         elif m["type"] == "extension_ui_response":
             answer = "You said %s." % m["value"]

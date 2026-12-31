@@ -186,12 +186,13 @@ import YmuxProtocol
         XCTAssertNotEqual(row([]), row(["context:" + id]))
     }
 
-    func testTimestampsUseOnlyVisibleBlocksAndStrictGap() throws {
+    func testEveryVisibleBlockKeepsItsTimestampWithoutAGapThreshold() throws {
         let start = Date()
         let blocks = [0, 300, 601, 602].map { FeedBlock.assistant(id: String($0), text: "x", timestamp: start.addingTimeInterval(Double($0))) }
         let turn = FeedTurn(id: "turn", blocks: blocks, isActiveTurn: false)
-        XCTAssertEqual(Set(FeedTurnLayout(turn).stamps.keys), ["0", "601"])
+        let formatter = FeedStampFormatter()
+        XCTAssertEqual(Set(formatter.stamps(for: [turn]).compactMap { $0.value.full == nil ? nil : $0.key }), ["0", "300", "601", "602"])
         let sliced = try XCTUnwrap(FeedWindowState(maxBlocks: 3).slice([turn], isFiltering: false).turns.first)
-        XCTAssertEqual(Set(FeedTurnLayout(sliced).stamps.keys), ["300", "601"])
+        XCTAssertEqual(Set(formatter.stamps(for: [sliced]).keys), ["300", "601", "602"])
     }
 }
