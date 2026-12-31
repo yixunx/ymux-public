@@ -271,7 +271,14 @@ import YmuxProtocol
         XCTAssertEqual(next.stamps[group.id]?.short, "15:00:05")
         key.locale = Locale(identifier: "en_US_POSIX")
         let last = try await builder.build(key: key, items: items, directories: [], fullOutputs: [:])
-        XCTAssertEqual(last.stamps[group.id]?.short, "3:00:05")
+        XCTAssertEqual(last.stamps[group.id]?.short, "15:00:05")
+        XCTAssertEqual(last.stamps[group.id]?.full, "15:00:05")
+        key.locale = Locale(identifier: "en_US")
+        let us = try await builder.build(key: key, items: items, directories: [], fullOutputs: [:])
+        XCTAssertEqual(us.stamps[group.id]?.short, "15:00:05")
+        XCTAssertEqual(us.stamps[group.id]?.full, "15:00:05")
+        XCTAssertEqual(group.rows[1].diagnostics(remote: true, stamp: try XCTUnwrap(us.stamps[group.id]?.rows["cmd"])),
+                       "Started 15:00:05 · Ended 15:00:17 · 12s · exit 1 · Arguments 15 B (JSON)")
     }
 
     func testEqualityForDiagnosticsStreamingAndIdleRows() async {

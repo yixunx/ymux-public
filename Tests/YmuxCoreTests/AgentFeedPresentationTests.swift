@@ -762,55 +762,71 @@ final class AgentFeedPresentationTests: XCTestCase {
     }
 
     func testEveryKnownBlockAndRowHasSecondsWithoutSuppressingRepeats() throws {
+        let morning = try Date("2026-12-30T09:47:13Z", strategy: .iso8601)
         let base = try Date("2026-12-30T11:59:55Z", strategy: .iso8601)
         func at(_ seconds: Double) -> Date { base.addingTimeInterval(seconds) }
         var items: [AgentFeedItem] = [
+            .init(id: "m", kind: .user, text: "Morning", timestamp: morning),
             .init(id: "u", kind: .user, text: "Prompt", timestamp: base),
             .init(id: "th", kind: .thought, text: "Check", timestamp: base),
             .init(id: "read", kind: .tool, text: "read_file", toolStatus: .completed, timestamp: at(1)),
             .init(id: "a", kind: .assistant, text: "Mid", timestamp: at(2)),
             .init(id: "bg", kind: .background, text: "Worker", title: "Check", toolStatus: .completed, timestamp: at(5)),
-            .init(id: "s", kind: .status, text: "Status", timestamp: at(6)),
-            .init(id: "c", kind: .compaction, title: "Compact", timestamp: at(7)),
+            .init(id: "s", kind: .status, text: "Status", timestamp: at(7206)),
+            .init(id: "c", kind: .compaction, title: "Compact", timestamp: at(7207)),
             .init(id: "unknown", kind: .tool, text: "search", timestampKnown: false),
             .init(id: "reply", kind: .assistant, text: "Done", timestamp: at(43205))
         ]
-        items[2].durationMs = 2000
+        items[3].durationMs = 2000
         let turns = FeedPresentation.build(items: items).turns
         let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
-        let us = FeedStampFormatter(locale: Locale(identifier: "en_US_POSIX"), timeZone: utc)
-        let stamps = us.stamps(for: turns, today: base)
-        for block in turns.flatMap(\.blocks) where block.startTime != nil {
-            XCTAssertNotNil(stamps[block.id]?.full)
-            XCTAssertEqual(stamps[block.id]?.seconds.count, 3)
+        for identifier in ["en_US", "en_US_POSIX", "en_GB"] {
+            let formatter = FeedStampFormatter(locale: Locale(identifier: identifier), timeZone: utc)
+            let stamps = formatter.stamps(for: turns, today: base)
+            for block in turns.flatMap(\.blocks) where block.startTime != nil {
+                let s = try XCTUnwrap(stamps[block.id])
+                XCTAssertNotNil(s.full)
+                XCTAssertEqual(s.short.count, 8, identifier)
+                XCTAssertEqual(s.seconds.count, 3, identifier)
+                XCTAssertFalse(s.full?.contains("AM") == true || s.full?.contains("PM") == true, identifier)
+                XCTAssertFalse(s.header?.contains("AM") == true || s.header?.contains("PM") == true, identifier)
+            }
+            XCTAssertEqual(stamps["m"]?.short, "09:47:13", identifier)
+            XCTAssertEqual(stamps["m"]?.header, "09:47:13", identifier)
+            XCTAssertEqual(stamps["u"]?.header, "11:59:55", identifier)
+            let group = try XCTUnwrap(stamps["group:th"])
+            XCTAssertEqual(group.short, "11:59:55", identifier)
+            XCTAssertEqual(group.dimming, .second, identifier)
+            XCTAssertEqual(group.rows["th"]?.short, "11:59:55", identifier)
+            XCTAssertEqual(group.rows["read"]?.short, "11:59:56", identifier)
+            XCTAssertEqual(group.rows["read"]?.dimming, .minute, identifier)
+            XCTAssertEqual(group.arrow, "→ 11:59:58", identifier)
+            XCTAssertTrue(group.arrowHelp?.contains("ended") == true, identifier)
+            XCTAssertEqual(stamps["a"]?.dimming, .minute, identifier)
+            // 24-hour clock needs no midday AM/PM header and renders afternoon hours in 13–23.
+            XCTAssertEqual(stamps["bg"]?.short, "12:00:00", identifier)
+            XCTAssertNil(stamps["bg"]?.header, identifier)
+            XCTAssertEqual(stamps["s"]?.short, "14:00:01", identifier)
+            XCTAssertEqual(stamps["s"]?.full, "14:00:01", identifier)
+            XCTAssertEqual(stamps["unknown"]?.short, "—", identifier)
+            XCTAssertEqual(stamps["reply"]?.short, "00:00:00", identifier)
+            XCTAssertTrue(stamps["reply"]?.header?.contains("Dec") == true, identifier)
+            XCTAssertTrue(stamps["reply"]?.header?.hasSuffix("00:00:00") == true, identifier)
+            // Crossing midnight into `today` still shows the date in the boundary header.
+            let intoToday = formatter.stamps(for: turns, today: at(43205))
+            XCTAssertTrue(intoToday["reply"]?.header?.contains("Dec") == true, identifier)
+            XCTAssertTrue(intoToday["reply"]?.header?.hasSuffix("00:00:00") == true, identifier)
         }
-        XCTAssertTrue(stamps["u"]?.header?.contains("11:59:55") == true)
-        let group = try XCTUnwrap(stamps["group:th"])
-        XCTAssertEqual(group.short, "11:59:55")
-        XCTAssertEqual(group.dimming, .second)
-        XCTAssertEqual(group.rows["th"]?.short, "11:59:55")
-        XCTAssertEqual(group.rows["read"]?.short, "11:59:56")
-        XCTAssertEqual(group.rows["read"]?.dimming, .minute)
-        XCTAssertEqual(group.arrow, "→ 11:59:58")
-        XCTAssertTrue(group.arrowHelp?.contains("ended") == true)
-        XCTAssertEqual(stamps["a"]?.dimming, .minute)
-        XCTAssertEqual(stamps["unknown"]?.short, "—")
-        XCTAssertTrue(stamps["bg"]?.header?.contains("PM") == true)
-        XCTAssertTrue(stamps["reply"]?.header?.contains("Dec") == true)
-        let uk = FeedStampFormatter(locale: Locale(identifier: "en_GB"), timeZone: utc)
-        let other = uk.stamps(for: turns, today: base)
-        XCTAssertNil(other["bg"]?.header)
-        XCTAssertEqual(other["reply"]?.short, "00:00:00")
-        XCTAssertNotNil(other["reply"]?.header)
-        items[2].durationMs = nil
+        let us = FeedStampFormatter(locale: Locale(identifier: "en_US_POSIX"), timeZone: utc)
+        items[3].durationMs = nil
         let startOnly = us.stamps(for: FeedPresentation.build(items: items).turns)
         XCTAssertEqual(startOnly["group:th"]?.arrow, "→ 11:59:56")
         XCTAssertTrue(startOnly["group:th"]?.arrowHelp?.contains("started") == true)
-        items[2].toolStatus = .inProgress
+        items[3].toolStatus = .inProgress
         XCTAssertNil(us.stamps(for: FeedPresentation.build(items: items).turns)["group:th"]?.arrow)
         for i in items.indices { items[i].timestampKnown = false }
         let missing = us.stamps(for: FeedPresentation.build(items: items).turns)
-        XCTAssertEqual(missing.values.compactMap(\.header), ["Time not recorded"])
+        XCTAssertEqual(missing.values.compactMap(\.header), ["Time not recorded", "Time not recorded"])
         XCTAssertTrue(missing.values.allSatisfy { $0.short.isEmpty && $0.rows.values.allSatisfy { $0.short.isEmpty } })
     }
 

@@ -1156,30 +1156,31 @@ public struct FeedStamp: Equatable, Sendable {
 /// Owned by the feed builder. Reuse these formatters across rows and streaming revisions.
 public final class FeedStampFormatter {
     private let clock = DateFormatter()
-    private let full = DateFormatter()
-    private let dated = DateFormatter()
+    private let day = DateFormatter()
     private let calendar: Calendar
-    private let twelveHour: Bool
 
     public init(locale: Locale = .current, timeZone: TimeZone = .current) {
         var calendar = locale.calendar
         calendar.timeZone = timeZone
         self.calendar = calendar
-        for formatter in [clock, full, dated] {
-            formatter.locale = locale
-            formatter.calendar = calendar
-            formatter.timeZone = timeZone
-        }
-        full.timeStyle = .medium
-        dated.dateStyle = .medium
-        dated.timeStyle = .medium
-        twelveHour = full.dateFormat.contains("a")
-        clock.dateFormat = twelveHour ? "h:mm:ss" : "HH:mm:ss"
+        clock.locale = Locale(identifier: "en_US_POSIX")
+        clock.calendar = calendar
+        clock.timeZone = timeZone
+        clock.dateFormat = "HH:mm:ss"
+        day.locale = locale
+        day.calendar = calendar
+        day.timeZone = timeZone
+        day.dateStyle = .medium
+        day.timeStyle = .none
     }
 
     public func stamps(for turns: [FeedTurn], today: Date = Date()) -> [String: FeedStamp] {
+        func dated(_ date: Date) -> String {
+            day.string(from: date) + " " + clock.string(from: date)
+        }
+
         func long(_ date: Date) -> String {
-            (calendar.isDate(date, inSameDayAs: today) ? full : dated).string(from: date)
+            calendar.isDate(date, inSameDayAs: today) ? clock.string(from: date) : dated(date)
         }
 
         func stamp(_ date: Date?, after previous: Date?, blank: Bool) -> FeedStamp {
@@ -1195,9 +1196,8 @@ public final class FeedStampFormatter {
             if let previous {
                 if calendar.isDate(previous, equalTo: date, toGranularity: .minute) {
                     value.dimming = calendar.isDate(previous, equalTo: date, toGranularity: .second) ? .second : .minute
-                } else if !calendar.isDate(previous, inSameDayAs: date)
-                            || (twelveHour && calendar.component(.hour, from: previous) / 12 != calendar.component(.hour, from: date) / 12) {
-                    value.header = value.full
+                } else if !calendar.isDate(previous, inSameDayAs: date) {
+                    value.header = dated(date)
                 }
             }
             return value

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.388.0
+
+- **Use 24-hour `HH:mm:ss` timestamps consistently across the Chat UI right panel.**
+  - Formats right-column row/group/reply clocks, turn prompt headers, group `→` end times, hover tooltips, and expanded `Started`/`Ended` diagnostics in 24-hour `HH:mm:ss` regardless of 12-hour system locale settings, eliminating mixed `AM`/`PM` suffixes and unnecessary midday `PM` divider headers while keeping explicit date-and-time headers across day boundaries.
+
 ## 0.387.0
 
 - **Back-and-forth navigation between Chat UI Context/Calls inspection and tool calls** ([#539](https://github.com/yixunx/ymux/issues/539)).
