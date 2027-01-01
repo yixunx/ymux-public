@@ -7,15 +7,14 @@ import YmuxCore
 struct ShortcutSettings: View {
     let model: Coordinator
     @ObservedObject var selection: SettingsSelection
-    let paneHighlight: PaneHighlight
     @StateObject private var recorder: ShortcutRecorder
     @ObservedObject private var hotkey = GlobalHotkeyController.shared
     @State private var resettingAll = false
     @FocusState private var searching: Bool
     @Environment(\.colorScheme) private var colorScheme
 
-    init(model: Coordinator, selection: SettingsSelection, paneHighlight: PaneHighlight, recorder: ShortcutRecorder? = nil) {
-        self.model = model; self.selection = selection; self.paneHighlight = paneHighlight
+    init(model: Coordinator, selection: SettingsSelection, recorder: ShortcutRecorder? = nil) {
+        self.model = model; self.selection = selection
         _recorder = StateObject(wrappedValue: recorder ?? ShortcutRecorder(model: model))
     }
 
@@ -49,9 +48,6 @@ struct ShortcutSettings: View {
                     }
                     if query.isEmpty {
                         SettingsCard.note("Works from any app; press it again with ymux in front to hide ymux. Use ⌃, or ⌘ with ⌥. No extra macOS permission is needed.")
-                        SettingsCard.header("Focus").id("focus")
-                        SettingsCard.toggle("Highlight the focused pane", isOn: paneHighlight.$enabled).settingsCard(first: true, last: true)
-                        SettingsCard.note("Outlines the sidebar, page or agent panel that has the keyboard, which the Go shortcuts below move.")
                     }
                     ForEach(ShortcutGroup.allCases, id: \.self) { group in
                         let rows = rows.filter { $0.group == group }

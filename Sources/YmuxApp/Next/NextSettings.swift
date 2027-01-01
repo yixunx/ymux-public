@@ -10,7 +10,6 @@ struct NextSettingsView: View {
     let model: Coordinator
     /// The open page, which `NextSettingsWindow.show(model:tab:)` can choose (#290).
     @ObservedObject var selection: SettingsSelection
-    var paneHighlight = PaneHighlight()
     private static let sidebarWidth: CGFloat = 220
 
     var body: some View {
@@ -45,7 +44,7 @@ struct NextSettingsView: View {
         switch selection.tab {
         case .general: GeneralSettings(model: model)
         case .appearance: AppearanceSettings(model: model)
-        case .shortcuts: ShortcutSettings(model: model, selection: selection, paneHighlight: paneHighlight)
+        case .shortcuts: ShortcutSettings(model: model, selection: selection)
         case .notifications: NotificationSettings(model: model)
         case .dictation: DictationSettings(model: model)
         case .models: ModelSettings(model: model, selection: selection)
@@ -190,6 +189,7 @@ struct SettingsPage: Identifiable {
     ])
     private static let appearance = SettingsPage(tab: .appearance, title: "Appearance", symbol: "paintpalette.fill", tint: .blue, keywords: "look display", entries: [
         .init("App icon", "dock paper monogram", anchor: "appIcon"),
+        .init("Focused pane", "highlight the focused pane subtle header tint outline off keyboard focus", anchor: "focus"),
         .init("Theme", "colors dark light mode custom", anchor: "theme"),
         .init("Theme files", "json folder custom agent", anchor: "themeFiles"),
         .init("Discussion font size", "text bigger smaller", anchor: "textSize"),
@@ -198,7 +198,6 @@ struct SettingsPage: Identifiable {
     ])
     private static let shortcuts = SettingsPage(tab: .shortcuts, title: "Keyboard Shortcuts", symbol: "keyboard.fill", tint: .indigo, keywords: "keys keybindings hotkeys bindings", entries: [
         .init("Global hotkey", "shortcut any app front show hide system-wide", anchor: "globalHotkey"),
-        .init("Highlight the focused pane", "keyboard focus outline", anchor: "focus"),
     ])
     private static let notifications = SettingsPage(tab: .notifications, title: "Notifications", symbol: "bell.badge.fill", tint: .red, keywords: "alerts", entries: [
         .init("Goal notifications", "alerts banners sounds"),

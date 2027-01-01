@@ -37,6 +37,7 @@ extension AppDelegate {
     }
 
     func installMenu(windowContext: @escaping () -> (key: NSWindow?, workspaces: [WorkspaceWindow])) {
+        menuWindowContext = windowContext
         let main = MainMenu(); NSApp.mainMenu = main
         // Every item whose shortcut the user can change (#519); `sync` gives each its keys.
         var shortcuts: [(item: NSMenuItem, action: ShortcutAction)] = []
@@ -58,7 +59,7 @@ extension AppDelegate {
         edit.addItem(withTitle: "Paste as Text", action: #selector(NSTextView.pasteAsPlainText(_:)), keyEquivalent: "v").keyEquivalentModifierMask = [.command, .option, .shift]
         edit.addItem(.separator())
         // A focused terminal searches its scrollback; otherwise AppDelegate's
-        // fallbacks route to the workspace page or the review file editor.
+        // fallbacks route to the review editor, focused agent panel or page.
         edit.addItem(withTitle: "Find…", action: #selector(EmbeddedTerminalView.findInTerminal(_:)), keyEquivalent: "f")
         edit.addItem(withTitle: "Find Next", action: #selector(EmbeddedTerminalView.findNextInTerminal(_:)), keyEquivalent: "g")
         edit.addItem(withTitle: "Find Previous", action: #selector(EmbeddedTerminalView.findPreviousInTerminal(_:)), keyEquivalent: "g").keyEquivalentModifierMask = [.command, .shift]

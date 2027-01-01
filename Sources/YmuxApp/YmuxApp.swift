@@ -99,6 +99,8 @@ enum AppVersion {
     var shortcutObserver: NSObjectProtocol? {
         didSet { if let oldValue { NotificationCenter.default.removeObserver(oldValue) } }
     }
+    /// Find, like Close, belongs to the menu's key window, even during a window switch.
+    var menuWindowContext: (() -> (key: NSWindow?, workspaces: [WorkspaceWindow]))?
     private var hostWindows: [UUID: NSWindow] = [:]
     private var windowObservers: [UUID: [NSObjectProtocol]] = [:]
     private let idleCommands = WorkspaceCommands()
@@ -349,9 +351,10 @@ enum AppVersion {
     @objc func findNextInTerminal(_ sender: Any?) { routeFind(.next, action: .nextMatch) }
     @objc func findPreviousInTerminal(_ sender: Any?) { routeFind(.previous, action: .previousMatch) }
     private func routeFind(_ operation: DiscussionFindOperation, action: NSTextFinder.Action) {
-        if !ReviewFileTextView.find(action, in: NSApp.keyWindow ?? window) {
-            NotificationCenter.default.post(name: .discussionFind, object: operation)
-        }
+        guard let context = menuWindowContext?(), let key = context.key,
+              !ReviewFileTextView.find(action, in: key), key.attachedSheet == nil,
+              let workspace = context.workspaces.first(where: { $0.window === key }) else { return }
+        workspace.commands.keyboard.routeFind(operation, in: key)
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(runCommand(_:)) { return validateCommand(item) }

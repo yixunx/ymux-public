@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.396.0
+
+- **Replace the focused-pane top line with a subtle focused header tint, tone down the Chat UI composer focus border, and move focused-pane settings under Appearance** (follow-up to [#544](https://github.com/yixunx/ymux/issues/544)).
+  - Replaces the `2 pt` full-width colored top line with a subtle header tint (`PaneHeaderTint`) on the focused column's title/toolbar strip (`4 L*` light / `5 L*` dark toward `textColor` from each pane's own background; `10 L*` with a `1 pt` muted bottom edge under Increased Contrast), painted independently per column (Sidebar, Main, and Right agent panel) so columns never bleed into one another and inactive windows show no tint.
+  - Softens the focused Chat UI composer border from a `2 pt` focus-colored ring to a `1 pt` neutral border (`secondaryTextColor`) whenever **Outline** mode is off, keeping the `2 pt` focus outline when **Outline** is selected.
+  - Moves focused-pane settings from **Settings → Keyboard Shortcuts** to **Settings → Appearance → Focused pane** with three configurable modes (**Subtle header tint** as default, **Outline**, and **Off**), automatically migrating previously enabled `Highlight the focused pane` preferences to **Outline** and updating Settings Search accordingly.
+
+## 0.395.0
+
+- **Route `⌘F` to the focused workspace pane in Chat UI mode and add a subtle top-edge focus line** ([#544](https://github.com/yixunx/ymux/issues/544)).
+  - Removes the unconditional hidden `.keyboardShortcut("f", modifiers: .command)` button in `AgentSessionFeedView` and routes `Edit → Find…` (`⌘F`), `Find Next` (`⌘G`), and `Find Previous` (`⇧⌘G`) through the key window's `WorkspaceKeyboard` based on the live responder's pane, so `⌘F` opens the page's find bar when focused on the discussion, main reply box, artifacts, review, or sidebar, and opens or refocuses the Chat UI timeline filter (or terminal search) when focused in the right agent panel (including `GoalManagerPanel` and its reply box).
+  - Moves window focus into the clicked pane when clicking non-focusable areas of the right panel (header, mode bar, tool groups, empty timeline) or clicking back out to another pane, and updates `⌘5` to prefer the mounted terminal or Chat UI composer.
+  - Adds a low-key `2 pt` top-edge focus line (`PaneFocusLine`) below the toolbar of the focused column (Sidebar, Main content, or Right agent panel) in the key window whenever **Settings → Keyboard Shortcuts → Highlight the focused pane** is off.
+
 ## 0.394.0
 
 - **Fix `ymuxd serve` `SIGILL` traps on Linux hosts without CoreFoundation timezone lookup and verify live updates** ([#543](https://github.com/yixunx/ymux/issues/543)).

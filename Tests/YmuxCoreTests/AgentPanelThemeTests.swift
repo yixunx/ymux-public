@@ -2,6 +2,36 @@ import XCTest
 @testable import YmuxCore
 
 final class AgentPanelThemeTests: XCTestCase {
+    func testFocusedHeadersFollowEachPanesTextColor() {
+        for (id, sidebar, main, agent) in [
+            ("github-light", "eaecef", "f3f3f4", "e5e7ea"),
+            ("solarized-dark", "0c2c35", "0e3641", "0c2c35"),
+            ("monokai", "292a26", "32332d", "292a26"),
+        ] {
+            let theme = WorkspaceTheme.resolve(id)
+            let panel = theme.agentPanelTheme()
+            XCTAssertEqual(theme.focusedHeaderBackground(from: theme.color(.sidebar), increasedContrast: false), sidebar)
+            XCTAssertEqual(theme.focusedHeaderBackground(from: theme.background, increasedContrast: false), main)
+            XCTAssertEqual(panel.focusedHeaderBackground(from: panel.background, increasedContrast: false), agent)
+        }
+    }
+
+    func testFocusedHeadersUseEachPanesBackgroundAndRemainReadable() {
+        for theme in WorkspaceTheme.allCases {
+            for increased in [false, true] {
+                let panel = theme.agentPanelTheme(increasedContrast: increased)
+                let distance: Double = increased ? 10 : (theme.isLightAppearance ? 4 : 5)
+                for (palette, base) in [(theme, theme.color(.sidebar)), (theme, theme.background), (panel, panel.background)] {
+                    let header = palette.focusedHeaderBackground(from: base, increasedContrast: increased)
+                    let delta = WorkspaceTheme.lightness(header) - WorkspaceTheme.lightness(base)
+                    let label = "\(theme.id) \(base) → \(header), increased contrast: \(increased)"
+                    XCTAssertEqual(delta, theme.isLightAppearance ? -distance : distance, accuracy: 0.5, label)
+                    XCTAssertGreaterThanOrEqual(WorkspaceTheme.contrast(palette.color(.text), header), 4.5, label)
+                }
+            }
+        }
+    }
+
     func testEveryBuiltInHasDistinctLayersAndReadableInk() throws {
         XCTAssertEqual(WorkspaceTheme.allCases.count, 41)
         for theme in WorkspaceTheme.allCases {

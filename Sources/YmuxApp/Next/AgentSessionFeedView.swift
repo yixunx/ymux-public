@@ -109,6 +109,7 @@ private struct AgentSessionFeedContent: View {
     @State private var today = Calendar.current.startOfDay(for: Date())
     @State private var approvalMaxHeight: CGFloat = 272
     @State private var composerFocused: Bool = false
+    private var paneHighlight = PaneHighlight()
     @State private var composerHeight: CGFloat = 22
     @FocusState private var findFocused: Bool
 
@@ -320,12 +321,9 @@ private struct AgentSessionFeedContent: View {
             )
             scrollController.noteContentMayChange()
         }
-        .background {
-            Button("") {
-                toggleFind()
-            }
-            .keyboardShortcut("f", modifiers: .command)
-            .hidden()
+        .onReceive(NotificationCenter.default.publisher(for: .agentFind)) { note in
+            guard let keyboard, note.object as? WorkspaceKeyboard === keyboard else { return }
+            openFind()
         }
     }
 
@@ -369,17 +367,16 @@ private struct AgentSessionFeedContent: View {
     }
 
     private func toggleFind() {
-        let nextShow = !uiState.showFind
-        store.update(sessionKey) { s in
-            s.showFind = nextShow
-            if !nextShow { s.findQuery = "" }
-        }
-        if nextShow {
-            DispatchQueue.main.async { findFocused = true }
-        }
+        if uiState.showFind { closeFind() } else { openFind() }
+    }
+
+    private func openFind() {
+        if uiState.showFind { findFocused = true }
+        else { store.update(sessionKey) { $0.showFind = true } }
     }
 
     private func closeFind() {
+        if findFocused { keyboard?.focus(.agent) }
         store.update(sessionKey) { s in
             s.showFind = false
             s.findQuery = ""
@@ -670,6 +667,7 @@ private struct AgentSessionFeedContent: View {
     }
 
     private var composerBox: some View {
+        let border = paneHighlight.chatBorder(focused: composerFocused, theme: theme)
         let draftBinding = Binding<String>(
             get: { uiState.draft },
             set: { newValue in store.update(sessionKey) { $0.draft = newValue } }
@@ -789,7 +787,7 @@ private struct AgentSessionFeedContent: View {
             .background(composerFill ?? theme.surfaceColor, in: RoundedRectangle(cornerRadius: 9))
             .overlay(
                 RoundedRectangle(cornerRadius: 9)
-                    .strokeBorder(composerFocused ? theme.focusColor : theme.borderColor, lineWidth: composerFocused ? 2 : 1)
+                    .strokeBorder(border.color, lineWidth: border.width)
             )
             .padding(.top, uiState.composerError == nil ? 10 : 2)
             .padding(.horizontal, 14)

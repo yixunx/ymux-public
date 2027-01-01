@@ -277,7 +277,7 @@ import YmuxMac
         let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let recorder = ShortcutRecorder(model: model)
-        window.contentView = NSHostingView(rootView: ShortcutSettings(model: model, selection: SettingsSelection(), paneHighlight: PaneHighlight(), recorder: recorder))
+        window.contentView = NSHostingView(rootView: ShortcutSettings(model: model, selection: SettingsSelection(), recorder: recorder))
         window.contentView?.layoutSubtreeIfNeeded()
         XCTAssertTrue(recorder.window === window)
         recorder.record(.globalHotkey)
@@ -304,6 +304,25 @@ import YmuxMac
             selection.open(hit.page.tab, anchor: hit.anchor)
             XCTAssertEqual(selection.tab, .models)
             XCTAssertEqual(selection.modelProvider, expected)
+        }
+    }
+
+    func testFocusSearchOpensAppearanceIncludingTheOldName() throws {
+        for query in ["highlight", "focused pane", "Highlight the focused pane", "highlight focused pane", "header tint", "outline", "off", "keyboard focus"] {
+            let results = SettingsSearch.results(query, settings: YmuxCore.Settings())
+            let hit = try XCTUnwrap(results.first { $0.title == "Focused pane" }, query)
+            XCTAssertEqual(hit.page.tab, .appearance)
+            XCTAssertEqual(hit.anchor, "focus")
+            if query == "highlight" || query == "focused pane" {
+                XCTAssertEqual(results.first?.id, hit.id)
+                // “highlight” also matches actions like “Expand the highlighted gap”.
+                XCTAssertFalse(results.contains { $0.page.tab == .shortcuts && $0.shortcuts == nil })
+                let selection = SettingsSelection()
+                selection.open(hit.page.tab, anchor: hit.anchor, shortcuts: hit.shortcuts)
+                XCTAssertEqual(selection.tab, .appearance)
+                XCTAssertEqual(selection.jump?.anchor, "focus")
+                XCTAssertNil(selection.shortcutSearch)
+            }
         }
     }
 

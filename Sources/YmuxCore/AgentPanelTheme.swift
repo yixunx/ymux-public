@@ -120,6 +120,11 @@ extension WorkspaceTheme {
         return (result, band, strong)
     }
 
+    /// Shift only the header, starting at this pane's own background.
+    public func focusedHeaderBackground(from base: String, increasedContrast: Bool) -> String {
+        Self.stepped(base, toward: color(.text), by: increasedContrast ? 10 : (isLightAppearance ? 4 : 5))
+    }
+
     /// CIE L* from the same linearized sRGB luminance used for WCAG contrast.
     static func lightness(_ hex: String) -> Double {
         let y = relativeLuminance(hex)

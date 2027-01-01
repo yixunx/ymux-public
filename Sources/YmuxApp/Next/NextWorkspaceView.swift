@@ -153,6 +153,12 @@ struct NextWorkspaceView: View {
     private var agentPanelMode: AgentPanelMode { panelSelection.mode }
     /// New goal is a sidebar destination like any other, so it's highlighted while open (#129).
     private var composing: Bool { destination == .newGoal }
+    // Read contrast above the split view so all three hosted columns use the same value.
+    @Environment(\.colorSchemeContrast) private var contrast
+    private func headerTint(_ pane: WorkspacePane) -> some View {
+        PaneHeaderTint(state: commands.keyboard.state, pane: pane, increasedContrast: contrast == .increased)
+    }
+
     /// The agent panel: its own header in the title bar strip, then the inspector.
     private var inspectorPanel: some View {
         GeometryReader { geometry in
@@ -166,6 +172,7 @@ struct NextWorkspaceView: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(height: max(geometry.safeAreaInsets.top, 38))
+                .background { headerTint(.agent) }
                 if agentPanelMode != .agent {
                     AgentPanelModeBar(mode: agentPanelMode, agentName: pageAgentName, offersNewGoal: inboxItemOnPage) { mode in
                         switch mode {
@@ -196,8 +203,8 @@ struct NextWorkspaceView: View {
                     }
                 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .keyboardRegion(.agent)
             }
+            .keyboardRegion(.agent)
             .ignoresSafeArea(.container, edges: .top)
         }
     }
@@ -283,6 +290,7 @@ struct NextWorkspaceView: View {
                 }
             }
                 .keyboardRegion(.sidebar)
+                .overlay { headerTint(.sidebar) }
                 .savesWidth(WorkspaceLayout.sidebarKey, min: 220)
                 .navigationSplitViewColumnWidth(min: 220, ideal: sidebarWidth, max: max(220, width))
                 .scrollContentBackground(.hidden)
@@ -305,6 +313,7 @@ struct NextWorkspaceView: View {
                 .frame(minWidth: WorkspaceLayout.detailMinWidth, maxWidth: .infinity, maxHeight: .infinity)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
                 .background(theme.backgroundColor)
+                .overlay { headerTint(.main) }
                 .toolbarBackground(theme.backgroundColor, for: .windowToolbar)
                 .toolbarBackground(.visible, for: .windowToolbar)
                 // Their own body: the subtitle reads the goal's agents, which change all the time.

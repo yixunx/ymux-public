@@ -78,7 +78,10 @@ final class GoalManagerNavigationTests: XCTestCase {
 
         let oldMenu = NSApp.mainMenu, oldWindows = NSApp.windowsMenu, oldHelp = NSApp.helpMenu
         defer { NSApp.mainMenu = oldMenu; NSApp.windowsMenu = oldWindows; NSApp.helpMenu = oldHelp }
-        app.installMenu()
+        workspace.window = window
+        workspace.commands.keyboard.install(window: window, model: model, terminals: terminals)
+        defer { workspace.commands.keyboard.uninstall() }
+        app.installMenu { (window, [workspace]) }
         let menus = try XCTUnwrap(NSApp.mainMenu).items.compactMap(\.submenu)
         // Discussions and reviews receive the same Edit menu requests via the app delegate.
         let edit = try XCTUnwrap(menus.first { $0.title == "Edit" })

@@ -65,9 +65,29 @@ struct NavigationPlace: Equatable {
     }
 }
 
+enum WorkspacePane { case sidebar, main, agent }
+
+/// Both the page and the Goal manager panel have a reply box. Keep the pane
+/// alongside the region so moving between the two also updates the indicator.
+struct WorkspaceFocus: Equatable {
+    let region: FocusRegion
+    let pane: WorkspacePane
+
+    init(_ region: FocusRegion, insideAgent: Bool) {
+        self.region = region
+        pane = switch region {
+        case .sidebar: .sidebar
+        case .agent: .agent
+        case .reply: insideAgent ? .agent : .main
+        case .discussion, .canvas, .artifacts, .review: .main
+        }
+    }
+}
+
 /// The focused region, observed by the outline overlays and feed activity indicators.
 @MainActor final class FocusRegionState: ObservableObject {
-    @Published fileprivate(set) var region: FocusRegion?
+    @Published fileprivate(set) var focus: WorkspaceFocus?
+    var region: FocusRegion? { focus?.region }
 }
 
 /// The active panel owns a short detour within the current workspace page.
@@ -150,7 +170,7 @@ struct NavigationPlace: Equatable {
                 MainActor.assumeIsolated { self?.refreshRegion() }
             })
         }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseDown, .swipe]) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .otherMouseDown, .swipe]) { [weak self] event in
             // Local monitors run on the main thread.
             guard let self else { return event }
             return self.handle(event)
@@ -168,8 +188,19 @@ struct NavigationPlace: Equatable {
     // MARK: Events
 
     private func handle(_ event: NSEvent) -> NSEvent? {
-        // Every workspace window has a monitor; only the key one's acts.
-        guard handlesKeyWindow, let window, event.window === window, window.attachedSheet == nil else { return event }
+        guard let window, event.window === window, window.attachedSheet == nil else { return event }
+        // A click can itself make this window key. Let the clicked control take
+        // first responder normally, then resolve clicks on non-focusable content.
+        if event.type == .leftMouseDown {
+            let point = event.locationInWindow, generation = focusGeneration
+            DispatchQueue.main.async { [weak self] in
+                // A control that explicitly navigated or focused another region wins.
+                guard let self, self.focusGeneration == generation else { return }
+                self.focusClickedPane(at: point)
+            }
+            return event
+        }
+        guard handlesKeyWindow else { return event }
         let forward: Bool?
         switch event.type {
         case .keyDown:
@@ -290,12 +321,62 @@ struct NavigationPlace: Equatable {
     /// need the window to be key.
     var replyBoxFocused: Bool { (window?.firstResponder as? NSView).flatMap { region(of: $0) } == .reply }
 
-    /// The panel's composer has a nested .reply anchor, just like the page's.
-    /// Check the whole panel against the live responder, even before refreshRegion runs.
-    var agentPanelFocused: Bool {
-        guard let view = responderView, let panel = anchorRect(.agent) else { return false }
-        if let softRegion, String(describing: type(of: view)).contains("HostingView") { return softRegion == .agent }
-        return panel.contains(centre(of: view))
+    /// Menu actions can run before the deferred first-responder observer.
+    private var liveFocus: WorkspaceFocus? {
+        guard let view = responderView else { return nil }
+        let hosting = String(describing: type(of: view)).contains("HostingView")
+        guard let region = hosting && softRegion != nil ? softRegion : region(of: view) else { return nil }
+        return WorkspaceFocus(region, insideAgent: region == .reply && anchorRect(.agent)?.contains(centre(of: view)) == true)
+    }
+
+    var agentPanelFocused: Bool { liveFocus?.pane == .agent }
+
+    /// SwiftUI labels, tool groups and empty space leave the old responder
+    /// (often a WebKit page in another pane) in place. Give the pane itself
+    /// focus without redirecting typing into a composer.
+    func focusClickedPane(at point: NSPoint) {
+        guard let window, window.attachedSheet == nil else { return }
+        let panel = anchorViews(.agent).first
+        let target: RegionAnchorView?
+        if let panel, panel.convert(panel.bounds, to: nil).contains(point) {
+            guard !agentPanelFocused else { return }
+            target = panel
+        } else {
+            guard agentPanelFocused else { return }
+            target = anchors.compactMap(\.value).first {
+                $0.window === window && !$0.isHiddenOrHasHiddenAncestor && $0.region != .reply
+                    && $0.convert($0.bounds, to: nil).contains(point)
+            }
+        }
+        guard let target else { return }
+        cancelFocus()
+        window.makeFirstResponder(target)
+        refreshRegion()
+    }
+
+    /// The terminal and its search field normally take these selectors in
+    /// the responder chain. A click in the header can leave the panel itself
+    /// focused instead. A feed filters in place and has no next/previous match.
+    func routeFind(_ operation: DiscussionFindOperation, in keyWindow: NSWindow?) {
+        guard let window, window === keyWindow else { return }
+        if !agentPanelFocused {
+            NotificationCenter.default.post(name: .discussionFind, object: operation)
+        } else if let terminal = agentTerminal {
+            switch operation {
+            case .open: terminal.findInTerminal(nil)
+            case .next: terminal.findNextInTerminal(nil)
+            case .previous: terminal.findPreviousInTerminal(nil)
+            }
+        } else if operation == .open {
+            NotificationCenter.default.post(name: .agentFind, object: self)
+        }
+    }
+
+    private var agentTerminal: EmbeddedTerminalView? {
+        guard let root = window?.contentView, let panel = anchorRect(.agent) else { return nil }
+        return Self.descendants(root).lazy.compactMap { $0 as? EmbeddedTerminalView }.first {
+            !$0.isHiddenOrHasHiddenAncestor && panel.contains(self.centre(of: $0))
+        }
     }
 
     private var responderView: NSView? {
@@ -333,13 +414,10 @@ struct NavigationPlace: Equatable {
     }
 
     func refreshRegion() {
-        guard let window, window.isKeyWindow else { if state.region != nil { state.region = nil }; return }
-        let view = responderView
-        let hosting = view.map { String(describing: type(of: $0)).contains("HostingView") } ?? false
-        let region = hosting && softRegion != nil ? softRegion : view.flatMap { self.region(of: $0) }
-        if region != state.region {
-            if region == .reply, let current = state.region, current != .reply { previousRegion = current }
-            state.region = region
+        let focus = window?.isKeyWindow == true ? liveFocus : nil
+        if focus != state.focus {
+            if focus?.region == .reply, let current = state.region, current != .reply { previousRegion = current }
+            state.focus = focus
         }
     }
 
@@ -426,7 +504,12 @@ struct NavigationPlace: Equatable {
         case .review:
             return Self.descendants(root).filter { $0 is WKWebView && inside(rect)($0) }.max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height } ?? (patient ? nil : anchor)
         case .agent:
-            if let id = model?.ui.selectedID, let terminal = terminals?.views[id], terminal.window === window, !terminal.isHiddenOrHasHiddenAncestor { return terminal }
+            // The mounted panel may be remote or show a manager unrelated
+            // to the local selection. Prefer its actual terminal or editor.
+            if let agentTerminal { return agentTerminal }
+            if let editor = Self.descendants(root).first(where: {
+                ($0 is FeedComposerTextView || $0 is AttachmentTextView) && inside(rect)($0)
+            }) { return editor }
             if let id = model?.ui.selectedID, let placeholder = ResumeKeyView.KeyView.shown(id, in: window) { return placeholder }
             if patient, let id = model?.ui.selectedID, terminals?.isAttached(id) == true || model?.ui.selected?.canAttachTerminal == true { return nil }
             return Self.descendants(root).first { ($0 as? NSTextView)?.isEditable == true && inside(rect)($0) } ?? (patient ? nil : anchor)
@@ -525,13 +608,64 @@ private struct RegionAnchor: NSViewRepresentable {
 
 /// A Mac-local preference shared by all workspace windows, including remote pages.
 struct PaneHighlight: DynamicProperty {
-    @AppStorage var enabled: Bool
+    enum Mode: String, CaseIterable { case headerTint, outline, off }
 
-    init(store: UserDefaults? = nil) {
-        _enabled = AppStorage(wrappedValue: false, "highlightFocusedPane", store: store)
+    private static let key = "focusedPaneStyle"
+    private static let legacyKey = "highlightFocusedPane"
+    @AppStorage private var storedMode: Mode
+    private let store: UserDefaults
+
+    init(store: UserDefaults = .standard) {
+        self.store = store
+        if store.object(forKey: Self.key) == nil && store.bool(forKey: Self.legacyKey) {
+            store.set(Mode.outline.rawValue, forKey: Self.key)
+        }
+        _storedMode = AppStorage(wrappedValue: .headerTint, Self.key, store: store)
     }
 
-    func shows(focused: Bool) -> Bool { enabled && focused }
+    var mode: Mode {
+        get { storedMode }
+        nonmutating set {
+            storedMode = newValue
+            store.set(newValue == .outline, forKey: Self.legacyKey)
+        }
+    }
+
+    func showsOutline(focused: Bool) -> Bool { mode == .outline && focused }
+    func tints(_ pane: WorkspacePane, focus: WorkspaceFocus?) -> Bool { mode == .headerTint && focus?.pane == pane }
+
+    func chatBorder(focused: Bool, theme: WorkspaceTheme) -> (color: Color, width: CGFloat) {
+        if showsOutline(focused: focused) { return (theme.focusColor.opacity(0.85), 2) }
+        return (focused ? theme.secondaryTextColor : theme.borderColor, 1)
+    }
+}
+
+/// Draw behind the inspector's status row or in the top safe area of a split-view column.
+/// The window toolbar is shared, so changing its background would tint other columns too.
+struct PaneHeaderTint: View {
+    @ObservedObject var state: FocusRegionState
+    let pane: WorkspacePane
+    let increasedContrast: Bool
+    var highlight = PaneHighlight()
+    @Environment(\.workspaceTheme) private var theme
+
+    var body: some View {
+        if highlight.tints(pane, focus: state.focus) {
+            let base: String = pane == .sidebar ? theme.color(.sidebar) : theme.background
+            let tint = theme.focusedHeaderBackground(from: base, increasedContrast: increasedContrast)
+            GeometryReader { geometry in
+                let inset = geometry.safeAreaInsets.top
+                Color(nsColor: NSColor(themeHex: tint))
+                    .frame(height: pane == .agent ? geometry.size.height : inset)
+                    .overlay(alignment: .bottom) {
+                        if increasedContrast { theme.mutedTextColor.frame(height: 1) }
+                    }
+                    .offset(y: pane == .agent ? 0 : -inset)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
 }
 
 /// Reply boxes draw their own focus outline over the usual text area border.
@@ -541,7 +675,7 @@ struct ReplyBoxBorder: View {
     @Environment(\.workspaceTheme) private var theme
 
     var body: some View {
-        let show = highlight.shows(focused: focused)
+        let show = highlight.showsOutline(focused: focused)
         RoundedRectangle(cornerRadius: 8)
             .strokeBorder(show ? theme.focusColor.opacity(0.85) : theme.borderColor, lineWidth: show ? 2 : 1)
     }
@@ -554,7 +688,7 @@ private struct RegionOutline: View {
     let region: FocusRegion
     @Environment(\.workspaceTheme) private var theme
     var body: some View {
-        if highlight.shows(focused: state.region == region) {
+        if highlight.showsOutline(focused: state.region == region) {
             RoundedRectangle(cornerRadius: 4)
                 .strokeBorder(theme.focusColor.opacity(0.85), lineWidth: 2)
                 .allowsHitTesting(false)
@@ -584,6 +718,8 @@ extension View {
 }
 
 extension Notification.Name {
+    /// Object: the key workspace's keyboard. Only its mounted feed listens.
+    static let agentFind = Notification.Name("ymuxAgentFind")
     /// Object: goal ID. The goal's composer reloads its draft (with its reply
     /// target) and takes focus, as the Reply button does.
     static let composerReply = Notification.Name("ymuxComposerReply")

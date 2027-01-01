@@ -56,9 +56,19 @@ struct GeneralSettings: View {
 
 struct AppearanceSettings: View {
     let model: Coordinator
+    private var paneHighlight = PaneHighlight()
     var body: some View {
         Form {
             AppIconSettings(model: model)
+            Section {
+                Picker("Keyboard focus", selection: Binding(get: { paneHighlight.mode }, set: { paneHighlight.mode = $0 })) {
+                    Text("Subtle header tint").tag(PaneHighlight.Mode.headerTint)
+                    Text("Outline").tag(PaneHighlight.Mode.outline)
+                    Text("Off").tag(PaneHighlight.Mode.off)
+                }
+            } header: { Text("Focused pane").id("focus") } footer: {
+                SettingsNote("Show where keyboard input goes in the sidebar, main page or agent panel.")
+            }
             ThemeSettings(model: model)
             FontSizeSettings(model: model)
             DiscussionWidthSettings(model: model)
