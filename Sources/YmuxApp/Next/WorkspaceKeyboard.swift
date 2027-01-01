@@ -31,6 +31,11 @@ enum WorkspaceAction {
     /// Hides the review the window shows from the sidebar and goes to its goal's Reviews tab,
     /// or shows a hidden one there again and stays (#323).
     case reviewHide
+
+    @MainActor static func newQuickChat(on host: any WorkspaceHost, chat: Session?) -> Self? {
+        guard chat != nil || host.view.quickChatProject != nil else { return nil }
+        return .newQuickChat(host: (host as? RemoteHost)?.config.id, project: chat?.projectID)
+    }
 }
 
 /// One entry in back/forward history (#190): the destination, a goal's tab, and
@@ -281,15 +286,35 @@ struct NavigationPlace: Equatable {
     }
     func anchorRect(_ region: FocusRegion) -> NSRect? { anchorViews(region).first.map { $0.convert($0.bounds, to: nil) } }
 
-    /// Which region a view belongs to: the smallest anchor containing its centre.
     /// Whether typing goes to the reply box. Unlike `state.region`, it doesn't
     /// need the window to be key.
     var replyBoxFocused: Bool { (window?.firstResponder as? NSView).flatMap { region(of: $0) } == .reply }
+
+    /// The panel's composer has a nested .reply anchor, just like the page's.
+    /// Check the whole panel against the live responder, even before refreshRegion runs.
+    var agentPanelFocused: Bool {
+        guard let view = responderView, let panel = anchorRect(.agent) else { return false }
+        if let softRegion, String(describing: type(of: view)).contains("HostingView") { return softRegion == .agent }
+        return panel.contains(centre(of: view))
+    }
+
+    private var responderView: NSView? {
+        let view = window?.firstResponder as? NSView
+        if let editor = view as? NSTextView, editor.isFieldEditor, let owner = editor.delegate as? NSView { return owner }
+        return view
+    }
+
+    private func centre(of view: NSView) -> NSPoint {
+        // A non-clipping AppKit view's visibleRect can extend past its own bounds.
+        let visible = view.visibleRect.intersection(view.bounds)
+        let rect = view.convert(visible.isEmpty ? view.bounds : visible, to: nil)
+        return NSPoint(x: rect.midX, y: rect.midY)
+    }
+
+    /// Which region a view belongs to: the smallest anchor containing its centre.
     func region(of view: NSView) -> FocusRegion? {
         guard let window, view.window === window else { return nil }
-        let visible = view.visibleRect.isEmpty ? view.bounds : view.visibleRect
-        let rect = view.convert(visible, to: nil)
-        let centre = NSPoint(x: rect.midX, y: rect.midY)
+        let centre = centre(of: view)
         return anchors.compactMap(\.value)
             .filter { $0.window === window && !$0.isHiddenOrHasHiddenAncestor && $0.convert($0.bounds, to: nil).contains(centre) }
             .min { a, b in
@@ -309,8 +334,7 @@ struct NavigationPlace: Equatable {
 
     func refreshRegion() {
         guard let window, window.isKeyWindow else { if state.region != nil { state.region = nil }; return }
-        var view = window.firstResponder as? NSView
-        if let editor = view as? NSTextView, editor.isFieldEditor, let owner = editor.delegate as? NSView { view = owner }
+        let view = responderView
         let hosting = view.map { String(describing: type(of: $0)).contains("HostingView") } ?? false
         let region = hosting && softRegion != nil ? softRegion : view.flatMap { self.region(of: $0) }
         if region != state.region {

@@ -51,6 +51,12 @@ struct Paths {
     }
     var runningPID: pid_t? {
         guard let text = try? String(contentsOfFile: pid, encoding: .utf8), let value = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), value > 0, kill(value, 0) == 0 else { return nil }
+        // A crashed serve leaves its pid file behind. Never signal an unrelated
+        // process that inherited the PID while no server owns the data directory.
+        let fd = open(lock, O_RDWR | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) != 0, errno == EWOULDBLOCK else { return nil }
         return value
     }
     /// The supervisor that holds `supervisorLock`, as the lock itself says: no PID file that a
@@ -73,7 +79,7 @@ func wholeFileLock() -> flock {
     return lock
 }
 
-func logLine(_ message: String) -> String { "\(ISO8601DateFormatter().string(from: Date())) ymuxd[\(getpid())] \(message)\n" }
+func logLine(_ message: String) -> String { "\(HostISO8601().string(from: Date())) ymuxd[\(getpid())] \(message)\n" }
 /// A line in the log, for `serve` and `supervise`, whose stderr is the log.
 func log(_ message: String) {
     FileHandle.standardError.write(Data(logLine(message).utf8))
@@ -253,6 +259,7 @@ func codexClientIdentity() -> CodexClientIdentity {
         self.paths = paths
         try FileManager.default.createDirectory(at: paths.projects, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let c = try Coordinator(directory: paths.state, ymuxVersion: BuildInfo.version)
+        c.reportInvalidBackgroundDates(log)
         c.cleansLegacyAgyConfig = ProcessInfo.processInfo.environment["YMUXD_DATA"] == nil
         coordinator = c
         // Its goal pages are on a Mac, which may be too old to have the buttons (#477).
@@ -329,7 +336,7 @@ func codexClientIdentity() -> CodexClientIdentity {
     }
     private func beat(logging: Bool) {
         let up = ServerUptime.text(Date().timeIntervalSince(began))
-        let line = "\(ISO8601DateFormatter().string(from: Date())) pid \(getpid()) up \(up)\n"
+        let line = "\(HostISO8601().string(from: Date())) pid \(getpid()) up \(up)\n"
         try? line.write(toFile: paths.heartbeat, atomically: true, encoding: .utf8)
         guard logging else { return }
         let terminals = coordinator.state.sessions.filter { backend.process($0.id).map { !$0.hasExited } ?? false }.count
@@ -510,7 +517,7 @@ func ensureRunning(_ paths: Paths) -> Never {
     } catch { fail(error.localizedDescription) }
 }
 
-final class Lines: @unchecked Sendable { var values: [String] = [] }
+final class Lines: @unchecked Sendable { var values: [String] = []; var ready = false }
 
 /// The supervisor and the last heartbeat, for `status`.
 func supervisionLines(_ paths: Paths) -> [String] {
@@ -523,7 +530,8 @@ func supervisionLines(_ paths: Paths) -> [String] {
 
 func status(_ paths: Paths) -> Never {
     guard let fd = try? HostSocket.dial(paths.socket) else {
-        print("ymuxd isn't running (data \(paths.data.path))")
+        if paths.supervisorPID != nil { print("ymuxd supervisor is running but serve isn't ready (data \(paths.data.path))") }
+        else { print("ymuxd isn't running (data \(paths.data.path))") }
         supervisionLines(paths).forEach { print($0) }
         exit(3)
     }
@@ -535,17 +543,23 @@ func status(_ paths: Paths) -> Never {
         do {
             try await client.connect(connection, client: "ymuxd status")
             let snapshot = await client.snapshot()
-            if let hello = snapshot.hello { lines.values.append("host \(hello.hostName), ymux \(hello.ymuxVersion), protocol \(hello.protocol)") }
+            if let hello = snapshot.hello {
+                lines.values.append("host \(hello.hostName), ymux \(hello.ymuxVersion), protocol \(hello.protocol)")
+                lines.ready = true
+            }
             lines.values.append("goals: \(snapshot.goals.count), projects: \(snapshot.projects.count)")
         } catch { lines.values.append("the host didn't answer: \(error.localizedDescription)") }
         await client.disconnect()
         done.signal()
     }
-    _ = done.wait(timeout: .now() + 15)
-    print("ymuxd is running (pid \(paths.runningPID.map(String.init) ?? "?"), data \(paths.data.path))")
-    lines.values.forEach { print($0) }
+    // Only read the task's results once it has signalled completion.
+    let finished = done.wait(timeout: .now() + 15) == .success
+    let ready = finished && lines.ready
+    print("ymuxd \(ready ? "is running" : "isn't ready") (pid \(paths.runningPID.map(String.init) ?? "?"), data \(paths.data.path))")
+    if finished { lines.values.forEach { print($0) } }
+    else { print("the host didn't answer within 15 seconds") }
     supervisionLines(paths).forEach { print($0) }
-    exit(0)
+    exit(ready ? 0 : 1)
 }
 
 /// SIGTERM to the supervisor, which passes it on to the server and doesn't restart it, and to
@@ -558,7 +572,7 @@ func stop(_ paths: Paths) -> Never {
     if let supervisor { kill(supervisor, SIGTERM) }
     if let server { kill(server, SIGTERM) }
     let deadline = Date().addingTimeInterval(30)
-    func running() -> Bool { (server.map { kill($0, 0) == 0 } ?? false) || paths.supervisorPID != nil }
+    func running() -> Bool { (server != nil && paths.runningPID == server) || (supervisor != nil && paths.supervisorPID == supervisor) }
     while running(), Date() < deadline { usleep(100_000) }
     guard !running() else { fail("ymuxd (\(what)) is still running after 30 seconds") }
     print("ymuxd stopped")

@@ -76,8 +76,7 @@ extension RemoteHost: WorkspaceReviewSources {
         let shown = guide.version(version)
         func failed(_ text: String) -> ReviewSource {
             if var cached = cachedReviewSource(guide, version: version) {
-                let formatter = DateFormatter(); formatter.dateStyle = .none; formatter.timeStyle = .short
-                cached.notes.insert(text + "; this is the checkout as read at " + formatter.string(from: cached.loadedAt) + ".", at: 0)
+                cached.notes.insert(text + "; this is the checkout as read at " + cached.loadedAt.formatted(date: .omitted, time: .shortened) + ".", at: 0)
                 return cached
             }
             return ReviewSource(guideID: guide.id, version: shown?.number ?? 0, isLatest: shown?.number == guide.latest?.number, worktree: guide.worktree, head: shown?.head ?? "", error: text)

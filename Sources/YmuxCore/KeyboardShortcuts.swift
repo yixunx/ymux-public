@@ -116,7 +116,7 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
         add(.manager, [
             (.showManager, "Show Goal manager in the panel", "shift+cmd+m", .everywhere, "beside the page"),
             (.openGoalManager, "Open Goal manager", "opt+cmd+g", .everywhere, "page"),
-            (.newManagerConversation, "New conversation", "cmd+t", .everywhere, "goal manager, tab, create"),
+            (.newManagerConversation, "New conversation", "cmd+t", .everywhere, "goal manager, quick chat, tab, create"),
             (.closeManagerConversation, "Close conversation", "cmd+w", .managerPage, "goal manager, tab"),
             (.newManager, "New manager…", nil, .everywhere, "create"),
             (.newWorker, "New worker…", nil, .everywhere, "create"),

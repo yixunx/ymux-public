@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 public struct GoalArtifact: Codable, Identifiable, Equatable {
     /// The Artifacts tab's sections, in display order (#171).
@@ -272,9 +273,9 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
         var info: Object = ["title": title]
         if let worktree { info["worktree"] = worktree } else { info["url"] = url }
         if let detail { info["description"] = detail }
-        if let updatedAt { info["updated_at"] = ISO8601DateFormatter().string(from: updatedAt) }
-        if let finishedAt { info["finished_at"] = ISO8601DateFormatter().string(from: finishedAt) }
-        if let pinnedAt { info["pinned_at"] = ISO8601DateFormatter().string(from: pinnedAt) }
+        if let updatedAt { info["updated_at"] = HostISO8601().string(from: updatedAt) }
+        if let finishedAt { info["finished_at"] = HostISO8601().string(from: finishedAt) }
+        if let pinnedAt { info["pinned_at"] = HostISO8601().string(from: pinnedAt) }
         return info
     }
     /// The entry as goal reads list it by default (#180): a long description is

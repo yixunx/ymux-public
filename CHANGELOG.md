@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.394.0
+
+- **Fix `ymuxd serve` `SIGILL` traps on Linux hosts without CoreFoundation timezone lookup and verify live updates** ([#543](https://github.com/yixunx/ymux/issues/543)).
+  - Replaces legacy `DateFormatter` and `ISO8601DateFormatter` usages across `YmuxCore`, `YmuxProtocol`, and `ymuxd` with Swift `FoundationEssentials` format styles (`HostISO8601`, `GoalRepeat.format`, `FeedStampFormatter`, watchers, logs, and heartbeats), preventing `TimeZone._cfObject` / `CFTimeZoneCreateWithName` nil force-unwrap traps (`SIGILL`) on Linux hosts with missing or unreadable `/usr/share/zoneinfo` or `/etc/localtime` files while guarding projection and wire encoding against out-of-range persisted dates.
+  - Updates **Update ymuxd** (`YmuxdInstaller`), `ymuxd status`/`stop`, and `scripts/deploy-ymuxd.sh` to stop any lingering or concurrently started old supervisor whenever the live server does not already match the installed version, and to verify the live `ymuxd status` version before reporting success.
+- **Unify Goal Manager and Quick Chat new-conversation buttons and route `⌘T` by focus** ([#542](https://github.com/yixunx/ymux/issues/542)).
+  - Uses the same icon-only `+` button in both Goal Manager and Quick Chat toolbars with consistent `New conversation (⌘T)` tooltips and accessibility labels, and routes `⌘T` (and the dynamic `Workspace` menu item) to open a Quick Chat conversation on the current host and project when on a Quick Chat page, or a Goal Manager conversation when focused in the Goal Manager panel or on any other page.
+- **Use a single uniform color for right-panel Chat UI timestamps.**
+  - Removes same-minute and same-second timestamp dimming in `FeedTimeColumn` and `FeedStampFormatter` so all right-column `HH:mm:ss` timestamps render in a single uniform color (`secondaryTextColor`), also eliminating mismatched dimming on collapsed group peeking rows.
+
 ## 0.393.0
 
 - **Support multiple concurrent Quick Chat conversations on Mac, remote hosts, and iPhone** ([#541](https://github.com/yixunx/ymux/issues/541)).

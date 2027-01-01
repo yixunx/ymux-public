@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 /// Why a background goal left Background (#295). A background goal stays in Background while
 /// it works; it comes out when it needs the user or has one of these problems, and goes back
@@ -95,11 +96,11 @@ extension WorkspaceView {
             }
         }
         for item in state.scheduledGoals ?? [] where item.lastGoalID == root.id {
-            guard let at = item.skippedRunAt else { continue }
+            guard let at = item.skippedRunAt, at.isHostDate else { continue }
             let runs = item.skippedRuns ?? 1, name = item.title.replacingOccurrences(of: ScheduledGoal.timestampToken, with: "…").trimmingCharacters(in: .whitespaces)
             let skipped = runs == 1 ? "a run" : "\(runs) runs, the latest"
             problems.append((BackgroundProblem.runSkipped, skippedProblemKey(item, rootID: root.id),
-                             "Its schedule\(name.isEmpty ? "" : " “\(name)”") skipped \(skipped) at \(GoalRepeat.format(at, "yyyy-MM-dd HH:mm")), because this run is still open. Close it so the next run can start."))
+                             "Its schedule\(name.isEmpty ? "" : " “\(name)”") skipped \(skipped) at \(GoalRepeat.format(at, .dateTime)), because this run is still open. Close it so the next run can start."))
         }
         let dismissed = Set(root.dismissedBackgroundProblemKeys ?? [])
         return problems.filter { !dismissed.contains($0.key) }
@@ -156,7 +157,8 @@ extension WorkspaceView {
         guard goal.automaticOwner != true || dueCheckBlockers(goal).isEmpty,
               let next = goal.checks.filter({ $0.nextCheck <= now && $0.pendingAsk == nil && $0.lastAskFailureAt != nil && willAskAgain($0, goal: goal) })
                 .compactMap(\.nextAskAt).min() else { return "" }
-        if next > now { return " ymux asks again at \(GoalRepeat.format(next, "HH:mm")), or when the Mac fully wakes." }
+        guard next.isHostDate else { return "" }
+        if next > now { return " ymux asks again at \(GoalRepeat.format(next, .clock)), or when the Mac fully wakes." }
         return " ymux asks again once the Mac is fully awake."
     }
 
@@ -208,6 +210,19 @@ extension GoalCheck {
 }
 
 @MainActor extension Coordinator {
+    package func reportInvalidBackgroundDates(_ log: (String) -> Void) {
+        // Only IDs, never the check text or a provider's error. These records
+        // remain on disk; projection omits their unusable times (#543).
+        for goal in state.goals ?? [] {
+            for check in goal.checks where check.lastAskFailureAt.map({ !$0.isHostDate }) == true {
+                log("ignoring invalid retry time for goal \(goal.id), check \(check.id)")
+            }
+        }
+        for item in state.scheduledGoals ?? [] where item.skippedRunAt.map({ !$0.isHostDate }) == true {
+            log("ignoring invalid skipped-run time for schedule \(item.id)")
+        }
+    }
+
     /// Runs `reconcileBackgroundGoals` once after the current change (#295); every published
     /// change asks for it, and repeated asks before it runs are one.
     func queueBackgroundReconcile() {

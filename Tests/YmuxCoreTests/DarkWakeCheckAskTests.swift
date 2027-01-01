@@ -125,7 +125,7 @@ final class DarkWakeCheckAskTests: XCTestCase {
         let asked11 = try await ask(c)
         fail(c, try XCTUnwrap(asked11))
         let next = try XCTUnwrap(goal(c).checks[0].nextAskAt)
-        let at = GoalRepeat.format(next, "HH:mm")
+        let at = GoalRepeat.format(next, .clock)
         XCTAssertEqual(c.leadTurnFailure(goal(c)), "The lead agent's last turn failed: Connection refused. ymux asks again at \(at), or when the Mac fully wakes.")
         c.reconcileBackgroundGoals()
         XCTAssertEqual(goal(c).backgroundProblems?.first?.reason, c.leadTurnFailure(goal(c)))

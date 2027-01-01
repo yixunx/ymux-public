@@ -276,6 +276,22 @@ extension AppDelegate {
         return (model, manager.id, false)
     }
 
+    /// The page's + always acts on the page. The menu and ⌘T follow focus into
+    /// the Goal manager panel, which belongs to this Mac even on a remote page.
+    private func newConversation(_ model: Coordinator) -> (title: String, action: WorkspaceAction?) {
+        guard let page = commands.destination, page.isQuickChat,
+              !(commands.managerPanelShown && commands.keyboard.agentPanelFocused) else {
+            return ("New Goal Manager Conversation", model.view.topManager == nil ? nil : .newManagerConversation)
+        }
+        let title = "New Quick Chat Conversation"
+        let host: any WorkspaceHost
+        if let id = page.chatHost {
+            guard let remote = model.remoteHosts?().first(where: { $0.config.id == id }) else { return (title, nil) }
+            host = remote
+        } else { host = model }
+        return (title, .newQuickChat(on: host, chat: host.view.quickChat(page.chatID)))
+    }
+
     // MARK: Running and validating commands
 
     // The Goal and Go menus act on the goal the window shows, on that goal's host, as
@@ -312,7 +328,8 @@ extension AppDelegate {
         case .back: commands.send(.history(forward: false))
         case .forward: commands.send(.history(forward: true))
         case .goTo: showQuickSwitcher()
-        case .newManagerConversation: commands.send(.newManagerConversation)
+        case .newManagerConversation:
+            if let action = newConversation(model).action { commands.send(action) }
         case .closeManagerConversation:
             if let target = updateCloseMenu?() {
                 target.host.ui.perform {
@@ -413,7 +430,11 @@ extension AppDelegate {
         let keyboard = commands.keyboard
         switch command {
         case .focusSidebar, .focusAgent, .focusCanvas, .goTo: return true
-        case .newManagerConversation, .openGoalManager: return model.view.topManager != nil
+        case .newManagerConversation:
+            let target = newConversation(model)
+            item.title = target.title
+            return target.action != nil
+        case .openGoalManager: return model.view.topManager != nil
         case .newGoalOptions: return commands.destination == .newGoal
         case .focusDiscussion: return commands.destination != nil && commands.destination != .overview
         case .focusReply:

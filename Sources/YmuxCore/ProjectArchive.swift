@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 /// Archiving projects (#298). An archived project stays in the catalog and on disk: its folder,
 /// notes, `_ymux/goals` archives and links are untouched. ymux only leaves it out of the places
@@ -146,7 +147,7 @@ extension WorkspaceView {
         await discoverProjectsAsync()
         let includeArchived = args["include_archived"] as? Bool ?? false
         let activity = view.projectActivity()
-        let formatter = ISO8601DateFormatter()
+        let formatter = HostISO8601()
         return projects.compactMap { project in
             let archived = isProjectArchived(project.id)
             guard includeArchived || !archived else { return nil }

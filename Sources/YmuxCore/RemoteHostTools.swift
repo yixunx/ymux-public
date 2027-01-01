@@ -89,7 +89,7 @@ import YmuxProtocol
         case .offline(let reason): info["link"] = "offline"; info["offline_reason"] = reason ?? NSNull()
         }
         info["ymux_version"] = host.hello?.ymuxVersion ?? NSNull()
-        info["updated_at"] = host.updatedAt.map { ISO8601DateFormatter().string(from: $0) } ?? NSNull()
+        info["updated_at"] = host.updatedAt.map { HostISO8601().string(from: $0) } ?? NSNull()
         info["projects"] = view.projects.map { project in
             var item: Object = ["id": project.id, "name": project.name]
             if view.isProjectArchived(project.id) { item["archived"] = true }
@@ -115,7 +115,7 @@ import YmuxProtocol
             var info: Object = ["goal_id": goal.id, "goal_link": goal.discussionLink, "title": goal.title, "status": goal.status, "phase": view.phase(of: goal).title,
                                 "work_state": view.goalWorkState(goal).rawValue, "project_ids": goal.projectIDs ?? [],
                                 "parent_goal_id": goal.parentGoalID ?? NSNull(), "needs_you": view.needsYouCount(goal),
-                                "updated_at": ISO8601DateFormatter().string(from: goal.updatedAt)]
+                                "updated_at": HostISO8601().string(from: goal.updatedAt)]
             if goal.ownerSetupError == Self.waitingToSend { info["queued"] = "Not on \(host.config.name) yet: created when this Mac reaches it" }
             else if let problem = goal.ownerSetupError { info["owner_setup_error"] = problem }
             return info
@@ -139,7 +139,7 @@ import YmuxProtocol
             info["finished_artifact_count"] = (goal.artifacts ?? []).filter(\.isFinished).count
             let entries = (goal.ledgerEntries ?? []).filter { $0.deletedAt == nil }.suffix(10)
             info["recent_discussion"] = entries.map { entry -> Object in
-                ["author": entry.author, "kind": entry.kind, "at": ISO8601DateFormatter().string(from: entry.createdAt),
+                ["author": entry.author, "kind": entry.kind, "at": HostISO8601().string(from: entry.createdAt),
                  "text": entry.body.count > 1500 ? String(entry.body.prefix(1500)) + "…" : entry.body]
             }
             result["goal"] = info

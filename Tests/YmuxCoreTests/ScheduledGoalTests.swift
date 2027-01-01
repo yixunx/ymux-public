@@ -10,6 +10,40 @@ final class ScheduledGoalTests: XCTestCase {
         return f.date(from: text)!
     }
 
+    @MainActor func testHostFormatsAndScheduleParsing() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let winter = try XCTUnwrap(Coordinator.parseScheduleTime("2026-12-29T05:04:07Z"))
+        XCTAssertEqual(GoalRepeat.format(winter, .clock, cal), "00:04")
+        XCTAssertEqual(GoalRepeat.format(winter, .watch, cal), "2026-12-29 00:04 EST")
+        XCTAssertEqual(GoalRepeat.format(winter, .timestamp, cal), "2026-12-29 00:04:07")
+        XCTAssertEqual(GoalRepeat.format(winter, .once, cal), "Tue 29 Dec 2026 at 00:04")
+        let summer = try XCTUnwrap(Coordinator.parseScheduleTime("2026-07-01T01:02:03+01:00"))
+        XCTAssertEqual(GoalRepeat.format(summer, .watch, cal), "2026-06-30 20:02 EDT")
+        XCTAssertEqual(Coordinator.parseScheduleTime(Coordinator.localISO(winter)), winter)
+        for separator in [" ", "T"] {
+            let text = "2026-12-29" + separator + "05:04"
+            let date = try XCTUnwrap(Coordinator.parseScheduleTime(text))
+            XCTAssertEqual(GoalRepeat.format(date, .dateTime), "2026-12-29 05:04")
+            XCTAssertEqual(Coordinator.parseScheduleTime(text + ":07"), date.addingTimeInterval(7))
+        }
+        XCTAssertNil(Coordinator.parseScheduleTime("2026-02-30 10:09"))
+        XCTAssertEqual(GoalRepeat.format(Date(timeIntervalSince1970: 1e100), .clock), "unknown")
+    }
+
+    @MainActor func testInvalidPersistedScheduleIsLoggedAndSkipped() throws {
+        let (c, root, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var bad = ScheduledGoal(schedule: .init(kind: .interval, start: Date(), everyMinutes: Int.max))
+        bad.nextRun = Date().addingTimeInterval(-30)
+        c.state.scheduledGoals = [bad]
+        c.runDueScheduledGoals()
+        XCTAssertFalse(try XCTUnwrap(c.scheduledGoals.first).enabled)
+        XCTAssertNotNil(c.scheduledGoals.first?.lastError)
+        XCTAssertTrue(try String(contentsOf: c.directory.appendingPathComponent("maintenance.log"), encoding: .utf8).contains(bad.id))
+        _ = GoalRepeat(kind: .weekly, start: Date(), weekdays: [-1]).summary()
+    }
+
     func testOccurrences() {
         // Once: only before its time.
         let once = GoalRepeat(kind: .once, start: date("2026-11-04 09:00"))
@@ -75,7 +109,7 @@ final class ScheduledGoalTests: XCTestCase {
         c.runDueScheduledGoals(now: later)
         let goals = c.state.goals ?? []
         XCTAssertEqual(goals.count, 1)
-        let stamp = GoalRepeat.format(later, "yyyy-MM-dd HH:mm:ss")
+        let stamp = GoalRepeat.format(later, .timestamp)
         XCTAssertEqual(goals[0].title, "Check the build " + stamp)
         XCTAssertEqual(goals[0].detail, "Look at last night's build. Run \(stamp).")
         XCTAssertEqual(goals[0].projectIDs, [alpha.id]); XCTAssertEqual(goals[0].ownerModelChoice, low)
@@ -130,7 +164,7 @@ final class ScheduledGoalTests: XCTestCase {
         let at = now.addingTimeInterval(30)
         let goal = try c.runScheduledGoalNow(saved.id, now: at)
         XCTAssertEqual(c.state.goals?.map(\.id), [goal.id])
-        XCTAssertEqual(goal.title, "Triage " + GoalRepeat.format(at, "yyyy-MM-dd HH:mm:ss"))
+        XCTAssertEqual(goal.title, "Triage " + GoalRepeat.format(at, .timestamp))
         XCTAssertEqual(goal.detail, "Look at new issues."); XCTAssertEqual(goal.projectIDs, [alpha.id]); XCTAssertEqual(goal.ownerModelChoice, low)
         var after = c.scheduledGoals[0]
         XCTAssertEqual(after.nextRun, saved.nextRun, "the next scheduled run doesn't move")
@@ -196,7 +230,7 @@ final class ScheduledGoalTests: XCTestCase {
             return (r["success"] as? Bool ?? false, (r["contentItems"] as? [Object])?.compactMap { $0["text"] as? String }.joined() ?? "")
         }
         func json(_ text: String) -> Object { (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? Object ?? [:] }
-        let start = GoalRepeat.format(Date().addingTimeInterval(86400), "yyyy-MM-dd'T'09:00:00")
+        let start = String(GoalRepeat.format(Date().addingTimeInterval(86400), .dateTime).prefix(10)) + "T09:00:00"
         var (ok, text) = await call(manager, "ymux_update_scheduled_goal", ["title": "Weekday triage {{timestamp}}", "description": "Triage new issues.", "project_ids": [alpha.id],
                                                                              "provider": "codex", "model": "c1", "effort": "low",
                                                                              "schedule": ["repeat": "weekly", "start": start, "weekdays": ["mon", "tue", "wed", "thu", "fri"]] as Object])

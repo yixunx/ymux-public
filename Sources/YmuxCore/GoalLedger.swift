@@ -254,7 +254,7 @@ extension Goal {
         return info
     }
     private nonisolated static func ledgerEntryFields(_ entry: GoalLedgerEntry) -> Object {
-        let iso = ISO8601DateFormatter()
+        let iso = HostISO8601()
         var fields: Object = ["id": entry.id, "author": entry.author, "author_id": entry.authorID,
                               "kind": entry.kind, "markdown": entry.body, "created_at": iso.string(from: entry.createdAt)]
         if !entry.actions.isEmpty { fields["actions"] = entry.actions }
@@ -335,7 +335,7 @@ extension Goal {
            (attributes[.size] as? NSNumber)?.intValue == cached.size, attributes[.modificationDate] as? Date == cached.modified {
             written = cached.markers
         } else { written = Self.entryMarkers(in: document) }
-        let dates = ISO8601DateFormatter()
+        let dates = HostISO8601()
         for entry in job.entries {
             let entryMarker = "<!-- ymux-entry:\(entry.id) -->"
             let revisionMarker = "<!-- ymux-entry:\(entry.id):revision:\(entry.revision ?? 0) -->"

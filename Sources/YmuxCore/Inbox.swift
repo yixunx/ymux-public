@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 struct InboxWait {
     let token: UUID
@@ -20,7 +21,7 @@ struct InboxWait {
         var result: Object = [
             "messages": updates.prefix(50).map { update -> Object in
             ["id": update.id, "sender_id": update.sourceID, "sender": update.isUserOrigin ? "You" : (state.sessions.first { $0.id == update.sourceID }?.title ?? "Session"),
-             "origin": update.isUserOrigin ? "user" : "agent", "goal_id": update.goalID as Any? ?? NSNull(), "kind": update.kind, "text": reviews[update.id]?.text ?? update.detail, "created_at": ISO8601DateFormatter().string(from: update.createdAt), "previous_delivery": update.delivery]
+             "origin": update.isUserOrigin ? "user" : "agent", "goal_id": update.goalID as Any? ?? NSNull(), "kind": update.kind, "text": reviews[update.id]?.text ?? update.detail, "created_at": HostISO8601().string(from: update.createdAt), "previous_delivery": update.delivery]
                 .merging(update.isCrossGoal ? ["from_goal_id": update.sourceGoalID ?? "", "from_goal_title": state.goals?.first { $0.id == update.sourceGoalID }?.title ?? ""] : [:]) { a, _ in a }
         }, "has_more": updates.count > 50]
         let reader = state.sessions.first { $0.id == id }

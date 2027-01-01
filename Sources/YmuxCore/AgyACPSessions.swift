@@ -2030,10 +2030,9 @@ extension Coordinator {
         for raw in candidates {
             guard let raw else { continue }
             if let str = raw as? String, !str.isEmpty {
-                let frac = ISO8601DateFormatter()
-                frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                let frac = HostISO8601(fractional: true)
                 if let d = frac.date(from: str) { return d }
-                if let d = ISO8601DateFormatter().date(from: str) { return d }
+                if let d = HostISO8601().date(from: str) { return d }
             } else {
                 let val = HostAPI.JSONValue(any: raw)
                 if case .number(let n) = val, n > 1_000_000_000 {

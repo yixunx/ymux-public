@@ -92,12 +92,11 @@ import Foundation
 
     /// The wake-up the lead gets: the line diff, with no text other people wrote.
     nonisolated static func issueWakeText(check: GoalCheck, watch: LineWatch, lines: [String], now: Date) -> String {
-        let formatter = DateFormatter(); formatter.dateFormat = "yyyy-MM-dd HH:mm zzz"
         let diff = LineWatch.diff(from: watch.baseline ?? [], to: lines)
         var shown = Array(diff.prefix(pullRequestDiffLines)), size = 0
         shown = shown.prefix { line in size += line.count + 1; return size <= pullRequestWakeLimit - 1200 }
         var text = issueWakePrefix + "changed: \(check.condition)\nrepo: \(check.issueWatch?.repo ?? "")\n"
-        text += "baseline: \(watch.baselineAt.map(formatter.string) ?? "unknown") -> now \(formatter.string(from: now))\n\n"
+        text += "baseline: \(watch.baselineAt.map(GoalRepeat.watchTime) ?? "unknown") -> now \(GoalRepeat.watchTime(now))\n\n"
         text += shown.joined(separator: "\n")
         if diff.count > shown.count { text += "\n… \(diff.count - shown.count) more changed line\(diff.count - shown.count == 1 ? "" : "s"); list the issues yourself for the rest." }
         text += "\n\nRead the issues and comments with gh. Comments your own gh login posted are listed too. Closed issues don't wake you. ymux wakes you as soon as a poll sees a change, so a later wake-up can repeat lines you already have. The baseline moves to these lines after delivery is confirmed."

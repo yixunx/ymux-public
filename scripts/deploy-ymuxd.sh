@@ -34,7 +34,10 @@ echo "Copying $binary ($(du -h "$binary" | cut -f1 | tr -d ' ')) to $target:~/.l
 remote_sum="$(remote 'mkdir -p "$HOME/.local/bin" && cat > "$HOME/.local/bin/ymuxd.new" && chmod 755 "$HOME/.local/bin/ymuxd.new" && sha256sum "$HOME/.local/bin/ymuxd.new"' < "$binary" | cut -d' ' -f1)"
 [ "$remote_sum" = "$local_sum" ] || { echo "The copy on $target doesn't match ($remote_sum, expected $local_sum)." >&2; exit 1; }
 # A rename: a running ymuxd keeps the file it started from.
-remote 'mv -f "$HOME/.local/bin/ymuxd.new" "$HOME/.local/bin/ymuxd" && "$HOME/.local/bin/ymuxd" version'
+installed="$(remote 'mv -f "$HOME/.local/bin/ymuxd.new" "$HOME/.local/bin/ymuxd" && "$HOME/.local/bin/ymuxd" version')"
+echo "$installed"
+read -r name version _ <<< "$installed"
+[[ "$name" = ymuxd && -n "$version" ]] || { echo "Cannot read the installed version." >&2; exit 1; }
 
 # The same host-side runner as Settings → Remote Hosts → Update ymuxd. Hook
 # failure is reported by the runner and must not prevent starting the new ymuxd.
@@ -47,15 +50,23 @@ else
     fi
 fi
 
-if remote '"$HOME/.local/bin/ymuxd" status >/dev/null 2>&1'; then
-    if [ "$restart" = 1 ]; then
-        remote '"$HOME/.local/bin/ymuxd" stop && "$HOME/.local/bin/ymuxd" ensure-running'
-    else
-        echo "ymuxd is running the version it started with. To switch, when its agents are idle:"
-        echo "    ${ssh[*]} $target '~/.local/bin/ymuxd stop && ~/.local/bin/ymuxd ensure-running'   (or deploy again with --restart)"
-    fi
+# A supervisor can still be restarting a failed server even when status fails.
+# Keep a running installation untouched unless --restart was requested.
+if [ "$restart" = 1 ]; then
+    remote '"$HOME/.local/bin/ymuxd" stop && "$HOME/.local/bin/ymuxd" ensure-running'
+elif remote '"$HOME/.local/bin/ymuxd" status >/dev/null 2>&1'; then
+    echo "ymuxd is running the version it started with. To switch, when its agents are idle:"
+    echo "    ${ssh[*]} $target '~/.local/bin/ymuxd stop && ~/.local/bin/ymuxd ensure-running'   (or deploy again with --restart)"
 else
     remote '"$HOME/.local/bin/ymuxd" ensure-running'
+fi
+status="$(remote '"$HOME/.local/bin/ymuxd" status')" || { echo "$status" >&2; echo "Cannot verify the running server." >&2; exit 1; }
+echo "$status"
+running="$(sed -n 's/^host .*, ymux \([^, ]*\), protocol .*/\1/p' <<< "$status")"
+[ -n "$running" ] || { echo "No running version reported." >&2; exit 1; }
+if [ "$running" != "$version" ]; then
+    echo "Installed ymuxd $version but the host is running $running." >&2
+    if [ "$restart" = 1 ]; then exit 1; fi
 fi
 
 # The Mac's `ymuxd connect` starts ymuxd whenever it isn't running, so a hook is only

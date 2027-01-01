@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 /// The agent side of triggers: `ymux_list_triggers`, `ymux_propose_trigger`,
 /// `external_checks[].trigger` and how `ymux_read_goal` shows a check's wait.
@@ -50,7 +51,7 @@ import Foundation
     /// report delayed polling and delivery on the check itself (#444).
     func checkInfo(_ check: GoalCheck, goal: Goal? = nil, now: Date = Date()) -> Object {
         var info: Object = ["id": check.id, "condition": check.condition, "check_method": check.method,
-                            "next_check_at": ISO8601DateFormatter().string(from: check.nextCheck)]
+                            "next_check_at": HostISO8601().string(from: check.nextCheck)]
         if let wait = check.trigger { info["trigger"] = triggerWaitInfo(wait) }
         if let goal, goal.status == "active", goalIsEffectivelyActive(goal) {
             if let since = check.watchStaleSince(now: now), watchRuns(check) {
@@ -58,7 +59,7 @@ import Foundation
                 info["watch_note"] = Self.staleWatchNote(check, since: since, now: now)
             }
             if let queuedAt = goal.pendingWatchWakeAt(for: check) {
-                let timestamp = ISO8601DateFormatter().string(from: queuedAt)
+                let timestamp = HostISO8601().string(from: queuedAt)
                 info["watch_wake_queued_at"] = timestamp
                 if now.timeIntervalSince(queuedAt) >= 3 * 60 {
                     info["watch_wake_stale"] = true
@@ -104,8 +105,8 @@ import Foundation
             if let reason = resolution.version?.reason, [.rejected, .revoked].contains(resolution.version?.status) { info["decision_reason"] = reason }
             if case .waitingForApproval(let v) = resolution { info["link"] = v.link }
         }
-        info["last_poll_at"] = wait.watch.lastPollAt.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull()
-        info["baseline_at"] = wait.watch.baselineAt.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull()
+        info["last_poll_at"] = wait.watch.lastPollAt.map { HostISO8601().string(from: $0) } as Any? ?? NSNull()
+        info["baseline_at"] = wait.watch.baselineAt.map { HostISO8601().string(from: $0) } as Any? ?? NSNull()
         return info
     }
 
@@ -151,9 +152,9 @@ import Foundation
         info["waits"] = triggerWaiters(id).count
         info["versions"] = versions.suffix(10).map { v -> Object in
             var entry: Object = ["version": v.version, "short_version": v.shortVersion, "status": v.status.rawValue,
-                                 "proposed_at": ISO8601DateFormatter().string(from: v.proposedAt), "shebang": v.shebang, "env": v.manifest.env ?? []]
+                                 "proposed_at": HostISO8601().string(from: v.proposedAt), "shebang": v.shebang, "env": v.manifest.env ?? []]
             if let goal = v.proposedByGoal { entry["proposed_by_goal"] = goal }
-            if let at = v.decidedAt { entry["decided_at"] = ISO8601DateFormatter().string(from: at) }
+            if let at = v.decidedAt { entry["decided_at"] = HostISO8601().string(from: at) }
             if let reason = v.reason { entry["reason"] = reason }
             if includeScript, v.status == .pending || v.status == .approved { entry["script"] = v.script }
             return entry

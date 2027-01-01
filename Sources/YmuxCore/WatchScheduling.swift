@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 /// The maintenance tick's progress (#444): when the current tick started, the step it is
 /// waiting on and how long before the next note that it is still waiting.
@@ -95,7 +96,7 @@ struct MaintenanceProgress {
         if !p.reported { maintenanceProgress.reported = true; persistInBackground("maintenance.stalled") }
     }
     func logMaintenance(_ text: String) {
-        HibernationLog.append("\(ISO8601DateFormatter().string(from: Date())) \(text)", to: directory.appendingPathComponent("maintenance.log"))
+        HibernationLog.append("\(HostISO8601().string(from: Date())) \(text)", to: directory.appendingPathComponent("maintenance.log"))
     }
 
     // MARK: Stale watches
@@ -105,7 +106,7 @@ struct MaintenanceProgress {
     nonisolated static func staleWatchNote(_ check: GoalCheck, since: Date, now: Date) -> String {
         let what = check.prWatch != nil ? "the pull request" : check.issueWatch != nil ? "the repository's issues" : "what the trigger watches"
         let minutes = Int(now.timeIntervalSince(since) / 60)
-        return "ymux hasn't polled this watch since \(ISO8601DateFormatter().string(from: since)) (\(minutes) min, more than \(Int(staleWatchFactor)) × every_seconds), "
+        return "ymux hasn't polled this watch since \(HostISO8601().string(from: since)) (\(minutes) min, more than \(Int(staleWatchFactor)) × every_seconds), "
             + "so a change since then may not have woken you. Read \(what) yourself and don't rely on this watch until last_poll_at moves again."
     }
 }

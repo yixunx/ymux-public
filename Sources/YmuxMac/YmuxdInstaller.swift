@@ -41,7 +41,7 @@ public struct YmuxdInstaller: Sendable {
         public var installedVersion: String
         /// The running ymuxd's version before, else the replaced file's; nil when there was no ymuxd.
         public var previousVersion: String?
-        /// The running ymuxd's version afterwards; nil when a running one didn't say (it isn't restarted then).
+        /// The version returned by the live server after installation.
         public var runningVersion: String?
         public var wasRunning: Bool
         /// A running ymuxd of another version was stopped and started: its agents' running turns ended.
@@ -56,10 +56,12 @@ public struct YmuxdInstaller: Sendable {
 
         public var summary: String {
             var text = "Installed ymuxd \(installedVersion)" + (previousVersion.map { $0 == installedVersion ? " (was the same version)" : " (was \($0))" } ?? "") + "."
-            if restarted { text += " Restarted it, which ended its agents' running turns." }
-            else if !wasRunning { text += " Started it." }
-            else if runningVersion == installedVersion { text += " It was already running this version." }
-            else { text += " The running ymuxd didn't report its version, so it keeps running the version it started with until `ymuxd stop && ymuxd ensure-running`." }
+            if let runningVersion {
+                if runningVersion != installedVersion { text += " The host is still running ymuxd \(runningVersion)." }
+                else if restarted { text += " Restarted ymuxd \(runningVersion), which ended its agents' running turns." }
+                else if !wasRunning { text += " Started ymuxd \(runningVersion)." }
+                else { text += " It was already running this version." }
+            } else { text += " Couldn't verify the running version." }
             if agentUpdateStatus == 0 { text += " Agent update hook completed." }
             else if agentUpdateStatus != 3 { text += " Agent update failed; see the install log." }
             return text
@@ -80,6 +82,7 @@ public struct YmuxdInstaller: Sendable {
         case checksumMismatch(file: String, expected: String, actual: String)
         case unsupportedPlatform(String)
         case wrongVersion(expected: String, reported: String)
+        case runningVersion(expected: String, reported: String?, status: Int32)
         case remote(command: String, status: Int32, message: String)
 
         public var errorDescription: String? {
@@ -90,6 +93,9 @@ public struct YmuxdInstaller: Sendable {
             case .checksumMismatch(let file, let expected, let actual): return "\(file) doesn't match its checksum (\(actual), expected \(expected)). Nothing was replaced."
             case .unsupportedPlatform(let platform): return "The host is \(platform.isEmpty ? "an unknown platform" : platform); ymuxd is built for \(YmuxdInstaller.platform)."
             case .wrongVersion(let expected, let reported): return "The downloaded ymuxd reports “\(reported)”, not version \(expected). Nothing was replaced."
+            case .runningVersion(let expected, let reported, let status):
+                let detail = reported.map { "The host is running ymuxd \($0)." } ?? "No ready server reported its version (status \(status))."
+                return "Installed ymuxd \(expected). \(detail) Check ymuxd status and ymuxd.log on the host."
             case .remote(let command, let status, let message): return "`\(command)` failed on the host (exit status \(status))" + (message.isEmpty ? "." : ": \(message)")
             }
         }
@@ -215,17 +221,22 @@ public struct YmuxdInstaller: Sendable {
             progress("Agent update failed: \(error.localizedDescription); continuing ymuxd update.")
         }
 
-        var restarted = false, after = running
-        if !wasRunning {
-            progress("Starting ymuxd \(installed)")
-            _ = try await remote.check("\(Self.remoteBinary) ensure-running")
-            after = installed
-        } else if let running, running != installed {
-            progress("Restarting ymuxd \(running) as \(installed); its agents' running turns end")
+        // The first status is only a snapshot. Even if serve was down, an old
+        // supervisor may be backing off or connect may have started one during
+        // the copy. It keeps executing its original inode after the rename (#543).
+        let restarted = wasRunning && running != installed
+        if running != installed {
+            progress(restarted ? "Restarting ymuxd as \(installed); its agents' running turns end" : "Stopping any old supervisor and starting ymuxd \(installed)")
             _ = try await remote.check("\(Self.remoteBinary) stop && \(Self.remoteBinary) ensure-running")
-            restarted = true; after = installed
         }
-        progress("Installed ymuxd \(installed)")
+        // ensure-running only established that the socket accepted a connection.
+        // Verify a live hello even when the initial version matched.
+        let final = try await remote.run("\(Self.remoteBinary) status")
+        let after = final.status == 0 ? Self.runningVersion(fromStatus: final.stdout) : nil
+        guard after == installed else {
+            throw InstallError.runningVersion(expected: installed, reported: after, status: final.status)
+        }
+        progress("Verified that the host is running ymuxd \(installed)")
         var result = Result(installedVersion: installed, previousVersion: previous, runningVersion: after, wasRunning: wasRunning, restarted: restarted)
         result.agentUpdateStatus = agentStatus
         return result

@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 import CoreFoundation
 
 /// Guided reviews (#188): the lead's tools and the reviewer's actions. Git runs
@@ -570,7 +571,7 @@ import CoreFoundation
         func entry(_ author: String, _ name: String?, _ body: String, commit: String?, asked: Bool, at date: Date) -> Object {
             var item: Object = ["author": author == "human" ? "user" : author == manager.id ? "you" : Self.quoted(name ?? "agent"),
                                 "text": author == "human" ? "<user_text>\n" + Self.quoted(body) + "\n</user_text>" : Self.quoted(body),
-                                "created_at": ISO8601DateFormatter().string(from: date)]
+                                "created_at": HostISO8601().string(from: date)]
             if let commit { item["commit"] = commit }
             if asked { item["asked_user"] = true }
             if author == "human", let files = Self.attachmentObjects(body, directory: attachments) { item["attachments"] = files }
@@ -610,7 +611,7 @@ import CoreFoundation
         let folder = string(args["worktree"]).trimmingCharacters(in: .whitespacesAndNewlines)
         let guides = goal.orderedReviewGuides.filter { folder.isEmpty || $0.worktree == folder || $0.worktree == (folder as NSString).standardizingPath }
         if !folder.isEmpty, guides.isEmpty { throw YmuxError.message("This goal has no guided review of \(folder)") }
-        let iso = ISO8601DateFormatter(), attachments = reviewAttachmentDirectory(goal.id)
+        let iso = HostISO8601(), attachments = reviewAttachmentDirectory(goal.id)
         var listed: [Object] = [], count = 0
         for guide in guides {
             let wanted = guide.comments.filter { $0.awaitsPosting || (includePosted && $0.postedAt != nil) }

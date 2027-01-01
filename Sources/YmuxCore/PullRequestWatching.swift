@@ -151,12 +151,11 @@ extension Goal {
 
     /// The wake-up the lead gets (#257): the line diff, with no text other people wrote.
     nonisolated static func pullRequestWakeText(check: GoalCheck, watch: LineWatch, lines: [String], now: Date) -> String {
-        let formatter = DateFormatter(); formatter.dateFormat = "yyyy-MM-dd HH:mm zzz"
         let diff = LineWatch.diff(from: watch.baseline ?? [], to: lines)
         var shown = Array(diff.prefix(pullRequestDiffLines)), size = 0
         shown = shown.prefix { line in size += line.count + 1; return size <= pullRequestWakeLimit - 1200 }
         var text = "A watched PR changed: \(check.condition)\npr: \(check.prWatch?.url ?? "")\n"
-        text += "baseline: \(watch.baselineAt.map(formatter.string) ?? "unknown") -> now \(formatter.string(from: now))\n\n"
+        text += "baseline: \(watch.baselineAt.map(GoalRepeat.watchTime) ?? "unknown") -> now \(GoalRepeat.watchTime(now))\n\n"
         text += shown.joined(separator: "\n")
         if diff.count > shown.count { text += "\n… \(diff.count - shown.count) more changed line\(diff.count - shown.count == 1 ? "" : "s"); read the PR itself for the rest." }
         text += "\n\nThe baseline moves to these lines after delivery is confirmed."

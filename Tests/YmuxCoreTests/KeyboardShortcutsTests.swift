@@ -175,6 +175,7 @@ final class KeyboardShortcutsTests: XCTestCase {
     }
 
     func testSearchByNameAndKeyText() throws {
+        XCTAssertTrue(search("quick chat").contains("newManagerConversation"))
         XCTAssertTrue(search("sidebar").contains("nextSidebarItem"))
         XCTAssertFalse(search("sidebar").contains("askAside"))
         XCTAssertEqual(search("side chat question"), ["askAside"], "Every word must be there")

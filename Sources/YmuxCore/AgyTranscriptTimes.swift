@@ -59,9 +59,8 @@ struct AgyTranscriptTimes: Sendable {
 
         var result = Self()
         let decoder = JSONDecoder()
-        let seconds = ISO8601DateFormatter()
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let seconds = HostISO8601()
+        let fractional = HostISO8601(fractional: true)
         var pending: ArraySlice<Call> = []
         func discardBatch() {
             // Keep a placeholder for each missing execution. A later identical call

@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 /// A goal session's reported result. Inbox delivery forgets a report once it is
 /// acknowledged and a session keeps only its latest result, so a replaced or
@@ -35,7 +36,7 @@ public struct GoalEvidence: Codable, Identifiable, Equatable {
     func goalEvidencePage(_ goal: Goal, beforeID: String, limit: Int, sessionID: String = "", entryID: String = "") -> Object {
         if !entryID.isEmpty {
             guard let entry = goal.workerEvidence?.first(where: { $0.id == entryID }) else { return ["entries": [Object](), "next_before_id": NSNull(), "total": 0, "note": "No retained worker result has this evidence_id"] }
-            var item: Object = ["id": entry.id, "session_id": entry.sessionID, "session": entry.title, "text": entry.text, "created_at": ISO8601DateFormatter().string(from: entry.createdAt)]
+            var item: Object = ["id": entry.id, "session_id": entry.sessionID, "session": entry.title, "text": entry.text, "created_at": HostISO8601().string(from: entry.createdAt)]
             if entry.outcome != "completed" { item["outcome"] = entry.outcome }
             return ["entries": [item], "next_before_id": NSNull(), "total": 1]
         }

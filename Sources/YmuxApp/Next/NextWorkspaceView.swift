@@ -363,6 +363,9 @@ struct NextWorkspaceView: View {
             if case .goal(let id) = destination { goalTabs.shown(id, tab: value.rawValue) }
             recordCurrentPlace()
         }
+        .onChange(of: showInspector && agentPanelMode == .goalManager) { _, shown in
+            commands.managerPanelShown = shown
+        }
         .onChange(of: agentPanelMode) { _, mode in
             if mode.app != nil { showAgentPanel() }
         }
@@ -713,6 +716,16 @@ struct NextWorkspaceView: View {
         }
     }
 
+    private func newConversationButton(_ action: WorkspaceAction?) -> some View {
+        Button("New conversation", systemImage: "plus") {
+            if let action { commands.send(action) }
+        }
+        .labelStyle(.iconOnly)
+        .disabled(action == nil)
+        .help(Shortcuts.help("New conversation", .newManagerConversation))
+        .accessibilityLabel("New conversation")
+    }
+
     // The middle pane can reach 380 pt even in a wide window with both side panes open.
     private var compactGoalTabs: Bool { detailWidth < 480 }
     private var showsConversationTabs: Bool { destination?.isQuickChat == true || destination?.isManager == true && workspaceView.topManager != nil }
@@ -720,7 +733,7 @@ struct NextWorkspaceView: View {
         let goal = goalHead
         if showsConversationTabs {
             // Keep the tabs, then the conversation actions beside a readable title, or their overflow chevron.
-            let available = detailWidth - goalTabsWidth - 48 - (destination?.isManager == true ? (detailWidth > 720 ? 175 : 40) : 0)
+            let available = detailWidth - goalTabsWidth - 48 - 40
             let budget = available >= 160 ? available - 80 : available - 36
             return (min(360, max(20, (budget / 16).rounded(.down) * 16)), false)
         }
@@ -769,15 +782,7 @@ struct NextWorkspaceView: View {
         if #available(macOS 26.0, *) { ToolbarSpacer(.flexible, placement: .primaryAction) }
         ToolbarItemGroup(placement: .primaryAction) {
             if destination?.isManager == true, let manager = pageManager {
-                Button { commands.send(.newManagerConversation) } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "plus")
-                        if detailWidth > 720 {
-                            Text("New conversation")
-                            if let keys = Shortcuts.keys(.newManagerConversation) { Text(keys).foregroundStyle(.secondary) }
-                        }
-                    }
-                }.help(Shortcuts.help("New conversation", .newManagerConversation)).accessibilityLabel("New conversation")
+                newConversationButton(.newManagerConversation)
                 let blocker = clearConversationBlocker(.goalManager)
                 if manager.id == workspaceView.topManager?.id {
                     clearConversationButton(.goalManager, blocker: blocker)
@@ -794,12 +799,9 @@ struct NextWorkspaceView: View {
                 } label: { Label("Goal manager", systemImage: "ellipsis.circle") }
                     .menuIndicator(.hidden).help("Goal manager actions").accessibilityLabel("Goal manager actions")
             }
-            if destination?.isQuickChat == true {
+            if destination?.isQuickChat == true, let host = chatHost(destination?.chatHost) {
                 let blocker = clearConversationBlocker(.quickChat)
-                let host = pageModel
-                Button("New conversation", systemImage: "plus") {
-                    commands.send(.newQuickChat(host: destination?.chatHost, project: pageChat?.projectID))
-                }.disabled(pageChat == nil && host.view.quickChatProject == nil).help("New quick chat")
+                newConversationButton(.newQuickChat(on: host, chat: pageChat))
                 if let chat = pageChat, chat.id != host.view.quickChat?.id {
                     Button("Close conversation", systemImage: "xmark.circle") {
                         host.ui.perform { try await host.closeQuickChatConversation(chat.id) }

@@ -375,8 +375,7 @@ import YmuxProtocol
     }
     /// What every moved agent is told once, in its context: where it is now and what differs.
     func moveNote(_ manifest: GoalMoveManifest, peer: String, notes: [String], now: Date) -> String {
-        let formatter = DateFormatter(); formatter.dateStyle = .medium; formatter.timeStyle = .short
-        var lines = ["ymux moved this goal and its agents from \(peer) to this host (\(ProcessInfo.processInfo.hostName)) on \(formatter.string(from: now)). Your conversation continues, but you now run on this host, so files may differ from where you were:"]
+        var lines = ["ymux moved this goal and its agents from \(peer) to this host (\(ProcessInfo.processInfo.hostName)) on \(now.formatted(date: .abbreviated, time: .shortened)). Your conversation continues, but you now run on this host, so files may differ from where you were:"]
         lines += notes.map { "- " + $0 }
         lines.append("- Anything outside these checkouts and project notes (other folders, ignored files, tools you installed, background processes) stayed on \(peer).")
         if !manifest.unknown.isEmpty { lines.append("- When it moved, these deliveries' outcomes weren't known: " + manifest.unknown.joined(separator: "; ") + ".") }

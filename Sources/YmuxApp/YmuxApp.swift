@@ -56,6 +56,7 @@ enum AppVersion {
     /// Called when the mirrored destination or tab changes.
     var navigated: (() -> Void)?
     var inspectorShown = true
+    var managerPanelShown = false
     var sidebarShown = true
     /// Whether a canvas is on screen (a goal's Canvas tab or Overview).
     var canvasShown: Bool { destination == .overview || (tab == .canvas && { if case .goal = destination { return true }; return false }()) }

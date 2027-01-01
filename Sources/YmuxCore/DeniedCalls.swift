@@ -294,8 +294,8 @@ private let deniedCallLimit = 8000
         offersDeniedCalls && (session.provider != .codex || (session.reviewToolRevision ?? 0) >= deniedCallsToolRevision)
     }
     static func deniedCallInfo(_ call: DeniedCall, session: Session) -> Object {
-        var info: Object = ["id": call.id, "session_id": session.id, "session": session.title, "call": call.summary(), "reason": call.reason, "denied_at": ISO8601DateFormatter().string(from: call.deniedAt)]
-        if let allowed = call.allowedAt { info["allowed_at"] = ISO8601DateFormatter().string(from: allowed) }
+        var info: Object = ["id": call.id, "session_id": session.id, "session": session.title, "call": call.summary(), "reason": call.reason, "denied_at": HostISO8601().string(from: call.deniedAt)]
+        if let allowed = call.allowedAt { info["allowed_at"] = HostISO8601().string(from: allowed) }
         if call.deniedAgain == true { info["denied_again"] = true }
         return info
     }

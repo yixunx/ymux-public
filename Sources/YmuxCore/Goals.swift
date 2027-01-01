@@ -521,7 +521,7 @@ public enum GoalAttentionKind: String {
                 } else if let scriptWait {
                     earlier = previousChecks.first { !kept.contains($0.id) && $0.scriptTrigger?.sameSource(as: scriptWait) == true }
                 } else { earlier = nil }
-                if let next = ISO8601DateFormatter().date(from: string(check["next_check_at"])), !method.isEmpty, next.timeIntervalSince(now) >= 60 {
+                if let next = HostISO8601().date(from: string(check["next_check_at"])), !method.isEmpty, next.timeIntervalSince(now) >= 60 {
                     var saved = GoalCheck(condition: condition, method: method, nextCheck: next)
                     if let earlier { saved.id = earlier.id; kept.insert(earlier.id) }
                     if var watch {
@@ -839,7 +839,7 @@ public enum GoalAttentionKind: String {
                     if let pending = check.pendingAsk {
                         // The lead is idle, but this ask never settled. It may have used
                         // tokens, so charge it before deciding whether to ask again.
-                        check.askCount = check.timesAsked + 1
+                        check.askCount = min(Int.max - 1, check.timesAsked) + 1
                         check.pendingAsk = nil
                         state.goals?[i].checks[j] = check
                         if let event = state.goals?[i].reviewEvents?.firstIndex(where: { $0.id == pending.reviewID }) {
@@ -955,7 +955,7 @@ public enum GoalAttentionKind: String {
                         goal.reviewEvents?.removeAll { $0.id == reviewID }
                     } else {
                         // A completed or interrupted turn can have used tokens.
-                        check.askCount = check.timesAsked + 1
+                        check.askCount = min(Int.max - 1, check.timesAsked) + 1
                         check.lastAskFailureAt = nil
                     }
                 }
@@ -1098,7 +1098,7 @@ public enum GoalAttentionKind: String {
     public func goalInfo(_ goal: Goal, details: Bool = false, afterWorkerID: String = "", limit: Int = 20, afterChildID: String = "", evidenceBeforeID: String = "", evidenceSessionID: String = "", evidenceID: String = "", fullArtifactDescriptions: Bool = false, includeFinishedArtifacts: Bool = false, includeArchivedWorkers: Bool = true) -> Object {
         var info: Object = ["id": goal.id, "manager_id": goal.managerID, "title": goal.title, "status": goal.status, "revision": goal.revision,
                             "artifact_count": goal.artifacts?.count ?? 0, "finished_artifact_count": goal.artifacts?.filter(\.isFinished).count ?? 0,
-                            "states": goalLabels(goal), "review_state": goal.reviewState, "snoozed_until": goal.snoozedUntil.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull(), "attention": goalAttention(goal) as Any? ?? NSNull()]
+                            "states": goalLabels(goal), "review_state": goal.reviewState, "snoozed_until": goal.snoozedUntil.map { HostISO8601().string(from: $0) } as Any? ?? NSNull(), "attention": goalAttention(goal) as Any? ?? NSNull()]
         info["sidebar_group"] = goalGroup(goal)
         info["sidebar_order"] = orderedGoals.firstIndex(where: { $0.id == goal.id }) as Any? ?? NSNull()
         info["work_state"] = goalWorkState(goal).rawValue
@@ -1121,7 +1121,7 @@ public enum GoalAttentionKind: String {
         info["coordinator_generation"] = goal.coordinatorGeneration as Any? ?? NSNull()
         info["has_coordinator_result"] = goal.coordinatorResult?.isEmpty == false
         info["project_ids"] = goalProjectIDs(goal)
-        info["completed_at"] = goal.completedAt.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull()
+        info["completed_at"] = goal.completedAt.map { HostISO8601().string(from: $0) } as Any? ?? NSNull()
         if details {
             if goal.automaticOwner == true {
                 info["fresh_lead"] = view.startsFreshLead(goal)
@@ -1144,7 +1144,7 @@ public enum GoalAttentionKind: String {
             let denied = deniedCallInfo(goal)
             if !denied.isEmpty { info["denied_calls"] = denied }
             info["external_checks"] = goal.checks.map { checkInfo($0, goal: goal) }
-            let iso = ISO8601DateFormatter()
+            let iso = HostISO8601()
             info["reviews"] = goal.orderedReviewGuides.map { guide -> Object in
                 var review: Object = ["guide_id": guide.id, "name": guide.name, "worktree": guide.worktree,
                                       "hidden": guide.hiddenAt != nil, "done": guide.removedAt != nil, "updated_at": iso.string(from: guide.updatedAt)]

@@ -1590,21 +1590,15 @@ struct FeedTimestampColumn: View {
     let theme: WorkspaceTheme
 
     var body: some View {
-        let normal = theme.secondaryTextColor
-        let muted = theme.mutedTextColor
         Text(verbatim: "00:00:00")
             .hidden()
             .overlay(alignment: .trailing) {
-                HStack(spacing: 0) {
-                    Text(verbatim: stamp.minute)
-                        .foregroundStyle(stamp.dimming == .none ? normal : muted)
-                    Text(verbatim: stamp.seconds)
-                        .foregroundStyle(stamp.dimming == .second ? muted : normal)
-                }
-                .fixedSize()
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(stamp.full ?? "Time not recorded")
-                .help(stamp.full ?? "Time not recorded")
+                Text(verbatim: stamp.short)
+                    .foregroundStyle(theme.secondaryTextColor)
+                    .fixedSize()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(stamp.full ?? "Time not recorded")
+                    .help(stamp.full ?? "Time not recorded")
             }
             .font(.system(size: max(10, fontSize - 3)).monospacedDigit())
             .fixedSize()

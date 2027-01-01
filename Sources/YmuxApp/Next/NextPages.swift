@@ -112,7 +112,8 @@ struct ManagerMenu: View {
                 Button("Stop") { model.ui.perform { try await model.interrupt(manager.id) } }
             }
         }
-        Button("New Conversation") { action(.newManagerConversation) }.keyboardShortcut(Shortcuts.button(.newManagerConversation))
+        // Only the Workspace menu owns ⌘T. This menu can belong to a different sidebar row.
+        Button("New Conversation") { action(.newManagerConversation) }
         Divider()
         Button("Clear Conversation", action: clear).disabled(clearBlocker != nil)
         if let clearBlocker { Text(clearBlocker) }
@@ -647,8 +648,8 @@ struct QuickChatMenu: View {
     let action: (WorkspaceAction) -> Void
     var body: some View {
         let host = (model as? RemoteHost)?.config.id
-        Button("New Conversation") { action(.newQuickChat(host: host, project: chat?.projectID)) }
-            .disabled(chat == nil && model.view.quickChatProject == nil)
+        let newChat = WorkspaceAction.newQuickChat(on: model, chat: chat)
+        Button("New Conversation") { if let newChat { action(newChat) } }.disabled(newChat == nil)
         if let chat {
             Button("Rename…") { action(.renameQuickChat(host: host, id: chat.id)) }
             if model.view.quickChats.count > 1 {

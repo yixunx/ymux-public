@@ -74,8 +74,8 @@ enum PastTranscript {
     private static func date(_ value: Any?) -> Date? {
         if let seconds = value as? Double { return Date(timeIntervalSince1970: seconds > 1e11 ? seconds / 1000 : seconds) }
         guard let text = value as? String else { return nil }
-        let formatter = ISO8601DateFormatter(); formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+        let formatter = HostISO8601(fractional: true)
+        return formatter.date(from: text) ?? HostISO8601().date(from: text)
     }
 
     /// Claude Code's `<thread>.jsonl`: prompts and answers, without tool calls, subagents,

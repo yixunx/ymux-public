@@ -787,7 +787,6 @@ final class AgentFeedPresentationTests: XCTestCase {
                 let s = try XCTUnwrap(stamps[block.id])
                 XCTAssertNotNil(s.full)
                 XCTAssertEqual(s.short.count, 8, identifier)
-                XCTAssertEqual(s.seconds.count, 3, identifier)
                 XCTAssertFalse(s.full?.contains("AM") == true || s.full?.contains("PM") == true, identifier)
                 XCTAssertFalse(s.header?.contains("AM") == true || s.header?.contains("PM") == true, identifier)
             }
@@ -796,13 +795,11 @@ final class AgentFeedPresentationTests: XCTestCase {
             XCTAssertEqual(stamps["u"]?.header, "11:59:55", identifier)
             let group = try XCTUnwrap(stamps["group:th"])
             XCTAssertEqual(group.short, "11:59:55", identifier)
-            XCTAssertEqual(group.dimming, .second, identifier)
             XCTAssertEqual(group.rows["th"]?.short, "11:59:55", identifier)
             XCTAssertEqual(group.rows["read"]?.short, "11:59:56", identifier)
-            XCTAssertEqual(group.rows["read"]?.dimming, .minute, identifier)
             XCTAssertEqual(group.arrow, "→ 11:59:58", identifier)
             XCTAssertTrue(group.arrowHelp?.contains("ended") == true, identifier)
-            XCTAssertEqual(stamps["a"]?.dimming, .minute, identifier)
+            XCTAssertEqual(stamps["a"]?.short, "11:59:57", identifier)
             // 24-hour clock needs no midday AM/PM header and renders afternoon hours in 13–23.
             XCTAssertEqual(stamps["bg"]?.short, "12:00:00", identifier)
             XCTAssertNil(stamps["bg"]?.header, identifier)

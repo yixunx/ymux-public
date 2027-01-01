@@ -10,6 +10,9 @@ private final class FakeHost: @unchecked Sendable {
     var installedFile: String?    // `ymuxd version` of ~/.local/bin/ymuxd before the install
     var newVersion = "0.9.0"
     var corruptCopy = false
+    var connectDuringCopy = false
+    var finalStatus: YmuxdInstaller.CommandOutput?
+    var replaced = false
     var agentStatus: Int32 = 3
     var agentOutput = "No executable agent update hook at /home/u/.config/ymux/update-agents; agent CLIs did not change."
     private(set) var lines: [String] = []
@@ -25,12 +28,15 @@ private final class FakeHost: @unchecked Sendable {
         lock.withLock { lines.append(line); if let input { inputs[line] = input } }
         if line.contains("uname -sm") { return .init(status: 0, stdout: platform + "\n") }
         if line.hasSuffix("ymuxd\" status'") {
+            if replaced, let finalStatus { return finalStatus }
             guard let running else { return .init(status: 3, stdout: "ymuxd isn't running (data /home/u/.local/share/ymux)\n") }
             return .init(status: 0, stdout: "ymuxd is running (pid 42, data /home/u/.local/share/ymux)\nhost ws, ymux \(running), protocol 1\ngoals: 3, projects: 2\n")
         }
         if line.contains("update-agents") { return .init(status: agentStatus, stdout: agentOutput) }
         if line.contains("] && ") { return installedFile.map { .init(status: 0, stdout: "ymuxd \($0) (1111111)\n") } ?? .init(status: 1, stdout: "") }
+        if line.contains("mv -f") { replaced = true }
         if line.contains("cat > ") {
+            if connectDuringCopy { running = installedFile }
             let sum = corruptCopy ? String(repeating: "0", count: 64) : YmuxdInstaller.sha256(input ?? Data())
             return .init(status: 0, stdout: "\(sum)  /home/u/.local/bin/ymuxd.new\n")
         }
@@ -103,7 +109,7 @@ final class YmuxdInstallerTests: XCTestCase {
         let host = FakeHost()
         let result = try await installer(host).install(connectCommand: connect, version: "0.9.0", source: .file(try localBinary(), sha256: nil))
         XCTAssertEqual(result, .init(installedVersion: "0.9.0", previousVersion: nil, runningVersion: "0.9.0", wasRunning: false, restarted: false))
-        XCTAssertTrue(host.ran("ensure-running")); XCTAssertFalse(host.ran(" stop"))
+        XCTAssertTrue(host.ran(" stop && "))
         XCTAssertTrue(host.ran("mv -f"))
         // The command goes through the runner, single-quoted, and the binary through its stdin.
         let copy = try XCTUnwrap(host.commands.first { $0.contains("cat > ") })
@@ -112,6 +118,38 @@ final class YmuxdInstallerTests: XCTestCase {
         XCTAssertEqual(host.commands.first, "coder ssh ws -- 'uname -sm'")
         XCTAssertTrue(result.startupHook.contains(#"[ -x "$HOME/.local/bin/ymuxd" ] && ("$HOME/.local/bin/ymuxd" ensure-running >/dev/null 2>&1 &)"#))
         XCTAssertTrue(result.summary.contains("Started"))
+    }
+
+    func testConnectStartsOldSupervisorDuringCopyWhileInitialStatusWasDown() async throws {
+        for version in ["0.8.0", "0.9.0"] {
+            let host = FakeHost()
+            host.installedFile = version
+            host.connectDuringCopy = true
+            let result = try await installer(host).install(connectCommand: connect, version: "0.9.0", source: .file(try localBinary(), sha256: nil))
+            XCTAssertFalse(result.wasRunning)
+            XCTAssertEqual(result.previousVersion, version)
+            XCTAssertTrue(host.ran(" stop && "))
+            XCTAssertEqual(result.runningVersion, "0.9.0")
+            XCTAssertTrue(result.summary.contains("Started ymuxd 0.9.0"))
+            XCTAssertTrue(host.commands.last?.hasSuffix("ymuxd\" status'") == true)
+        }
+    }
+
+    func testFinalStatusMustConfirmInstalledVersionEvenWhenEnsureAcceptedTheSocket() async throws {
+        for (status, text, reported) in [(Int32(3), "supervisor: pid 42", nil as String?),
+                                         (0, "the host didn't answer", nil),
+                                         (0, "host ws, ymux 0.8.0, protocol 1", "0.8.0")] {
+            let host = FakeHost()
+            host.finalStatus = .init(status: status, stdout: text)
+            do {
+                _ = try await installer(host).install(connectCommand: connect, version: "0.9.0", source: .file(try localBinary(), sha256: nil))
+                XCTFail("No verified server")
+            } catch let error as YmuxdInstaller.InstallError {
+                XCTAssertEqual(error, .runningVersion(expected: "0.9.0", reported: reported, status: status))
+                XCTAssertFalse(error.localizedDescription.contains("Started"))
+                if let reported { XCTAssertTrue(error.localizedDescription.contains(reported)) }
+            }
+        }
     }
 
     func testRunningSameVersionIsNotRestarted() async throws {

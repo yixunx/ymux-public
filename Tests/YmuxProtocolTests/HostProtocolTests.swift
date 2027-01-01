@@ -42,6 +42,13 @@ final class HostProtocolTests: XCTestCase {
         XCTAssertEqual(try HostJSON.decoder().decode(HostAPI.Models.self, from: encoded).warnings, ["Pi: query failed"])
     }
 
+    func testWireDateRoundsAndPreservesTheLastMillisecond() throws {
+        let last = Data(#""2026-12-29T05:04:07.999Z""#.utf8)
+        let date = try HostJSON.decoder().decode(Date.self, from: last)
+        XCTAssertEqual(try HostJSON.encoder().encode(date), last)
+        XCTAssertEqual(try HostJSON.encoder().encode(date.addingTimeInterval(0.0009)), Data(#""2026-12-29T05:04:08.000Z""#.utf8))
+    }
+
     func testMessagesRoundTripWithDatesToTheMillisecond() throws {
         let date = Date(timeIntervalSince1970: 1_800_000_000.123)
         let entry = HostAPI.Entry(id: "e", author: "You", authorID: "human", kind: "reply", markdown: "**hi**\nthere", actions: [], quotedAction: nil,

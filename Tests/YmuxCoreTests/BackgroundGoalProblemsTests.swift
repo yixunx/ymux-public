@@ -71,6 +71,27 @@ final class BackgroundGoalProblemsTests: XCTestCase {
     }
 
 
+    @MainActor func testFailedCheckSurvivesProjectionOnRestartAndOnlyFormatsAFutureRetry() throws {
+        let (c, id, lead, _) = try fixture()
+        c.state.goals?[0].workState = "external"
+        var check = GoalCheck(condition: "Backup", method: "Check", nextCheck: Date().addingTimeInterval(-60))
+        check.pendingAsk = .started(reviewID: "ask", turnID: "turn")
+        c.state.goals?[0].checks = [check]
+        fail(c, lead, turn: "turn", message: "try later")
+        c.recordGoalCheckTurn(sessionID: lead, turnID: "turn", status: "failed", outcome: "failed: try later")
+        try c.ensureGoalLedger(id)
+        try c.persist()
+        let reopened = try reload(c)
+        reopened.reconcileBackgroundGoalsWithProjection()
+        let saved = goal(reopened, id)
+        let next = try XCTUnwrap(saved.checks.first?.nextAskAt)
+        XCTAssertTrue(reopened.projection.goals[id]?.attentionNote?.contains(GoalRepeat.format(next, .clock)) == true)
+        XCTAssertTrue(reopened.view.checkRetryTime(saved, now: next.addingTimeInterval(3 * 86400)).contains("once"))
+        var invalid = saved
+        invalid.checks[0].lastAskFailureAt = Date(timeIntervalSince1970: 1e100)
+        XCTAssertEqual(reopened.view.visibleCheckRetryFailure(invalid), "The lead agent's last turn failed: try later.")
+    }
+
     @MainActor func testCheckFailureHidesDuringUnrelatedLeadWorkAndReturnsAfterInterruption() throws {
         let (c, g, lead, heard) = try fixture()
         c.state.goals?[0].workState = "external"

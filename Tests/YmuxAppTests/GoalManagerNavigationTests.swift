@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import SwiftUI
 import XCTest
-import YmuxCore
+@testable import YmuxCore
 import YmuxCanvas
 @testable import YmuxApp
 
@@ -27,9 +27,11 @@ final class GoalManagerNavigationTests: XCTestCase {
         // Host the real workspace offscreen, without installing a key window.
         let commands = app.commands
         let workspace = WorkspaceWindow(primary: false)
+        let terminals = TerminalPool(model: model)
         let host = NSHostingView(rootView: NextWorkspaceView(commands: commands, workspace: workspace, model: model,
-            terminals: TerminalPool(model: model), inbox: commands.inbox).environment(\.workspaceWindow, workspace))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 850), styleMask: .titled, backing: .buffered, defer: false)
+            terminals: terminals, inbox: commands.inbox).environment(\.workspaceWindow, workspace)
+            .environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1900, height: 850), styleMask: .titled, backing: .buffered, defer: false)
         host.sceneBridgingOptions = [.toolbars]
         window.contentView = host
         defer { window.contentView = nil }
@@ -40,6 +42,16 @@ final class GoalManagerNavigationTests: XCTestCase {
                 let actions = window.toolbar?.items.filter { ["Clear conversation", "Close conversation"].contains($0.label) } ?? []
                 if actions.count == 1, actions[0].label == label {
                     if label == "Close conversation" { XCTAssertTrue(actions[0].isEnabled) }
+                    let item = try XCTUnwrap(window.toolbar?.items.first { $0.label == "New conversation" })
+                    let view = try XCTUnwrap(item.view)
+                    let detail = try XCTUnwrap(WorkspaceKeyboard.descendants(host).compactMap { $0 as? RegionAnchorView }.first { $0.region == .discussion })
+                    XCTAssertGreaterThan(detail.bounds.width, 720)
+                    XCTAssertLessThan(view.frame.width, 60)
+                    XCTAssertEqual(item.toolTip, "New conversation (⌘T)")
+                    let button = try XCTUnwrap(view.accessibilityChildren()?.first as AnyObject?)
+                    XCTAssertEqual(button.accessibilityRole?(), .button)
+                    XCTAssertEqual(button.accessibilityLabel?(), "New conversation")
+                    XCTAssertEqual(button.accessibilityHelp?(), item.toolTip)
                     return
                 }
                 try await Task.sleep(for: .milliseconds(20))
@@ -102,6 +114,9 @@ final class GoalManagerNavigationTests: XCTestCase {
 
         commands.send(.inboxToggle)
         await settle(.goal(goal.id), nil)
+        let new = try XCTUnwrap(menu.item(withTitle: "New Goal Manager Conversation"))
+        XCTAssertTrue(app.validateMenuItem(new))
+        XCTAssertEqual(new.title, "New Goal Manager Conversation")
         commands.send(.goalManagerPanel)
         host.layoutSubtreeIfNeeded()
         // Esc closes the panel first. With no panel it would leave Inbox.
@@ -116,7 +131,6 @@ final class GoalManagerNavigationTests: XCTestCase {
         var first = ManagerDiscussion(sessionID: manager.id)
         first.entries = [GoalLedgerEntry(author: "You", authorID: "human", kind: "reply", body: "First")]
         model.state.managerDiscussion = first
-        let new = try XCTUnwrap(menu.item(withTitle: "New Goal Manager Conversation"))
         XCTAssertEqual(new.keyEquivalent, "t")
         XCTAssertEqual(new.keyEquivalentModifierMask, [.command])
         XCTAssertTrue(app.validateMenuItem(new))
@@ -149,6 +163,106 @@ final class GoalManagerNavigationTests: XCTestCase {
         XCTAssertEqual(past.map(\.title), ["Second"])
         XCTAssertEqual(model.state.managerDiscussion?.entries.map(\.body), ["First"])
         XCTAssertEqual(model.view.managerLabel(manager.id), "Goal manager")
+
+        // Both composers are reply boxes. Only the one nested in the open manager panel wins over the page.
+        commands.send(.openTarget(.init(kind: .page, targetID: NavigationTarget.quickChatPage, title: "Quick chat", subtitle: "")))
+        await settle(.quickChat, .quickChat)
+        commands.send(.goalManagerPanel)
+        commands.keyboard.install(window: window, model: model, terminals: terminals)
+        defer { commands.keyboard.uninstall() }
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            let editors = WorkspaceKeyboard.descendants(host).compactMap { $0 as? AttachmentTextView }
+                .sorted { $0.convert($0.bounds, to: nil).midX < $1.convert($1.bounds, to: nil).midX }
+            if commands.managerPanelShown, editors.count == 2 {
+                for (editor, title) in zip(editors, ["New Quick Chat Conversation", "New Goal Manager Conversation"]) {
+                    XCTAssertTrue(window.makeFirstResponder(editor))
+                    XCTAssertTrue(commands.keyboard.replyBoxFocused)
+                    XCTAssertTrue(app.validateMenuItem(new))
+                    XCTAssertEqual(new.title, title)
+                }
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Expected both Quick chat and Goal manager composers")
+    }
+
+    @MainActor func testNewConversationShortcutFollowsPageAndHost() throws {
+        _ = NSApplication.shared
+        let oldMenu = NSApp.mainMenu, oldWindows = NSApp.windowsMenu, oldHelp = NSApp.helpMenu
+        defer { NSApp.mainMenu = oldMenu; NSApp.windowsMenu = oldWindows; NSApp.helpMenu = oldHelp }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = AppDelegate()
+        let model = try Coordinator(directory: directory)
+        app.model = model
+        app.installMenu()
+        let menu = try XCTUnwrap(NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == "Workspace" })
+        let item = try XCTUnwrap(menu.item(withTitle: "New Goal Manager Conversation"))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 600), styleMask: .titled, backing: .buffered, defer: false)
+        let commands = app.commands
+        let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "t", charactersIgnoringModifiers: "t", isARepeat: false, keyCode: 17))
+        var received: [WorkspaceAction] = []
+        let observer = commands.actions.sink { received.append($0) }
+        defer { observer.cancel() }
+
+        func check(quick: Bool, enabled: Bool = true, host: String? = nil, project: String? = nil, line: UInt = #line) {
+            received.removeAll()
+            XCTAssertEqual(app.validateMenuItem(item), enabled, line: line)
+            XCTAssertEqual(item.title, quick ? "New Quick Chat Conversation" : "New Goal Manager Conversation", line: line)
+            _ = NSApp.mainMenu?.performKeyEquivalent(with: key)
+            XCTAssertEqual(received.count, enabled ? 1 : 0, line: line)
+            guard enabled else { return }
+            switch received.first {
+            case .newManagerConversation: XCTAssertFalse(quick, line: line)
+            case .newQuickChat(let target, let selected):
+                XCTAssertTrue(quick, line: line)
+                XCTAssertEqual(target, host, line: line)
+                XCTAssertEqual(selected, project, line: line)
+            default: XCTFail("Unexpected command", line: line)
+            }
+        }
+
+        commands.destination = .manager
+        check(quick: false, enabled: false)
+        commands.destination = .quickChat
+        check(quick: true, enabled: false)
+        let manager = Session(projectID: "meta", title: "Manager", workspace: directory.path, manager: true)
+        model.state.sessions = [manager]
+        check(quick: true, enabled: false)
+        model.projects = [Project(name: "Default", path: directory.path, workspaces: [])]
+        model.state.settings.quickChatProjectID = directory.path
+        check(quick: true)
+        func chat(_ project: String) -> Session {
+            var chat = Session(projectID: project, title: "Chat", workspace: directory.path)
+            chat.quickChat = true; chat.standalone = true
+            return chat
+        }
+        let local = chat("local"), second = chat("other")
+        model.state.sessions = [manager, local, second]
+        check(quick: true, project: local.projectID)
+        commands.destination = .chat(nil, second.id)
+        check(quick: true, project: second.projectID)
+
+        let remote = RemoteHost(config: RemoteHostConfig(name: "Remote", command: "unused"), cacheDirectory: nil,
+                                baseSettings: { YmuxCore.Settings() }, connector: { _ in throw YmuxError.message("Offline") })
+        let away = chat("remote")
+        var snapshot = model.state
+        snapshot.sessions = [away]
+        remote.view.storage.state = WorkspaceView.State(snapshot)
+        model.remoteHosts = { [remote] }
+        commands.destination = .chat(remote.config.id, away.id)
+        check(quick: true, host: remote.config.id, project: away.projectID)
+        commands.destination = .chat("missing", nil)
+        check(quick: true, enabled: false)
+
+        for page in [Destination.manager, .managerConversation(manager.id), .overview, .goal("goal"), .newGoal] {
+            commands.destination = page
+            check(quick: false)
+        }
     }
 
     @MainActor private func gKey(_ window: NSWindow, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {

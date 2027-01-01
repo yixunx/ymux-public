@@ -80,7 +80,7 @@ struct NextScheduledGoalsPage: View {
             Text(([projectText(item.projectIDs)] + [modelText(item.modelChoice)] + (item.background == true ? ["in the background"] : [])).joined(separator: " · ")).font(.callout).foregroundStyle(theme.secondaryTextColor)
             if let last = item.lastRun {
                 HStack(spacing: 4) {
-                    Text("Last run " + GoalRepeat.format(last, "EEE d MMM HH:mm") + (item.lastGoalID == nil ? "" : ":"))
+                    Text("Last run " + GoalRepeat.format(last, .preview) + (item.lastGoalID == nil ? "" : ":"))
                     if let id = item.lastGoalID {
                         if let goal = workspaceView.goal(id) {
                             Button(goal.title) { model.ui.openGoalDiscussion(id) }.buttonStyle(.link).lineLimit(1)
@@ -107,7 +107,7 @@ struct NextScheduledGoalsPage: View {
     }
 
     private func nextText(_ item: ScheduledGoal) -> String {
-        if let next = item.nextRun { return "next " + GoalRepeat.format(next, "EEE d MMM HH:mm") }
+        if let next = item.nextRun { return "next " + GoalRepeat.format(next, .preview) }
         return item.enabled ? "no next run" : item.schedule.kind == .once && item.lastRun != nil ? "done" : "paused"
     }
     private func projectText(_ ids: [String]) -> String {

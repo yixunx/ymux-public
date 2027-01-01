@@ -613,15 +613,13 @@ public enum HostAPI {
 /// encoder or decoder belongs to one thread or serial queue.
 public enum HostJSON {
     public static func encoder() -> JSONEncoder {
-        let encoder = JSONEncoder(), formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let encoder = JSONEncoder(), formatter = HostISO8601(fractional: true)
         encoder.dateEncodingStrategy = .custom { date, encoder in var c = encoder.singleValueContainer(); try c.encode(formatter.string(from: date)) }
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return encoder
     }
     public static func decoder() -> JSONDecoder {
-        let decoder = JSONDecoder(), fractional = ISO8601DateFormatter(), whole = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let decoder = JSONDecoder(), fractional = HostISO8601(fractional: true), whole = HostISO8601()
         decoder.dateDecodingStrategy = .custom { decoder in
             let text = try decoder.singleValueContainer().decode(String.self)
             guard let date = fractional.date(from: text) ?? whole.date(from: text) else { throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Not an ISO 8601 date: \(text)")) }

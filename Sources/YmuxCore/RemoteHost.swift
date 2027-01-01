@@ -533,8 +533,7 @@ public struct RemoteLink: Sendable {
     nonisolated static func offlineText(updatedAt: Date?, connecting: Bool = false) -> String {
         let prefix = connecting ? "Connecting" : "Offline"
         guard let updatedAt else { return prefix + " · not loaded yet" }
-        let formatter = DateFormatter(); formatter.dateStyle = Calendar.current.isDateInToday(updatedAt) ? .none : .short; formatter.timeStyle = .short
-        return prefix + " · updated " + formatter.string(from: updatedAt)
+        return prefix + " · updated " + updatedAt.formatted(date: Calendar.current.isDateInToday(updatedAt) ? .omitted : .numeric, time: .shortened)
     }
 
     /// The view of a cache: the workspace, each watched goal's whole discussion, and the

@@ -167,9 +167,9 @@ extension WorkspaceView {
     /// What `ymux_read_goal` shows the lead about its requests.
     func localTaskInfo(_ goal: Goal) -> [Object] {
         (goal.localTasks ?? []).map { task in
-            var info: Object = ["task_id": task.id, "title": task.title, "state": task.state.rawValue, "requested_at": ISO8601DateFormatter().string(from: task.createdAt)]
+            var info: Object = ["task_id": task.id, "title": task.title, "state": task.state.rawValue, "requested_at": HostISO8601().string(from: task.createdAt)]
             if let name = task.claimedByName { info["mac"] = name }
-            if let finished = task.finishedAt { info["finished_at"] = ISO8601DateFormatter().string(from: finished) }
+            if let finished = task.finishedAt { info["finished_at"] = HostISO8601().string(from: finished) }
             if task.state == .declined || task.state == .cancelled, let reason = task.result { info["reason"] = reason }
             return info
         }

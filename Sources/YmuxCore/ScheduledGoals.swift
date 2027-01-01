@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 /// When a scheduled goal runs (#225). Times of day are in the Mac's current time zone.
 public struct GoalRepeat: Codable, Equatable {
@@ -31,6 +32,7 @@ public struct GoalRepeat: Codable, Equatable {
     static func wholeMinute(_ date: Date) -> Date { Date(timeIntervalSinceReferenceDate: (date.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60) }
 
     public func validate() throws {
+        guard start.isHostDate else { throw YmuxError.message("Invalid schedule start time") }
         switch kind {
         case .once, .daily: break
         case .weekly:
@@ -51,7 +53,7 @@ public struct GoalRepeat: Codable, Equatable {
         case .interval:
             guard let minutes = everyMinutes, minutes > 0 else { return nil }
             if start > date { return start }
-            let step = Double(minutes * 60)
+            let step = Double(minutes) * 60
             return start.addingTimeInterval(((date.timeIntervalSince(start) / step).rounded(.down) + 1) * step)
         case .daily, .weekly:
             let time = calendar.dateComponents([.hour, .minute], from: start)
@@ -71,27 +73,47 @@ public struct GoalRepeat: Codable, Equatable {
 
     /// "Every Monday and Friday at 09:00", for the page and for agents.
     public func summary(calendar: Calendar = .current) -> String {
-        let time = Self.format(start, "HH:mm", calendar)
+        let time = Self.format(start, .clock, calendar)
         switch kind {
-        case .once: return "Once, " + Self.format(start, "EEE d MMM yyyy 'at' HH:mm", calendar)
+        case .once: return "Once, " + Self.format(start, .once, calendar)
         case .daily: return "Every day at \(time)"
         case .weekly:
-            let days = (weekdays ?? []).sorted()
+            let days = (weekdays ?? []).filter((1...7).contains).sorted()
             let names = days == [1, 2, 3, 4, 5] ? "weekday" : days == [6, 7] ? "Saturday and Sunday" :
                 ListFormatter.localizedString(byJoining: days.map { calendar.standaloneWeekdaySymbols[$0 % 7] })
             return "Every \(names) at \(time)"
         case .interval:
             let minutes = everyMinutes ?? 0
             let every = minutes % 60 == 0 ? (minutes == 60 ? "hour" : "\(minutes / 60) hours") : "\(minutes) minutes"
-            return "Every \(every), from " + Self.format(start, "EEE d MMM 'at' HH:mm", calendar)
+            return "Every \(every), from " + Self.format(start, .interval, calendar)
         }
     }
-    public static func format(_ date: Date, _ pattern: String, _ calendar: Calendar = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.calendar = calendar; formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = pattern
-        return formatter.string(from: date)
+    /// Fixed POSIX formats shared by schedule previews, retry warnings and watch notices.
+    /// VerbatimFormatStyle goes straight to ICU, without corelibs' failable CF time zone bridge (#543).
+    public enum Format {
+        case clock, once, interval, preview, dateTime, timestamp, watch
+
+        var pattern: Date.FormatString {
+            let hour = Date.FormatStyle.Symbol.VerbatimHour.twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)
+            switch self {
+            case .clock: return "\(hour: hour):\(minute: .twoDigits)"
+            case .once: return "\(weekday: .abbreviated) \(day: .defaultDigits) \(month: .abbreviated) \(year: .padded(4)) at \(hour: hour):\(minute: .twoDigits)"
+            case .interval: return "\(weekday: .abbreviated) \(day: .defaultDigits) \(month: .abbreviated) at \(hour: hour):\(minute: .twoDigits)"
+            case .preview: return "\(weekday: .abbreviated) \(day: .defaultDigits) \(month: .abbreviated) \(hour: hour):\(minute: .twoDigits)"
+            case .dateTime: return "\(year: .padded(4))-\(month: .twoDigits)-\(day: .twoDigits) \(hour: hour):\(minute: .twoDigits)"
+            case .timestamp: return "\(year: .padded(4))-\(month: .twoDigits)-\(day: .twoDigits) \(hour: hour):\(minute: .twoDigits):\(second: .twoDigits)"
+            case .watch: return "\(year: .padded(4))-\(month: .twoDigits)-\(day: .twoDigits) \(hour: hour):\(minute: .twoDigits) \(timeZone: .specificName(.short))"
+            }
+        }
     }
+
+    public static func format(_ date: Date, _ format: Format, _ calendar: Calendar = .current) -> String {
+        guard date.isHostDate else { return "unknown" }
+        return Date.VerbatimFormatStyle(format: format.pattern, locale: Locale(identifier: "en_US_POSIX"),
+                                        timeZone: calendar.timeZone, calendar: calendar).format(date)
+    }
+
+    static func watchTime(_ date: Date) -> String { format(date, .watch) }
 }
 
 /// A goal ymux creates on a schedule (#225): each run creates a new goal with
@@ -127,7 +149,7 @@ public struct ScheduledGoal: Codable, Identifiable, Equatable {
     public static let timestampToken = "{{timestamp}}"
     /// Replaces `{{timestamp}}` with the run's local time, `yyyy-MM-dd HH:mm:ss`.
     public static func resolve(_ text: String, at date: Date) -> String {
-        text.replacingOccurrences(of: timestampToken, with: GoalRepeat.format(date, "yyyy-MM-dd HH:mm:ss"))
+        text.replacingOccurrences(of: timestampToken, with: GoalRepeat.format(date, .timestamp))
     }
 }
 
@@ -186,15 +208,25 @@ public struct ScheduledGoal: Codable, Identifiable, Equatable {
     func runDueScheduledGoals(now: Date = Date()) {
         for id in scheduledGoals.filter({ $0.enabled && ($0.nextRun.map { $0 <= now } ?? false) }).map(\.id) {
             guard let item = scheduledGoals.first(where: { $0.id == id }) else { continue }
+            // Saved schedules can predate input validation. Keep a bad one for
+            // the owner to edit, without running it or retrying every tick.
+            do { try item.schedule.validate() } catch {
+                guard let i = state.scheduledGoals?.firstIndex(where: { $0.id == id }) else { continue }
+                state.scheduledGoals?[i].enabled = false
+                state.scheduledGoals?[i].lastError = error.localizedDescription
+                logMaintenance("Disabled invalid schedule \(id): \(error.localizedDescription)")
+                do { try persist("scheduled_goal.invalid") } catch { errorMessage = "Scheduled goal: " + error.localizedDescription }
+                continue
+            }
             var after = item
             after.nextRun = item.schedule.occurrence(after: now)
             if after.nextRun == nil { after.enabled = false }
             // A background run doesn't start while the previous one's goal is open (#279).
             if item.background == true, let previous = item.lastGoalID, let goal = state.goals?.first(where: { $0.id == previous }), goal.status != "done",
                let i = state.scheduledGoals?.firstIndex(where: { $0.id == id }) {
-                after.lastError = "Skipped the run at \(GoalRepeat.format(now, "yyyy-MM-dd HH:mm")): the previous run's goal is still open"
+                after.lastError = "Skipped the run at \(GoalRepeat.format(now, .dateTime)): the previous run's goal is still open"
                 // The open run leaves Background and says so (#295).
-                after.skippedRunAt = now; after.skippedRuns = (item.skippedRuns ?? 0) + 1
+                after.skippedRunAt = now; after.skippedRuns = min(Int.max - 1, item.skippedRuns ?? 0) + 1
                 state.scheduledGoals?[i] = after
                 do { try persist("scheduled_goal.skipped") } catch { errorMessage = "Scheduled goal: " + error.localizedDescription }
                 continue
@@ -202,8 +234,8 @@ public struct ScheduledGoal: Codable, Identifiable, Equatable {
             do { try createScheduledRun(item, at: now, updating: after, reason: "scheduled_goal.ran") } catch {
                 // Record the failure and move on to the next time.
                 guard let i = state.scheduledGoals?.firstIndex(where: { $0.id == id }) else { continue }
-                after.lastRun = now; after.runCount = (item.runCount ?? 0) + 1
-                after.lastError = "Couldn't create the goal at \(GoalRepeat.format(now, "yyyy-MM-dd HH:mm")): \(error.localizedDescription)"
+                after.lastRun = now; after.runCount = min(Int.max - 1, item.runCount ?? 0) + 1
+                after.lastError = "Couldn't create the goal at \(GoalRepeat.format(now, .dateTime)): \(error.localizedDescription)"
                 state.scheduledGoals?[i] = after
                 do { try persist("scheduled_goal.failed") } catch { errorMessage = "Scheduled goal: " + error.localizedDescription }
             }
@@ -229,7 +261,7 @@ public struct ScheduledGoal: Codable, Identifiable, Equatable {
         guard let index = scheduledGoals.firstIndex(where: { $0.id == item.id }) else { throw YmuxError.message("Unknown scheduled goal") }
         let before = state.scheduledGoals
         var after = after
-        after.lastRun = now; after.runCount = (item.runCount ?? 0) + 1; after.lastError = nil
+        after.lastRun = now; after.runCount = min(Int.max - 1, item.runCount ?? 0) + 1; after.lastError = nil
         after.skippedRunAt = nil; after.skippedRuns = nil
         state.scheduledGoals?[index] = after
         let goal: Goal
@@ -259,18 +291,18 @@ public struct ScheduledGoal: Codable, Identifiable, Equatable {
                 "last_goal_id": item.lastGoalID ?? NSNull(), "last_error": item.lastError ?? NSNull(), "runs": item.runCount ?? 0]
     }
     static func localISO(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter(); formatter.timeZone = .current
+        let formatter = HostISO8601(timeZone: .current)
         return formatter.string(from: date)
     }
     /// ISO 8601 with an offset, or without one for the Mac's local time.
     static func parseScheduleTime(_ text: String) -> Date? {
-        if let date = ISO8601DateFormatter().date(from: text) { return date }
-        let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = .current
-        for pattern in ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"] {
-            formatter.dateFormat = pattern
-            if let date = formatter.date(from: text) { return date }
-        }
-        return nil
+        if let date = HostISO8601().date(from: text) { return date }
+        let local = text.replacingOccurrences(of: "T", with: " ")
+        guard local.utf8.count == 16 || local.utf8.count == 19 else { return nil }
+        let pattern: GoalRepeat.Format = local.utf8.count == 16 ? .dateTime : .timestamp
+        let strategy = Date.ParseStrategy(format: pattern.pattern, locale: Locale(identifier: "en_US_POSIX"),
+                                          timeZone: .current, calendar: Calendar(identifier: .gregorian), isLenient: false)
+        return try? strategy.parse(local)
     }
 
     func scheduledGoalTool(_ name: String, args: Object) throws -> Object {

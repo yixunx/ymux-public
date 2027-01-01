@@ -1,4 +1,5 @@
 import Foundation
+import YmuxProtocol
 
 /// Hibernation (#390): an idle background agent's Claude Code process is ended, and started
 /// again with `--resume` when there's work for it. A hibernated agent is an Idle one: its goal,
@@ -168,7 +169,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
     func hibernationInfo(_ s: Session) -> Any {
         guard s.provider.supportsHibernation else { return NSNull() }
         if s.isHibernated, let since = s.hibernatedAt {
-            var info: Object = ["since": ISO8601DateFormatter().string(from: since), "note": "Its process is stopped to free memory. It's resumed for a message, an instruction or its goal's next update, and those aren't lost."]
+            var info: Object = ["since": HostISO8601().string(from: since), "note": "Its process is stopped to free memory. It's resumed for a message, an instruction or its goal's next update, and those aren't lost."]
             if let problem = hibernation.failures[s.id]?.reason { info["resume_problem"] = problem }
             return info
         }
@@ -565,7 +566,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
     /// `hibernation.log` in the data folder: when agents were hibernated, resumed or kept awake and
     /// why. Session IDs and times only, nothing of a conversation.
     func logHibernation(_ id: String, _ text: String) {
-        HibernationLog.append("\(ISO8601DateFormatter().string(from: Date())) \(id.prefix(8)) \(text)", to: directory.appendingPathComponent("hibernation.log"))
+        HibernationLog.append("\(HostISO8601().string(from: Date())) \(id.prefix(8)) \(text)", to: directory.appendingPathComponent("hibernation.log"))
     }
     private func logBlocked(_ id: String, _ blocker: HibernationBlocker) {
         guard hibernation.loggedBlocker[id] != blocker.kind else { return }

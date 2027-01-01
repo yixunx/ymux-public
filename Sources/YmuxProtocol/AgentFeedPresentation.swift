@@ -117,28 +117,12 @@ public enum FeedFormatting {
     ) -> String {
         var cal = calendar
         cal.timeZone = timeZone
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = timeZone
-        formatter.calendar = cal
-        if cal.isDate(date, inSameDayAs: reference) {
-            formatter.dateStyle = .none
-            formatter.timeStyle = .short
-            return formatter.string(from: date)
+        let time = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: cal, timeZone: timeZone)
+        if cal.isDate(date, inSameDayAs: reference) { return time.format(date) }
+        if cal.component(.year, from: date) == cal.component(.year, from: reference) {
+            return time.month(.abbreviated).day().format(date)
         }
-        let dateYear = cal.component(.year, from: date)
-        let refYear = cal.component(.year, from: reference)
-        if dateYear == refYear {
-            if let template = DateFormatter.dateFormat(fromTemplate: "MMMdjm", options: 0, locale: locale), !template.isEmpty {
-                formatter.dateFormat = template
-            } else {
-                formatter.dateFormat = "MMM d, h:mm a"
-            }
-            return formatter.string(from: date)
-        }
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+        return Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, calendar: cal, timeZone: timeZone).format(date)
     }
 
     /// Full date and time including seconds, for hover tooltips (`.help`).
@@ -147,12 +131,7 @@ public enum FeedFormatting {
         locale: Locale = .current,
         timeZone: TimeZone = .current
     ) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = timeZone
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .medium
-        return formatter.string(from: date)
+        Date.FormatStyle(date: .abbreviated, time: .standard, locale: locale, calendar: locale.calendar, timeZone: timeZone).format(date)
     }
 
     /// Tooltip string for a grouped work block spanning one or more timestamps.
@@ -1139,66 +1118,51 @@ extension FeedBlock {
 /// All visible clock text for one block, including the rows of a collapsed group.
 /// The view can change disclosure state without changing the next block's reference time.
 public struct FeedStamp: Equatable, Sendable {
-    public enum Dimming: Sendable { case none, minute, second }
-    public fileprivate(set) var minute = ""
-    public fileprivate(set) var seconds = ""
-    public fileprivate(set) var dimming = Dimming.none
+    public fileprivate(set) var short = ""
     public fileprivate(set) var full: String?
     public fileprivate(set) var header: String?
     public fileprivate(set) var ended: String?
     public fileprivate(set) var arrow: String?
     public fileprivate(set) var arrowHelp: String?
     public fileprivate(set) var rows: [String: FeedStamp] = [:]
-    public var short: String { minute + seconds }
     public init() {}
 }
 
 /// Owned by the feed builder. Reuse these formatters across rows and streaming revisions.
 public final class FeedStampFormatter {
-    private let clock = DateFormatter()
-    private let day = DateFormatter()
+    private let clock: Date.VerbatimFormatStyle
+    private let day: Date.FormatStyle
     private let calendar: Calendar
 
     public init(locale: Locale = .current, timeZone: TimeZone = .current) {
         var calendar = locale.calendar
         calendar.timeZone = timeZone
         self.calendar = calendar
-        clock.locale = Locale(identifier: "en_US_POSIX")
-        clock.calendar = calendar
-        clock.timeZone = timeZone
-        clock.dateFormat = "HH:mm:ss"
-        day.locale = locale
-        day.calendar = calendar
-        day.timeZone = timeZone
-        day.dateStyle = .medium
-        day.timeStyle = .none
+        clock = Date.VerbatimFormatStyle(
+            format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits):\(second: .twoDigits)",
+            locale: Locale(identifier: "en_US_POSIX"), timeZone: timeZone, calendar: calendar)
+        day = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, calendar: calendar, timeZone: timeZone)
     }
 
     public func stamps(for turns: [FeedTurn], today: Date = Date()) -> [String: FeedStamp] {
         func dated(_ date: Date) -> String {
-            day.string(from: date) + " " + clock.string(from: date)
+            day.format(date) + " " + clock.format(date)
         }
 
         func long(_ date: Date) -> String {
-            calendar.isDate(date, inSameDayAs: today) ? clock.string(from: date) : dated(date)
+            calendar.isDate(date, inSameDayAs: today) ? clock.format(date) : dated(date)
         }
 
         func stamp(_ date: Date?, after previous: Date?, blank: Bool) -> FeedStamp {
             var value = FeedStamp()
             guard let date else {
-                if !blank { value.minute = "—" }
+                if !blank { value.short = "—" }
                 return value
             }
-            let text = clock.string(from: date)
-            value.minute = String(text.dropLast(3))
-            value.seconds = String(text.suffix(3))
+            value.short = clock.format(date)
             value.full = long(date)
-            if let previous {
-                if calendar.isDate(previous, equalTo: date, toGranularity: .minute) {
-                    value.dimming = calendar.isDate(previous, equalTo: date, toGranularity: .second) ? .second : .minute
-                } else if !calendar.isDate(previous, inSameDayAs: date) {
-                    value.header = dated(date)
-                }
+            if let previous, !calendar.isDate(previous, inSameDayAs: date) {
+                value.header = dated(date)
             }
             return value
         }
@@ -1222,7 +1186,7 @@ public final class FeedStampFormatter {
                     value.ended = row.completion.map(long)
                 case .workGroup(let group):
                     if let end = group.endTimestamp {
-                        value.arrow = "→ " + clock.string(from: end)
+                        value.arrow = "→ " + clock.format(end)
                         value.arrowHelp = (group.endIsCompletion ? "Last step ended " : "Last step started ") + long(end)
                     }
                     var prior = date
