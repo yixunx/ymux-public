@@ -25,7 +25,7 @@ struct NextAgentInspector: View {
         guard let id = shownID else { return "none" }
         return workspaceView.derived("attachmentKey", id) { view in
             guard let s = view.session(id) else { return "none" }
-            return s.id + s.threadID + (s.modelChoice?.id ?? "") + view.connection + (view.host.codexInstanceID ?? "") + String(s.canAttachTerminal) + String(view.isOnFinishedGoal(s))
+            return s.id + s.threadID + (s.modelChoice?.id ?? "") + view.connection + (view.host.codexInstanceID ?? "") + String(s.canAttachTerminal) + String(view.attachesTerminalWhenShown(s))
         }
     }
     var body: some View {

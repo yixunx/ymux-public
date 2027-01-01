@@ -49,6 +49,7 @@ extension Coordinator {
             "guide_tool": .flag(hasGuideTool(session)), "guide_topics": .flag(hasGoalGuideTopics(session)), "action_choices": .flag(hasActionChoices(session)),
             "triggers": .flag(hasTriggerTools(session)), "delete_reviews": .flag(hasDeleteReviewsTool(session)), "denied_calls": .flag(hasDeniedCalls(session)),
             "reopen_goal": .flag(hasReopenGoalTool(session)), "forward_message": .flag(hasForwardTool(session)),
+            "app_action": session.isGoalManager && !session.isStandalone ? since(appActionToolRevision) : false,
             "schedule_tools": since(scheduledGoalToolRevision), "remote_host_tools": since(remoteHostToolRevision), "project_archive_tools": since(projectArchiveToolRevision),
             // Where the instructions carry the inline app guide itself, it's for a final answer.
             "answers_requests": false,

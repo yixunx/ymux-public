@@ -555,7 +555,7 @@ public struct SidebarReview: Equatable, Identifiable, Sendable {
                       managerInboxCount: view.managerInboxCount,
                       quickChatRunning: view.quickChat.map { $0.activeTurn != nil || view.hasBackgroundWork($0) } ?? false,
                       quickChatUnseen: view.quickChatDiscussionUnseen, projects: view.projects,
-                      archivedProjectIDs: Set((view.state.archivedProjects ?? [:]).keys),
+                      archivedProjectIDs: Set(view.archivedCatalogProjects.map(\.id)),
                       agentsOff: view.state.settings.executable.contains("/agents-off/"))
     }
 

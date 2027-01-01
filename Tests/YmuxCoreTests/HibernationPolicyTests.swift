@@ -38,8 +38,7 @@ final class HibernationPolicyTests: XCTestCase {
         let cases: [(String, HibernationBlocker.Kind, (inout HibernationFacts) -> Void)] = [
             ("turned off", .turnedOff, { $0.turnedOn = false }),
             ("ymuxd", .otherHost, { $0.thisHostHibernates = false }),
-            ("Codex", .notClaude, { $0.provider = .codex }),
-            ("Pi", .notClaude, { $0.provider = .pi }),
+            ("Pi without quiesce", .oldPlugin, { $0.provider = .pi; $0.canHold = false }),
             ("archived", .notLive, { $0.live = false }),
             ("the goal manager", .role, { $0.role = .other("manager") }),
             ("done, or under a paused goal", .goal, { $0.goal?.status = "paused" }),
@@ -99,6 +98,16 @@ final class HibernationPolicyTests: XCTestCase {
         XCTAssertEqual(kinds({ $0.lastUsed = $0.now.addingTimeInterval(-5) }, manual: true), [.recentlyActive])
         // Every reason there is for this part has a case.
         XCTAssertEqual(Set(HibernationBlocker.Kind.allCases).subtracting(cases.map(\.1)), [.turnNotRecorded, .transcript, .busy, .draft, .compacting, .connectedElsewhere, .stopping])
+    }
+
+    func testOnlyClaudeNeedsARestorablePermissionModeAndAFourteenDayCheck() {
+        for provider in AgentProvider.allCases {
+            XCTAssertTrue(provider.supportsHibernation)
+            XCTAssertEqual(kinds {
+                $0.provider = provider; $0.canHold = provider.terminalHosted
+                $0.permissionMode = .unknown; $0.goal?.nextCheck = self.now + 20 * 86400
+            }, provider == .claude ? [.checkFar, .modeUnknown] : [], provider.rawValue)
+        }
     }
 
     func testHibernateNowOnlyWaitsTenSecondsAfterUse() {

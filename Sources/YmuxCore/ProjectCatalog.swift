@@ -12,12 +12,12 @@ public enum ProjectCatalog {
             let target = url.resolvingSymlinksInPath()
             guard (try? target.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
                   seen.insert(target.path).inserted else { return nil }
-            // One bounded read of PROJECT.md serves the icon guess and the goal line (#298),
-            // refreshed on each discovery rather than on render or per tool call.
+            // One PROJECT.md preview serves the icon, goal line and archive status.
             let notes = ProjectNotes.read(target)
             return Project(name: url.lastPathComponent, path: target.path, workspaces: bindings[target.path] ?? [],
                            suggestedIconID: ProjectIcon.suggest(name: url.lastPathComponent, description: notes?.goal ?? "").id,
-                           goalLine: notes.flatMap { ProjectNotes.goalLine($0.goal) }, folderModifiedAt: ProjectNotes.modified(target))
+                           goalLine: notes.flatMap { ProjectNotes.goalLine($0.goal) }, folderModifiedAt: ProjectNotes.modified(target),
+                           archived: notes?.archived == true ? true : nil)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
     /// What's wrong with the projects folder setting before trying to read it.

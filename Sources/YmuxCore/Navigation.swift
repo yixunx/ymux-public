@@ -115,11 +115,11 @@ extension WorkspaceView {
     /// ones, which say so. ⌘P (`navigationTargets`) keeps both, so an archived project's page
     /// stays one search away.
     public func projectTargets(archived: Bool = false) -> [NavigationTarget] {
-        projects.filter { isProjectArchived($0.id) == archived }.map { projectTarget($0, icon: nil) }
+        projects.filter { ($0.archived == true) == archived }.map { projectTarget($0, icon: nil) }
     }
     private func projectTarget(_ project: Project, icon: ProjectIcon?) -> NavigationTarget {
         let icon = icon ?? ProjectIcon.named(state.projectIcons?[project.id]) ?? ProjectIcon.named(project.suggestedIconID) ?? ProjectIcon.suggest(name: project.name)
-        return NavigationTarget(kind: .project, targetID: project.id, title: project.name, subtitle: isProjectArchived(project.id) ? "Archived · " + project.path : project.path, iconSymbol: icon.symbol)
+        return NavigationTarget(kind: .project, targetID: project.id, title: project.name, subtitle: project.archived == true ? "Archived · " + project.path : project.path, iconSymbol: icon.symbol)
     }
     /// ⌘P: projects, goals, the fixed pages and live agents. With an empty query,
     /// `recent` target IDs (most recent first) are listed first. The app lists remote

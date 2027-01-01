@@ -36,6 +36,7 @@ public struct HostCaller: Sendable, Equatable {
     public var subscriberCount: Int { subscribers.count }
     private var observation: AnyCancellable?
     private var sent: [String: HostAPI.GoalSummary] = [:]
+    private var sentUsageLimits: HostAPI.UsageLimits?
     private var sentGroups: [HostAPI.GoalGroupInfo] = []
     private var ledgerMarks: [String: (count: Int, lastID: String?)] = [:]
     /// The goal manager as last sent, and where its discussion's events have got to.
@@ -94,6 +95,10 @@ public struct HostCaller: Sendable, Equatable {
         workspaceFeed = HostWorkspaceFeed(model: model)
         terminals.onInput = { [weak model] id, kind in Task { @MainActor in model?.noteTerminalInput(id, kind) } }
         workspaceFeed.includeAgy = { [weak self] in self?.features.contains(HostAPI.Feature.agyHarness.rawValue) == true }
+        workspaceFeed.quickChatState = { [weak self] chat in
+            guard let self, !self.withheldFeatures.contains(HostAPI.Feature.quickChat.rawValue) else { return nil }
+            return self.quickChatState(chat)
+        }
         workspaceFeed.includePi = { [weak self] in self?.features.contains(HostAPI.Feature.piHarness.rawValue) == true }
     }
 
@@ -159,6 +164,7 @@ public struct HostCaller: Sendable, Equatable {
     /// A request with its parameters decoded for its method.
     enum Request: Sendable {
         case hello(HostAPI.Hello), subscribe, goalsList, goalGet(HostAPI.GoalRef), discussion(HostAPI.DiscussionQuery)
+        case refreshUsageLimits, setUsageLimits(HostAPI.UsageSetting)
         case projects, models, refreshModels, reply(HostAPI.Reply), replyToAction(HostAPI.ActionReply), completeAction(HostAPI.ActionCompletion)
         case create(HostAPI.NewGoal), markSeen(HostAPI.GoalRef), setStatus(HostAPI.GoalStatusChange), attachment(HostAPI.AttachmentQuery)
         case scheduledGoals, runScheduledGoal(HostAPI.ScheduledGoalRun), runningAgents(HostAPI.GoalRef), setBackground(HostAPI.GoalBackground)
@@ -225,6 +231,8 @@ public struct HostCaller: Sendable, Equatable {
             case .goalDiscussion: request = .discussion(try params(HostAPI.DiscussionQuery.self))
             case .projectsList: request = .projects
             case .modelsList: request = .models
+            case .usageLimitsRefresh: request = .refreshUsageLimits
+            case .settingsSetUsageLimits: request = .setUsageLimits(try params(HostAPI.UsageSetting.self))
             case .modelsRefresh: request = .refreshModels
             case .goalReply: request = .reply(try params(HostAPI.Reply.self))
             case .goalReplyToAction: request = .replyToAction(try params(HostAPI.ActionReply.self))
@@ -366,7 +374,17 @@ public struct HostCaller: Sendable, Equatable {
         case .goalsList: return goalsList()
         case .goalGet(let ref): return try goalDetail(ref.goalID)
         case .discussion(let query): return try discussion(query)
-        case .projects: return HostAPI.Projects(projects: model.projects.map { HostAPI.Project(id: $0.id, name: $0.name, archived: model.isProjectArchived($0.id) ? true : nil) })
+        case .projects:
+            await model.discoverProjectsAsync()
+            return HostAPI.Projects(projects: model.projects.map { HostAPI.Project(id: $0.id, name: $0.name, archived: $0.archived) })
+        case .refreshUsageLimits:
+            guard model.usageLimits != nil else { throw HostAPI.Failure(.rejected, "Usage limits are off on this host.") }
+            model.refreshUsageLimits()
+            return HostAPI.CommandResult(outcome: "requested", duplicate: false)
+        case .setUsageLimits(let setting):
+            let duplicate = (model.usageLimits != nil) == setting.enabled
+            if !duplicate { model.setUsageLimits(setting.enabled) }
+            return HostAPI.CommandResult(outcome: "updated", duplicate: duplicate)
         case .refreshModels:
             let warnings = await model.refreshModelCatalogReportingFailures()
             return HostAPI.Models(models: workspaceFeed.enabledModels().map(HostWorkspaceMapping.model), warnings: warnings.isEmpty ? nil : warnings)
@@ -536,7 +554,7 @@ public struct HostCaller: Sendable, Equatable {
 
     public func goalsList() -> HostAPI.GoalsList {
         model.projection.applyIfStale(deferringWhileTyping: true)
-        return HostAPI.GoalsList(revision: revision, goals: Array(summaries().values).sorted { $0.order < $1.order }, groups: groupInfos())
+        return HostAPI.GoalsList(revision: revision, goals: Array(summaries().values).sorted { $0.order < $1.order }, groups: groupInfos(), usageLimits: model.usageLimits)
     }
 
     /// The summaries `goals.list` shows: open goals and the most recently finished done ones.
@@ -544,7 +562,6 @@ public struct HostCaller: Sendable, Equatable {
         let projection = model.projection
         let order = Dictionary(projection.order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         let names = Dictionary(model.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        let sessions = Dictionary(model.state.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let goals = model.state.goals ?? []
         let done = goals.filter { $0.status == "done" }.sorted { ($0.completedAt ?? $0.updatedAt) > ($1.completedAt ?? $1.updatedAt) }.prefix(Self.recentDoneGoals)
         let doneIDs = Set(done.map(\.id))
@@ -552,14 +569,14 @@ public struct HostCaller: Sendable, Equatable {
         let agents = withheldFeatures.contains(HostAPI.Feature.sessionPrompt.rawValue) ? nil : AgentContext(model)
         for goal in goals where goal.status != "done" || doneIDs.contains(goal.id) {
             guard let summary = projection.goals[goal.id] else { continue }
-            result[goal.id] = wireSummary(goal, summary, order: order[goal.id] ?? Int.max, names: names, sessions: sessions, agents: agents)
+            result[goal.id] = wireSummary(goal, summary, order: order[goal.id] ?? Int.max, names: names, agents: agents)
         }
         return result
     }
 
-    private func wireSummary(_ goal: Goal, _ s: YmuxCore.GoalSummary, order: Int, names: [String: String], sessions: [String: Session]? = nil, agents: AgentContext? = nil) -> HostAPI.GoalSummary {
-        // `goalOwner`, with sessions looked up by ID: a linear search per goal cost most of a batch.
-        let owner = sessions.map { $0[goal.managerID].flatMap { model.isGoalOwner($0, of: goal) ? $0 : nil } } ?? model.goalOwner(goal)
+    private func wireSummary(_ goal: Goal, _ s: YmuxCore.GoalSummary, order: Int, names: [String: String], agents: AgentContext? = nil) -> HostAPI.GoalSummary {
+        // WorkspaceView looks the lead up by ID using the shared session index.
+        let owner = model.view.displayedLead(goal)
         let lead = owner.map { session in
             let phase = model.phase(of: session)
             return HostAPI.Lead(sessionID: session.id, title: session.title, phase: Self.name(phase), phaseTitle: model.view.reconnectNote(session) ?? phase.title)
@@ -615,7 +632,7 @@ public struct HostCaller: Sendable, Equatable {
         guard let s = model.projection.goals[id] else { throw HostAPI.Failure(.notFound, "No goal \(id)") }
         let order = model.projection.order.firstIndex(of: id) ?? Int.max
         let names = Dictionary(model.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        let owner = model.goalOwner(goal)?.id
+        let owner = model.view.displayedLead(goal)?.id
         let sessions = model.goalCanvasSessions(id).map { session in
             let phase = model.phase(of: session)
             return HostAPI.SessionSummary(id: session.id, title: session.title, isLead: session.id == owner, provider: session.provider.rawValue,
@@ -1036,7 +1053,7 @@ public struct HostCaller: Sendable, Equatable {
     /// The baseline later batches are compared with.
     private func startObserving() {
         model.projection.applyIfStale(deferringWhileTyping: true)
-        sent = summaries(); sentGroups = groupInfos()
+        sent = summaries(); sentGroups = groupInfos(); sentUsageLimits = model.usageLimits
         ledgerMarks = Dictionary(uniqueKeysWithValues: sent.keys.compactMap { id in
             model.state.goals?.first(where: { $0.id == id }).map { (id, ($0.ledgerEntries?.count ?? 0, $0.ledgerEntries?.last?.id)) }
         })
@@ -1084,9 +1101,16 @@ public struct HostCaller: Sendable, Equatable {
             appended.append((goal.id, entries[from...].map(Self.wireEntry)))
         }
         sent = current; sentGroups = groups; ledgerMarks = marks
-        if !changed.isEmpty || !removed.isEmpty || groupsChanged {
+        let usageChanged = sentUsageLimits != model.usageLimits
+        sentUsageLimits = model.usageLimits
+        if !changed.isEmpty || !removed.isEmpty || groupsChanged || usageChanged {
             revision += 1
-            send(HostEventMessage(event: HostAPI.Event.goalsChanged.rawValue, params: HostAPI.GoalsChanged(revision: revision, changed: changed, removed: removed, groups: groupsChanged ? groups : nil)))
+            var change = HostAPI.GoalsChanged(revision: revision, changed: changed, removed: removed, groups: groupsChanged ? groups : nil)
+            if usageChanged {
+                change.usageLimits = sentUsageLimits
+                if sentUsageLimits == nil { change.usageLimitsCleared = true }
+            }
+            send(HostEventMessage(event: HostAPI.Event.goalsChanged.rawValue, params: change))
         }
         for (goalID, entries) in appended {
             revision += 1

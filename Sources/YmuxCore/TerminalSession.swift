@@ -52,6 +52,7 @@ extension Coordinator {
     }
     func terminalRequest(_ id: String, method: String, params: Object) async throws -> Object {
         guard client.connected, let session = state.sessions.first(where: { $0.id == id && !$0.archived }) else { throw YmuxError.message("Reconnect the active ymux session") }
+        guard !session.isHibernated else { throw YmuxError.message("Resume the sleeping agent before attaching its terminal") }
         // Codex may start hidden ephemeral helpers (for example, history-title
         // generation). They are not /clear and must never replace this session.
         if method == "thread/start", params["ephemeral"] as? Bool == true {

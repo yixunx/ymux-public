@@ -1,4 +1,5 @@
 import XCTest
+import CSQLite
 @testable import YmuxCore
 import YmuxProtocol
 
@@ -41,33 +42,190 @@ import YmuxProtocol
         return c.state.goals![i]
     }
 
-    func testArchivingIsSavedLeavesTheFolderAndUnarchiveClearsIt() throws {
+    private func file(_ project: Project) -> URL { URL(fileURLWithPath: project.path).appendingPathComponent("PROJECT.md") }
+    private func notes(_ project: Project) throws -> String { String(decoding: try Data(contentsOf: file(project)), as: UTF8.self) }
+
+    func testOnlyTopLevelStatusInOpeningFrontmatterArchives() throws {
+        let samples = [
+            "none": "", "body": "# Notes\n---\nstatus: archived\n---\n", "missing": "---\nname: archived\n---\nstatus: done",
+            "active": "---\nstatus: active\n---\n", "upper": "---\nstatus: ACTIVE\n---\n",
+            "nested": "---\nextra:\n  status: done\n# status: archived\n---\n", "unknown": "---\nstatus: planning\n---",
+            "unfinished": "---\nstatus: archived\n", "archive": "---\nstatus: Archived\n---",
+            "done": "---\nname: archive\nstatus :  'DoNe'   # yesterday\n---\n",
+            "complete": "\u{feff}---\r\nstatus: \"COMPLETED\" # yes\r\nowner: me\r\n---\r\n## Goal\r\nBody\r\n",
+            "retire": "---\n  status: retired  \n---\n"
+        ]
+        let (c, _, p) = try fixture(Array(samples.keys), notes: samples)
+        XCTAssertEqual(Set(c.view.archivedCatalogProjects.map(\.name)), ["archive", "done", "complete", "retire"])
+        XCTAssertEqual(p["complete"]?.goalLine, "Body")
+    }
+
+    func testMaintenanceRefreshReadsStatusBeyondTheGoalPreview() async throws {
+        let (c, _, p) = try fixture()
+        let alpha = p["alpha"]!
+        let long = "---\nname: " + String(repeating: "a", count: ProjectNotes.readLimit) + "\nstatus: done\n---\n"
+        try long.write(to: file(alpha), atomically: true, encoding: .utf8)
+        c.maintenanceEnabled = true; c.nextReconnect = .distantFuture; c.claudeStartedWithoutCodex = true
+        c.nextCatalogRefresh = .distantPast
+        defer { c.stopMaintenance() }
+        await c.maintenanceTick()
+        for _ in 0..<200 where !c.isProjectArchived(alpha.id) { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(c.isProjectArchived(alpha.id))
+        XCTAssertTrue(c.nextCatalogRefresh > Date())
+    }
+
+    func testUnarchiveAfterManualEditAndClearMissingLegacyEntry() throws {
+        let (c, _, p) = try fixture()
+        let alpha = p["alpha"]!
+        try "---\nstatus: completed\n---\n".write(to: file(alpha), atomically: true, encoding: .utf8)
+        try c.createGoal(title: "Again", detail: "", projectIDs: [alpha.id], workState: .human, humanAction: "Review")
+        XCTAssertEqual(try notes(alpha), "---\nstatus: active\n---\n")
+        let absent = alpha.path + "-absent"
+        c.state.archivedProjects = [absent: Date()]
+        try c.setProjectArchived(absent, archived: false)
+        XCTAssertNil(c.state.archivedProjects)
+    }
+
+    func testStatusEditsPreserveOtherBytesAndSeedNewProjects() throws {
+        let prefix = "\u{feff}---\r\nname: 工作\r\n# note\r\nstatus :  '"
+        let suffix = "'  # keep\r\ntags: [one, two]\r\n---\r\n## Goal\r\nText\r\n---\r\nstatus: done"
+        let (c, _, p) = try fixture(notes: ["alpha": prefix + "ACTIVE" + suffix, "beta": "\u{feff}# Beta\r\nbody", "old": "---\nname: old\n---\ntext\n"])
+        let alpha = p["alpha"]!, beta = p["beta"]!, old = p["old"]!
+        try c.setProjectsArchived([alpha.id, beta.id, old.id, alpha.id], archived: true)
+        XCTAssertEqual(try notes(alpha), prefix + "archived" + suffix)
+        XCTAssertEqual(try notes(beta), "\u{feff}---\r\nstatus: archived\r\n---\r\n# Beta\r\nbody")
+        XCTAssertEqual(try notes(old), "---\nname: old\nstatus: archived\n---\ntext\n")
+        try c.setProjectArchived(alpha.id, archived: false)
+        XCTAssertEqual(try notes(alpha), prefix + "active" + suffix)
+        let created = try c.createProject(name: "new", goal: "Read a book")
+        XCTAssertTrue(try notes(created).hasPrefix("---\nstatus: active\n---\n# new\n"))
+        XCTAssertEqual(created.goalLine, "Read a book")
+    }
+
+    func testArchivingSurvivesRestartWithoutSnapshotArchiveEntries() throws {
         var c: Coordinator!; let root: URL, p: [String: Project]
         (c, root, p) = try fixture()
         let alpha = p["alpha"]!
         try c.setProjectArchived(alpha.id, archived: true)
         XCTAssertTrue(c.isProjectArchived(alpha.id))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: alpha.path), "the folder stays")
-        XCTAssertTrue(c.projects.contains { $0.id == alpha.id }, "still in the catalog")
-        let archivedAt = try XCTUnwrap(c.state.archivedProjects?[alpha.id])
-
-        // Saved across a restart; archiving again keeps the first date.
+        XCTAssertEqual(try notes(alpha), "---\nstatus: archived\n---\n")
+        XCTAssertNil(c.state.archivedProjects)
         c.flushSaves(); c = nil
         c = try Coordinator(directory: root.appendingPathComponent("data")); c.discoverProjects()
-        XCTAssertEqual(c.state.archivedProjects?[alpha.id]?.timeIntervalSince1970 ?? 0, archivedAt.timeIntervalSince1970, accuracy: 0.001)
         XCTAssertTrue(c.isProjectArchived(alpha.id))
-        try c.setProjectArchived(alpha.id, archived: true)
-        XCTAssertEqual(c.state.archivedProjects?[alpha.id]?.timeIntervalSince1970 ?? 0, archivedAt.timeIntervalSince1970, accuracy: 0.001)
-
+        XCTAssertTrue(c.projects.contains { $0.id == alpha.id })
         try c.setProjectArchived(alpha.id, archived: false)
-        XCTAssertFalse(c.isProjectArchived(alpha.id)); XCTAssertNil(c.state.archivedProjects)
+        XCTAssertFalse(c.isProjectArchived(alpha.id))
+        XCTAssertEqual(try notes(alpha), "---\nstatus: active\n---\n")
         XCTAssertThrowsError(try c.setProjectArchived("/no/such/project", archived: true))
+    }
 
-        // A folder that left the catalog can still be unarchived, to clear its entry.
-        try c.setProjectArchived(p["old"]!.id, archived: true)
-        try FileManager.default.removeItem(atPath: p["old"]!.path); c.discoverProjects()
-        try c.setProjectArchived(p["old"]!.id, archived: false)
+    func testManualEditsReachToolPickersTidyUpAndProjection() async throws {
+        let (c, _, p) = try fixture()
+        let alpha = p["alpha"]!
+        try age(c, alpha, days: 80)
+        XCTAssertTrue(c.view.tidyUpCandidates().contains { $0.project.id == alpha.id })
+        try "---\nstatus: retired\n---\n".write(to: file(alpha), atomically: true, encoding: .utf8)
+        let listed = await c.listProjectsTool(args: [:])
+        XCTAssertFalse(listed.contains { $0["id"] as? String == alpha.id })
+        let all = await c.listProjectsTool(args: ["include_archived": true])
+        XCTAssertEqual(all.first { $0["id"] as? String == alpha.id }?["archived"] as? Bool, true)
+        c.projection.applyIfStale()
+        XCTAssertTrue(c.projection.archivedProjectIDs.contains(alpha.id))
+        try age(c, alpha, days: 80)
+        XCTAssertFalse(c.view.tidyUpCandidates().contains { $0.project.id == alpha.id })
+        try "## Goal\nLive".write(to: file(alpha), atomically: true, encoding: .utf8)
+        await c.discoverProjectsAsync()
+        XCTAssertTrue(c.view.activeProjects.contains { $0.id == alpha.id && $0.goalLine == "Live" })
+        c.projection.applyIfStale()
+        XCTAssertFalse(c.projection.archivedProjectIDs.contains(alpha.id))
+    }
+
+    func testMigrationRetriesMissingAndUnwritableProjectsAndPreservesFinishedStatuses() throws {
+        var c: Coordinator!; let root: URL, p: [String: Project]
+        let existing = ["done", "completed", "retired"].map { "---\nstatus: \($0) # keep\n---\nBody" }
+        let aliases = ["done", "completed", "retired"]
+        (c, root, p) = try fixture(aliases + ["empty", "blocked", "live"], notes: Dictionary(uniqueKeysWithValues: zip(aliases, existing)).merging(["live": "---\nstatus: active\n---\nBody"]) { _, new in new })
+        let missing = p["empty"]!.id + "_missing", blocked = p["blocked"]!, fm = FileManager.default
+        try fm.createDirectory(at: file(blocked), withIntermediateDirectories: false)
+        let stamp = Date(timeIntervalSince1970: 100)
+        c.state.archivedProjects = Dictionary(uniqueKeysWithValues: (p.values.map(\.id) + [missing]).map { ($0, stamp) })
+        try c.persist(); c.flushSaves(); c = nil
+        let data = root.appendingPathComponent("data")
+        c = try Coordinator(directory: data)
+        XCTAssertEqual(c.state.archivedProjects, [missing: stamp, blocked.id: stamp])
+        XCTAssertEqual(try notes(p["empty"]!), "---\nstatus: archived\n---\n")
+        XCTAssertEqual(try notes(p["live"]!), "---\nstatus: archived\n---\nBody")
+        for (name, body) in zip(aliases, existing) {
+            XCTAssertTrue(c.isProjectArchived(p[name]!.id))
+            XCTAssertEqual(try notes(p[name]!), body)
+        }
+        XCTAssertEqual(try StoreReadback.snapshot(data.appendingPathComponent("ymux.sqlite")).archivedProjects, c.state.archivedProjects)
+        try fm.createDirectory(atPath: missing, withIntermediateDirectories: false)
+        try fm.removeItem(at: file(blocked))
+        c.discoverProjects()
+        XCTAssertTrue(c.isProjectArchived(missing)); XCTAssertTrue(c.isProjectArchived(blocked.id))
         XCTAssertNil(c.state.archivedProjects)
+        try "Back".write(to: file(p["live"]!), atomically: true, encoding: .utf8)
+        c.flushSaves(); c = nil
+        c = try Coordinator(directory: data); c.discoverProjects()
+        XCTAssertNil(c.state.archivedProjects)
+        XCTAssertFalse(c.isProjectArchived(p["live"]!.id))
+        XCTAssertEqual(try notes(p["live"]!), "Back")
+    }
+
+    func testInvalidNotesAreNeverOverwritten() throws {
+        let (c, _, p) = try fixture()
+        let alpha = p["alpha"]!
+        for data in [Data([0xFF, 0]), Data("---\nstatus: active\n".utf8), Data("---\nstatus: active\nstatus: done\n---\n".utf8)] {
+            try data.write(to: file(alpha))
+            XCTAssertThrowsError(try c.setProjectArchived(alpha.id, archived: true)) { error in
+                XCTAssertTrue(error.localizedDescription.contains("alpha/PROJECT.md"))
+            }
+            XCTAssertEqual(try Data(contentsOf: file(alpha)), data)
+        }
+    }
+
+    func testFailedBatchRestoresOriginalBytesAndRemovesNewFiles() throws {
+        let original = "# Alpha\n\n## Goal\nKeep this"
+        let (c, _, p) = try fixture(notes: ["alpha": original])
+        let alpha = p["alpha"]!, beta = p["beta"]!, old = p["old"]!
+        let fm = FileManager.default
+        try fm.createDirectory(at: file(old), withIntermediateDirectories: false)
+        XCTAssertThrowsError(try c.setProjectsArchived([alpha.id, beta.id, old.id], archived: true)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("old/PROJECT.md"))
+        }
+        XCTAssertEqual(try notes(alpha), original)
+        XCTAssertFalse(fm.fileExists(atPath: file(beta).path))
+        XCTAssertTrue(c.view.archivedCatalogProjects.isEmpty)
+    }
+
+    func testReadOnlyFolderReportsFileAndLeavesCatalogAlone() throws {
+        let (c, _, p) = try fixture()
+        let beta = p["beta"]!, fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: beta.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: beta.path) }
+        if fm.isWritableFile(atPath: beta.path) { throw XCTSkip("This account can write read-only directories") }
+        XCTAssertThrowsError(try c.setProjectArchived(beta.id, archived: true)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("beta/PROJECT.md"))
+        }
+        XCTAssertFalse(c.isProjectArchived(beta.id))
+        XCTAssertFalse(fm.fileExists(atPath: file(beta).path))
+    }
+
+    func testSnapshotFailureRollsBackAutomaticUnarchive() throws {
+        let original = "---\nstatus: 'retired' # keep\n---\nBody"
+        let (c, root, p) = try fixture(notes: ["alpha": original])
+        let alpha = p["alpha"]!
+        try c.persist()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(root.appendingPathComponent("data/ymux.sqlite").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "CREATE TRIGGER fail_save BEFORE UPDATE ON meta BEGIN SELECT RAISE(ABORT,'fixture'); END", nil, nil, nil), SQLITE_OK)
+        XCTAssertThrowsError(try c.createGoal(title: "Fail", detail: "", projectIDs: [alpha.id]))
+        XCTAssertTrue(c.state.goals?.isEmpty == true)
+        XCTAssertTrue(c.isProjectArchived(alpha.id))
+        XCTAssertEqual(try notes(alpha), original)
     }
 
     func testPickersAndTheListToolLeaveOutArchivedProjects() async throws {
@@ -127,6 +285,7 @@ import YmuxProtocol
         c.state.sessions = [front]
         let mine = try c.updateGoal(managerID: front.id, args: ["title": "Manager goal", "project_ids": [beta.id]])
         XCTAssertFalse(c.isProjectArchived(beta.id), "the goal manager naming it unarchives it")
+        XCTAssertTrue(try notes(beta).contains("status: active"))
         try c.setProjectArchived(beta.id, archived: true)
         let current = c.state.goals!.first { $0.id == mine.id }!
         _ = try c.updateGoal(managerID: front.id, args: ["goal_id": mine.id, "expected_revision": current.revision, "ledger_message": "Progress", "project_ids": [beta.id]])
@@ -139,6 +298,8 @@ import YmuxProtocol
         let goal = c.state.goals!.first { $0.id == existing.id }!
         try c.setGoalProjects(goal.id, projectIDs: [alpha.id, old.id], expectedRevision: goal.revision)
         XCTAssertFalse(c.isProjectArchived(old.id))
+        XCTAssertTrue(try notes(old).contains("status: active"))
+        XCTAssertTrue(try notes(alpha).contains("status: active"))
         XCTAssertTrue(c.isProjectArchived(beta.id))
     }
 
@@ -252,7 +413,9 @@ import YmuxProtocol
         let c = try Coordinator(directory: root.appendingPathComponent("data"))
         c.state.settings.projectRoot = root.appendingPathComponent("projects").path; c.discoverProjects()
         let old = c.projects.first { $0.name == "Old" }!
-        try c.setProjectArchived(old.id, archived: true)
+        // A manual edit since the Mac last discovered projects is visible on projects.list.
+        try "---\nstatus: retired\n---\n".write(toFile: old.path + "/PROJECT.md", atomically: true, encoding: .utf8)
+        XCTAssertFalse(c.isProjectArchived(old.id))
         let service = HostService(model: c, hostName: "test-host", ymuxVersion: "9.9.9")
         XCTAssertTrue(service.features.contains(HostAPI.Feature.projectsArchived.rawValue))
 
@@ -283,6 +446,7 @@ import YmuxProtocol
         await phone.send(.create(HostAPI.NewGoal(title: "Back to it", detail: "", projectIDs: [old.id], requestID: requestID)))
         for _ in 0..<200 where c.isProjectArchived(old.id) { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertFalse(c.isProjectArchived(old.id))
+        XCTAssertEqual(try String(contentsOfFile: old.path + "/PROJECT.md", encoding: .utf8), "---\nstatus: active\n---\n")
         XCTAssertNil(HostWorkspaceFeed(model: c).workspace().projects.first { $0.name == "Old" }?.archived)
     }
 

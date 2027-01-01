@@ -62,11 +62,13 @@ enum HostWorkspaceMapping {
         return goal
     }
 
-    @MainActor static func sessions(_ model: Coordinator) -> [HostAPI.WorkspaceSession] {
+    @MainActor static func sessions(_ model: Coordinator, quickChatState: (Session) -> HostAPI.ManagerState?) -> [HostAPI.WorkspaceSession] {
         let view = model.view
         return model.state.sessions.map { source in
             var wire = session(source)
-            if source.isQuickChat, !source.archived, let chat = view.discussionForQuickChat(source.id) {
+            if source.isQuickChat, !source.archived, !source.isHistoryOnly {
+                wire.quickChatState = quickChatState(source)
+                guard let chat = view.discussionForQuickChat(source.id) else { return wire }
                 wire.quickChatEntries = chat.entries.suffix(HostAPI.recentEntryLimit).map(HostService.wireEntry)
                 wire.quickChatName = view.quickChatDescription(source.id)
                 wire.quickChatConversationID = chat.conversation
@@ -107,7 +109,7 @@ enum HostWorkspaceMapping {
         return settings
     }
     @MainActor static func projects(_ c: Coordinator) -> [HostAPI.WorkspaceProject] {
-        c.projects.map { HostAPI.WorkspaceProject(id: $0.id, name: $0.name, suggestedIconID: $0.suggestedIconID, archived: c.isProjectArchived($0.id) ? true : nil) }
+        c.projects.map { HostAPI.WorkspaceProject(id: $0.id, name: $0.name, suggestedIconID: $0.suggestedIconID, archived: $0.archived) }
     }
 
     // MARK: Wire → client
@@ -235,12 +237,9 @@ enum HostWorkspaceMapping {
         snapshot.goalOrder = w.goalOrder
         snapshot.goalPinnedSessionIDs = w.pinnedSessions
         snapshot.projectIcons = w.projectIcons
-        // Only that it's archived crosses the wire, not when (#298).
-        let archived = w.projects.filter { $0.archived == true }
-        snapshot.archivedProjects = archived.isEmpty ? nil : Dictionary(archived.map { ($0.id, Date(timeIntervalSince1970: 0)) }, uniquingKeysWith: { a, _ in a })
         snapshot.workspaceBindings = [:]
         snapshot.scheduledGoals = []
-        let projects = w.projects.map { Project(name: $0.name, path: $0.id, workspaces: [], suggestedIconID: $0.suggestedIconID) }
+        let projects = w.projects.map { Project(name: $0.name, path: $0.id, workspaces: [], suggestedIconID: $0.suggestedIconID, archived: $0.archived) }
         let host = w.host
         // Offline, nothing can start: the view says so the way a disconnected local host does.
         let live = connected

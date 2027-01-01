@@ -77,6 +77,7 @@ struct NextSidebar: View, Equatable {
                 }
             }
             .safeAreaInset(edge: .bottom) {
+                if let local = model as? Coordinator { UsageFooter(model: local, hosts: remotes.hosts) }
                 if model.projection.agentsOff {
                     Text("Snapshot · agents off").font(.caption).foregroundStyle(theme.secondaryTextColor)
                         .help("A copy of your goals for trying this interface. Nothing here reaches your agents or your vault.")
@@ -209,13 +210,11 @@ struct QuickChatNavRow: View {
         let view = model.view
         let chat = view.quickChat(id)
         let description = chat.flatMap { view.quickChats.count > 1 ? view.quickChatDescription($0.id) : nil }
-        let remote = (model as? RemoteHost)?.config.name
-        let label = [remote, description].compactMap { $0 }.joined(separator: " · ")
         let waiting = chat.map { view.isHeldUp($0.id) } ?? false
         DiscussionNavRow(title: "Quick chat", symbol: waiting ? "hand.raised.fill" : "bubble.left.and.text.bubble.right",
                          running: chat.map { $0.activeTurn != nil || view.hasBackgroundWork($0) } ?? false,
                          unseen: chat.flatMap { view.discussionForQuickChat($0.id)?.unseenAt } != nil,
-                         description: label.isEmpty ? nil : label)
+                         description: description)
             .contentShape(Rectangle())
             .contextMenu {
                 QuickChatMenu(model: model, chat: chat, clearBlocker: model.quickChatClearBlocker(conversationID: id), clear: {

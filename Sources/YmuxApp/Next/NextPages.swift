@@ -57,7 +57,7 @@ struct NextManagerPage: View {
                         Divider()
                     }
                     DiscussionComposer(model: model, label: "Message the goal manager", draftKey: managerDraftKey(manager.id), attachments: .goalManager,
-                                       working: manager.activeTurn != nil, canSend: model.view.canStartWork(provider: manager.provider),
+                                       working: manager.activeTurn != nil, sendBlocker: model.discussionSendBlocker(manager.provider),
                                        clear: clear, send: { try await model.messageGoalManager($0, conversationID: manager.id) },
                                        editorVisible: tab == .discussion, revealEditor: { tab = .discussion }) {
                         (Text("To: ").foregroundColor(.secondary) + Text(workspaceView.managerLabel(manager.id)))
@@ -127,6 +127,29 @@ struct ManagerMenu: View {
     }
 }
 
+@MainActor extension WorkspaceHost {
+    /// Use the same readiness check for the button, its explanation and dictation.
+    func discussionSendBlocker(_ provider: AgentProvider) -> String? {
+        if let remote = self as? RemoteHost, remote.link != .connected {
+            return remote.reachability == .connecting ? "Connecting to \(remote.config.name)…" : "\(remote.config.name) is offline. Reconnect to send."
+        }
+        guard !view.canStartWork(provider: provider) else { return nil }
+        if view.busy { return "The host is busy. Try again in a moment." }
+        if provider == .codex {
+            return view.hostDraining ? "Codex is restarting. Wait for it to reconnect." : "Codex is disconnected. Reconnect to send."
+        }
+        if provider == .agy, let problem = view.host.agyProblem { return problem }
+        return "\(provider.title) is unavailable on this host. Check its installation or choose another model."
+    }
+
+    func quickChatSendBlocker(conversationID: String?) -> String? {
+        let chat = view.quickChat(conversationID)
+        if conversationID != nil && chat == nil { return "This quick chat is closed. Choose another conversation." }
+        if chat == nil && view.quickChatProject == nil { return "Choose a project for quick chat before sending." }
+        return discussionSendBlocker(chat?.provider ?? view.quickChatProvider)
+    }
+}
+
 /// The reply box of the goal manager's (#280) and quick chat's (#303) pages, laid out as a
 /// goal's (`NextComposer`): a message goes to the agent as a new turn, or steers the turn it's
 /// working on. `leading` fills the row under the editor where a goal's box has its To: menu
@@ -139,7 +162,7 @@ struct DiscussionComposer<Leading: View>: View {
     let label: String
     let attachments: SessionDiscussionKind
     let working: Bool
-    let canSend: Bool
+    let sendBlocker: String?
     let clear: () async throws -> Void
     let send: (String) async throws -> Void
     let editorVisible: Bool
@@ -152,15 +175,16 @@ struct DiscussionComposer<Leading: View>: View {
     @State private var preview = false
     @State private var importing = false
     @State private var error: String?
+    @State private var showingEditor = false
     @AppStorage private var draft: String
     private let draftKey: String
     @State private var draftSave = ComposerDraftSave()
     /// Shared with the goals' reply boxes.
     @AppStorage("nextComposerHeight") private var editorHeight = NextComposer.defaultHeight
     @State private var resizeStart: Double?
-    init(model: any WorkspaceHost, label: String, draftKey: String, attachments: SessionDiscussionKind, working: Bool, canSend: Bool, clear: @escaping () async throws -> Void, send: @escaping (String) async throws -> Void, editorVisible: Bool = true, revealEditor: @escaping () -> Void = {}, horizontalPadding: CGFloat = 16, @ViewBuilder leading: () -> Leading) {
+    init(model: any WorkspaceHost, label: String, draftKey: String, attachments: SessionDiscussionKind, working: Bool, sendBlocker: String?, clear: @escaping () async throws -> Void, send: @escaping (String) async throws -> Void, editorVisible: Bool = true, revealEditor: @escaping () -> Void = {}, horizontalPadding: CGFloat = 16, @ViewBuilder leading: () -> Leading) {
         _model = LiveModel(wrappedValue: model)
-        self.label = label; self.attachments = attachments; self.working = working; self.canSend = canSend; self.send = send; self.leading = leading()
+        self.label = label; self.attachments = attachments; self.working = working; self.sendBlocker = sendBlocker; self.send = send; self.leading = leading()
         self.clear = clear; self.editorVisible = editorVisible; self.revealEditor = revealEditor; self.horizontalPadding = horizontalPadding
         _draft = AppStorage(wrappedValue: "", draftKey); self.draftKey = draftKey
     }
@@ -182,13 +206,14 @@ struct DiscussionComposer<Leading: View>: View {
     }
     private var editor: some View {
         let expanded = focused || holdsLayout || !state.isEmpty || preview
+        let blocker = state.isClearCommand ? nil : state.textBlocker ?? sendBlocker
         return VStack(alignment: .leading, spacing: 6) {
             if expanded { resizeGrip }
             ZStack(alignment: .topLeading) {
                 if preview {
                     LedgerWebView(html: NextThreadHTML.preview(state.text, theme: theme, fontSize: fontSize), assetDirectory: model.discussionAttachmentDirectory(attachments), identity: label + "-preview", entryCount: 0, mentionHost: model, onAction: { _, _, _ in })
                 } else {
-                    ComposerEditor(state: state, focused: $focused, holdsLayout: $holdsLayout, fontSize: fontSize, label: label, changed: { draftSave.schedule(state, key: draftKey) }, attachmentPaste: { paste in
+                    ComposerEditor(state: state, focused: $focused, holdsLayout: $holdsLayout, fontSize: fontSize, label: label, changed: { error = nil; draftSave.schedule(state, key: draftKey) }, attachmentPaste: { paste in
                         do { let result = try model.importDiscussionPasteboard(attachments, pasteboard: paste.board, reply: paste.reply); error = nil; return result }
                         catch { self.error = error.localizedDescription; throw error }
                     })
@@ -203,7 +228,10 @@ struct DiscussionComposer<Leading: View>: View {
             .overlay(ReplyBoxBorder(focused: focused))
             .keyboardRegion(.reply, outline: false, sendDictation: { submit(dictated: $0) })
             .animation(.easeOut(duration: 0.15), value: expanded)
-            if let error { Text(error).font(.caption).foregroundStyle(theme.dangerColor).fixedSize(horizontal: false, vertical: true) }
+            if let message = error ?? (state.isEmpty ? nil : blocker) {
+                Text(message).font(.caption).foregroundStyle(theme.dangerColor).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("discussion-send-error")
+            }
             HStack(spacing: 10) {
                 leading
                 Spacer()
@@ -214,11 +242,14 @@ struct DiscussionComposer<Leading: View>: View {
                 Button(title) { submit() }
                     .keyboardShortcut(focused ? Shortcuts.button(.send) : nil)
                     .buttonStyle(.borderedProminent).controlSize(.small)
-                    .disabled(!state.isClearCommand && (state.textBlocker != nil || !canSend))
-                    .help(Shortcuts.help(title, .send))
+                    .accessibilityIdentifier("discussion-send")
+                    .disabled(blocker != nil)
+                    .help(blocker ?? Shortcuts.help(title, .send))
             }.font(.callout)
         }
         .padding(.horizontal, horizontalPadding).padding(.vertical, 10)
+        .onAppear { showingEditor = true }
+        .onDisappear { showingEditor = false }
         // A dictation app's paste (#428): insert without sending, or send after a normal paste.
         .onReceive(NotificationCenter.default.publisher(for: .composerDictation)) { note in
             guard let delivery = note.object as? DictationDelivery, state.attachmentEditor.owns(delivery.editor) else { return }
@@ -275,7 +306,7 @@ struct DiscussionComposer<Leading: View>: View {
         }
         let textBlocker = dictated == nil ? state.textBlocker : ComposerState.textBlocker(text)
         let blocker = dictated != nil && preview ? "the reply box is showing a Markdown preview"
-            : textBlocker ?? (canSend ? nil : "the agent can't take messages right now")
+            : textBlocker ?? sendBlocker
         if let blocker {
             if dictated != nil { retainDictation(text, reason: blocker) }
             else { error = "Not sent: " + blocker }
@@ -283,13 +314,15 @@ struct DiscussionComposer<Leading: View>: View {
         }
         if dictated == nil { state.replace(""); draftSave.cancel(); draft = ""; error = nil; preview = false }
         Task { @MainActor in
-            do { try await send(text) }
+            do { try await send(text); if dictated != nil { error = nil } }
             catch {
                 if dictated != nil { retainDictation(text, reason: error.localizedDescription) }
                 else {
                     if state.isEmpty { state.replace(text); draftSave.cancel(); draft = text }
                     self.error = error.localizedDescription
                 }
+                // Opening a first chat replaces this composer before its request returns.
+                if !showingEditor { model.ui.errorMessage = error.localizedDescription }
             }
         }
     }
@@ -406,7 +439,7 @@ struct NextProjectPage: View {
         List {
             if archived {
                 Section {
-                    Label("Archived. ymux leaves this project out of New goal, quick chat and the goal manager's project list. Its folder, notes and goals are unchanged, and giving a goal work here unarchives it.", systemImage: "archivebox")
+                    Label("Archived. ymux leaves this project out of New goal, quick chat and the goal manager's project list. Giving a goal work here sets the status in PROJECT.md back to active.", systemImage: "archivebox")
                         .foregroundStyle(.secondary).accessibilityIdentifier("projectArchivedNote")
                 }
             }
@@ -422,7 +455,7 @@ struct NextProjectPage: View {
                         }
                     }.disabled(creating || !model.view.canStartNewWork)
                     Button(archived ? "Unarchive" : "Archive") { ProjectArchiveActions.set(model, projectID, archived: !archived) }
-                        .help(archived ? "Offer this project in New goal and quick chat again" : "Leave this project out of New goal, quick chat and the goal manager's list. Nothing on disk changes.")
+                        .help(archived ? "Offer this project in New goal and quick chat again" : "Leave this project out of New goal, quick chat and the goal manager's list. This sets status to archived in PROJECT.md.")
                         .disabled(project == nil && !archived)
                     Spacer()
                     if let project { Text(project.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head).textSelection(.enabled) }
@@ -456,6 +489,7 @@ struct NextProjectPage: View {
 /// conversations are the second tab (#479).
 struct NextQuickChatPage: View {
     let conversationID: String?
+    let detailWidth: CGFloat
     let action: (WorkspaceAction) -> Void
     @LiveModel var model: any WorkspaceHost
     @Binding var tab: ConversationTab
@@ -476,7 +510,6 @@ struct NextQuickChatPage: View {
         let entries = olderClears == clears && !older.isEmpty ? older + recent : recent
         let project = chat.flatMap { session in workspaceView.projects.first { $0.id == session.projectID } } ?? workspaceView.quickChatProject
         let draftKey = quickChatDraftKey(chat?.id, host: (model as? RemoteHost)?.config.id)
-        let canSend = chat.map { workspaceView.canStartWork(provider: $0.provider) } ?? (conversationID == nil && workspaceView.canStartQuickChat)
         VStack(spacing: 0) {
             if tab == .pastSessions {
                 NextPastSessions(model: model, browser: past, restored: restored, managerID: chat?.id)
@@ -501,7 +534,7 @@ struct NextQuickChatPage: View {
             }
             DiscussionComposer(model: model, label: "Ask quick chat", draftKey: draftKey, attachments: .quickChat,
                                working: chat?.activeTurn != nil,
-                               canSend: project != nil && canSend,
+                               sendBlocker: model.quickChatSendBlocker(conversationID: conversationID),
                                clear: clear, send: { text in
                                    // The first message starts quick chat, selecting it as the page does.
                                    let id: String
@@ -509,7 +542,8 @@ struct NextQuickChatPage: View {
                                    else { id = try await model.ui.openQuickChat() }
                                    try await model.messageQuickChat(text, conversationID: id)
                                }, editorVisible: tab != .pastSessions, revealEditor: { tab = .discussion }) {
-                QuickChatOptions(chat: chat, project: project, action: action, model: model)
+                // Reserve room for the editor padding, preview, attachments and Send.
+                QuickChatOptions(chat: chat, project: project, maxChipWidth: max(200, detailWidth - 180), action: action, model: model)
             }
         }
         .onChange(of: record?.clears ?? 0) { _, _ in shown = 30; discussionFocus = nil }
@@ -569,13 +603,72 @@ struct SessionDiscussion: View {
     }
 }
 
-/// Quick chat's project and model, as chips under its reply box in the style of New goal's
+/// One menu item per remote conversation, including an entry point for a
+/// host without a chat. The Mac's other conversations have sidebar rows.
+struct QuickChatHostChoice: Identifiable {
+    let id: Destination
+    let title: String
+    let symbol: String
+
+    @MainActor static func choices(_ hosts: [RemoteHost]) -> [Self] {
+        var choices = [Self(id: .quickChat, title: "This Mac", symbol: "desktopcomputer")]
+        for host in hosts {
+            let view = host.view
+            let chats = view.quickChats
+            guard host.hello?.supports(.quickChat) == true || !chats.isEmpty else { continue }
+            let name = host.config.name + (host.isConnected ? "" : " (offline)")
+            let symbol = host.isConnected ? "icloud" : "icloud.slash"
+            if chats.isEmpty {
+                choices.append(Self(id: .chat(host.config.id, nil), title: name, symbol: symbol))
+            }
+            for (index, chat) in chats.enumerated() {
+                var title = name
+                if chats.count > 1 { title += " · \(index + 1). " + String(view.quickChatDescription(chat.id).prefix(60)) }
+                if view.isHeldUp(chat.id) { title += " · Needs you" }
+                else if view.discussionForQuickChat(chat.id)?.unseenAt != nil { title += " · Unread" }
+                else if chat.activeTurn != nil || view.hasBackgroundWork(chat) { title += " · Working" }
+                choices.append(Self(id: .chat(host.config.id, chat.id), title: title, symbol: symbol))
+            }
+        }
+        return choices
+    }
+}
+
+private struct QuickChatHostPicker: View {
+    @ObservedObject private var remotes = RemoteHosts.shared
+    let remote: RemoteHost?
+    let chatID: String?
+    let action: (WorkspaceAction) -> Void
+
+    var body: some View {
+        let choices = QuickChatHostChoice.choices(remotes.hosts)
+        if choices.count > 1 {
+            let selected: Destination = remote.map { .chat($0.config.id, chatID) } ?? .quickChat
+            let name = remote?.config.name ?? "This Mac"
+            Menu {
+                Picker("Host", selection: Binding(get: { selected }, set: { action(.switchQuickChat(host: $0.chatHost, id: $0.chatID)) })) {
+                    ForEach(choices) { choice in
+                        Label(choice.title, systemImage: choice.symbol).tag(choice.id)
+                    }
+                }.pickerStyle(.inline).labelsHidden()
+            } label: {
+                Label("On " + name, systemImage: remote.map { $0.isConnected ? "icloud" : "icloud.slash" } ?? "desktopcomputer")
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(.secondary)
+            .help("Switch quick chat host or conversation")
+        }
+    }
+}
+
+/// Quick chat's host, project and model, as chips under its reply box in the style of New goal's
 /// (#303). A new project starts a new quick chat there, so it asks first when the current one
 /// has a discussion; a new model applies to this conversation from its next answer, and to
 /// later quick chats.
 private struct QuickChatOptions: View {
     let chat: Session?
     let project: Project?
+    let maxChipWidth: CGFloat
     let action: (WorkspaceAction) -> Void
     @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
@@ -584,9 +677,13 @@ private struct QuickChatOptions: View {
     var body: some View {
         let current = chat?.modelChoice ?? workspaceView.state.settings.quickChatModel ?? workspaceView.defaultModelChoice
         let available = workspaceView.availableModelChoices
-        HStack(spacing: 14) {
+        // Leave room for Send in the 380 pt detail pane. Wrap whole chips
+        // before truncating a host, project or model name.
+        FeedFlowLayout(spacing: 10) {
+            QuickChatHostPicker(remote: model as? RemoteHost, chatID: chat?.id, action: action)
+                .frame(maxWidth: maxChipWidth)
             Button { choosingProject = true } label: { chip(project?.name ?? "Choose a project…") { Image(systemName: "folder") } }
-                .buttonStyle(.plain).fixedSize()
+                .buttonStyle(.plain).frame(maxWidth: maxChipWidth)
                 .help("Quick chat's project; type to filter. A new project starts a new quick chat.")
                 .accessibilityLabel("Quick chat project").accessibilityValue(project?.name ?? "None")
                 .popover(isPresented: $choosingProject, arrowEdge: .bottom) {
@@ -616,7 +713,7 @@ private struct QuickChatOptions: View {
                     else { Image(systemName: "cpu") }
                 }
             }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(.secondary)
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(.secondary).frame(maxWidth: maxChipWidth)
                 .help("Quick chat's model. It applies from the next answer and is kept for later quick chats.")
                 .accessibilityLabel("Quick chat model").accessibilityValue(current?.label ?? "Default")
         }

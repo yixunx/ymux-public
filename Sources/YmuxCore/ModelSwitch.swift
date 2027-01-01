@@ -56,7 +56,7 @@ extension Coordinator {
                         throw error
                     }
                 }
-                if current.provider == .pi {
+                if current.provider == .pi, !current.isHibernated {
                     do {
                         let result = try await claudeCommand(id, operation: "change-model", fields: ["threadId": current.threadID, "model": choice.model, "effort": choice.effort])
                         guard state.sessions[i].threadID == current.threadID, state.sessions[i].revision == current.revision + 1,

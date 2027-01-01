@@ -4,7 +4,7 @@ import Foundation
 public struct HibernationBlocker: Equatable, Sendable {
     public enum Kind: String, CaseIterable, Sendable {
         // Never in scope, or not now.
-        case turnedOff, otherHost, notClaude, notLive, role, goal, notWaiting, waitsForUser, localTask, moving, replacingLead
+        case turnedOff, otherHost, notLive, role, goal, notWaiting, waitsForUser, localTask, moving, replacingLead
         // What it's doing.
         case notConnected, oldPlugin, notIdle, noTurnYet, turnNotCompleted, ownWork, workUnknown, modeUnknown, modeDiffers
         case question, dispatching, waiting, tools, commands, externalTerminal, restoring, undelivered
@@ -151,7 +151,6 @@ enum HibernationPolicy {
         }
         block(!f.turnedOn, .turnedOff, "Hibernating idle agents is turned off in Settings → Advanced.")
         block(!f.thisHostHibernates, .otherHost, "This host doesn't hibernate agents.")
-        block(!f.provider.supportsHibernation, .notClaude, "Only Claude Code and Antigravity agents hibernate.")
         block(!f.live, .notLive, "It's archived or has no conversation yet.")
         if case .other(let what) = f.role { block(true, .role, what) }
         if let goal = f.goal {
@@ -172,12 +171,12 @@ enum HibernationPolicy {
         } else if f.role == .lead || f.role == .worker { block(true, .goal, "It has no goal.") }
         block(f.moving, .moving, "Its goal is moving to another host.")
         block(!f.connected, .notConnected, "It isn't connected.")
-        block(f.provider == .claude && f.connected && !f.canHold, .oldPlugin, "Its ymux plugin is from an earlier version; reconnect it.")
+        block(f.provider.terminalHosted && f.connected && !f.canHold, .oldPlugin, "Its ymux plugin is from an earlier version; reconnect it.")
         block(!f.idle, .notIdle, "It's working.")
         // Resuming a conversation with no turn would collide with its `--session-id` (DESIGN §5).
         block(f.lastTurn == .none, .noTurnYet, "It hasn't taken a turn yet.")
         // One that ended with an error has ended; the history must show that error last (`ClaudeTurnHistory.Ending`).
-        block(f.lastTurn == .unfinished, .turnNotCompleted, "Its last turn didn't finish.")
+        block(f.provider != .codex && f.lastTurn == .unfinished, .turnNotCompleted, "Its last turn didn't finish.")
         switch f.work {
         case .none: break
         case .some(let items): block(true, .ownWork, "It has work of its own: \(items.count) background task\(items.count == 1 ? "" : "s") or scheduled prompt\(items.count == 1 ? "" : "s").")
@@ -210,6 +209,20 @@ enum HibernationPolicy {
     static func blockers(turnEndsPending: Bool, turnInHistory: Bool) -> [HibernationBlocker] {
         (turnEndsPending ? [HibernationBlocker(.turnNotRecorded, "Its last turn's end isn't recorded yet.")] : [])
             + (turnInHistory ? [] : [HibernationBlocker(.transcript, "Claude Code's history doesn't show its last turn as finished.")])
+    }
+
+    static func piBlocker(_ report: Object, leaf: String) -> HibernationBlocker? {
+        guard report["idle"] as? Bool == true, report["runningTools"] as? Int == 0,
+              report["currentTurn"] is NSNull, report["pendingTurn"] is NSNull,
+              let until = report["holdUntil"] as? Double, until > Date().timeIntervalSince1970 * 1000 else {
+            return HibernationBlocker(.busy, "Pi didn't confirm it's idle.")
+        }
+        guard report["dialogs"] as? Int == 0 else { return HibernationBlocker(.question, "Pi has an open dialog.") }
+        guard report["compacting"] as? Bool == false else { return HibernationBlocker(.compacting, "Pi is compacting its conversation.") }
+        guard report["queued"] as? Bool == false else { return HibernationBlocker(.queued, "Pi has a message queued.") }
+        guard report["draft"] as? Bool == false else { return HibernationBlocker(.draft, "Pi's prompt box may contain text.") }
+        guard string(report["leaf"]) == leaf else { return HibernationBlocker(.transcript, "Pi's current conversation isn't fully saved.") }
+        return nil
     }
 
     /// The plugin's last word, just before the stop.

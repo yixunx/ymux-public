@@ -18,6 +18,12 @@ struct GoalMoveManifest: Codable {
     var sessions: [Session]
     /// The sessions that weren't archived on the source; the others stay archived.
     var liveSessionIDs: [String]
+    /// A done goal's bound lead is archived but resumable. Move its conversation
+    /// and the usual handoff without starting it on the destination (#551).
+    var conversationSessionIDs: Set<String> {
+        let leads = Set(goals.filter { $0.status == "done" }.map(\.managerID))
+        return Set(liveSessionIDs).union(sessions.filter { leads.contains($0.id) && $0.coordinatorGoalID != nil && !$0.isHistoryOnly }.map(\.id))
+    }
     var inbox: [SupervisorUpdate]
     /// The sessions' action receipts, which tell a resumed conversation from a blank one.
     var receipts: [ActionReceipt]
@@ -191,8 +197,8 @@ public enum GoalMovePackage {
             session.reportedTurnID = nil
             manifest.sessions[i] = session
         }
-        // Native conversations of the sessions that run.
-        for session in manifest.sessions where manifest.liveSessionIDs.contains(session.id) && !session.threadID.isEmpty {
+        let conversations = manifest.conversationSessionIDs
+        for session in manifest.sessions where conversations.contains(session.id) && !session.threadID.isEmpty {
             switch session.provider {
             case .agy: continue // Visible checkpoint above.
             case .pi:

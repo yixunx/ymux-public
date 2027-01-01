@@ -93,7 +93,7 @@ struct GoalManagerPanel: View {
                 NextAgentInspector(model: model, terminals: terminals, sessionID: manager.id, selectManager: select, showsFeedComposer: false)
                 Divider()
                 DiscussionComposer(model: model, label: "Message the goal manager", draftKey: managerDraftKey(manager.id), attachments: .goalManager,
-                                   working: manager.activeTurn != nil, canSend: model.view.canStartWork(provider: manager.provider), clear: clear,
+                                   working: manager.activeTurn != nil, sendBlocker: model.discussionSendBlocker(manager.provider), clear: clear,
                                    send: { text in
                                        let about = includesAbout ? about : nil
                                        _ = try await model.messageGoalManager(about?.message(text) ?? text, conversationID: manager.id)

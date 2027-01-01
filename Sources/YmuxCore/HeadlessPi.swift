@@ -9,6 +9,7 @@ import YmuxProtocol
     private let process: JSONLineProcess
     private var stopping = false, message = ""
     private var compactReason: String?
+    private(set) var compacting = false
     private var historyRequest: String?
     private var stats: [String: (UncheckedObject?) -> Void] = [:]
     /// Extension dialogs Pi waits for, by the ID it gave them.
@@ -114,8 +115,9 @@ import YmuxProtocol
                 feed.setPiResult(tool, object(boxed.value["result"]), done: true, failed: m["isError"] as? Bool == true)
                 if let i = feed.items.lastIndex(where: { $0.id == tool }) { feed.items[i].durationMs = m["durationMs"] as? Int }
             }
-        case "compaction_start": compactReason = m["reason"] as? String
+        case "compaction_start": compacting = true; compactReason = m["reason"] as? String
         case "compaction_end":
+            compacting = false
             let item = Self.compaction(m, reason: compactReason)
             compactReason = nil
             if item.kind == .compaction {

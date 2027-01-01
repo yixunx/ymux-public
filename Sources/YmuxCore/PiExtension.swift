@@ -17,6 +17,8 @@ extension TerminalCLITransport {
       let ctx, timer, currentTurn = null, pendingTurn = null, output = "", lastMessage = null, aborted = false;
       let systemContext = null, appliedSystemContext = null, lastCommand = null, polling = false;
       let toolRevision = null, roleTools = new Set(), applyingModel = false, claimedCommands = new Set();
+      let holdUntil = 0, compacting = false;
+      const emptyPromptBox = () => ctx.mode === 'rpc' || ctx.ui.getEditorText?.() === '';
       const completions = [], runningTools = new Map();
       const threadId = () => ctx.sessionManager.getSessionId();
       const nativeConfiguration = (c, model = c.model, effort = c.thinkingLevel) => ({
@@ -120,9 +122,9 @@ extension TerminalCLITransport {
       const dialogs = [];
       async function dialogEnd(dialog) { if (dialog) await request('attention-resolved', dialog); }
       pi.on('session_start', async (event, c) => {
-        ctx = c; currentTurn = pendingTurn = null; aborted = false; systemContext = appliedSystemContext = null; lastMessage = null; output = '';
+        ctx = c; holdUntil = 0; compacting = false; currentTurn = pendingTurn = null; aborted = false; systemContext = appliedSystemContext = null; lastMessage = null; output = '';
         claimedCommands = new Set(c.sessionManager.getEntries().filter(e => e.type === 'custom' && e.customType === 'ymux-command' && e.data?.binding === connection.binding).map(e => e.data.id));
-        const ready = await request('ready', {...nativeConfiguration(c), features: ['verbatim'], reason: event.reason, sessionFile: c.sessionManager.getSessionFile(), previousSessionFile: event.previousSessionFile});
+        const ready = await request('ready', {...nativeConfiguration(c), features: ['verbatim', 'quiesce', 'emptyPromptBox'], reason: event.reason, sessionFile: c.sessionManager.getSessionFile(), previousSessionFile: event.previousSessionFile});
         registerTools(ready.tools || connection.tools, ready.toolRevision);
         setSystemContext(ready);
         if (ready.appliedContextDigest) appliedSystemContext = {threadId: threadId(), digest: ready.appliedContextDigest};
@@ -136,6 +138,8 @@ extension TerminalCLITransport {
       pi.on('input', async (event, c) => {
         ctx = c;
         if (event.source !== 'interactive') return {action: 'continue'};
+        // Wait for release if Return raced the snapshot. Terminal input stops ymux from parking us.
+        while (Date.now() < holdUntil) await new Promise(resolve => setTimeout(resolve, 25));
         const value = await request('prompt', {threadId: threadId(), text: event.text, origin: 'interactive'});
         setSystemContext(value);
         const added = promptContextBlock(value.promptContext);
@@ -193,7 +197,9 @@ extension TerminalCLITransport {
         currentTurn = null; runningTools.clear();
         try { await flushCompletions(); } catch (_) { /* heartbeat retries without replaying a turn */ }
       });
-      pi.on('session_compact', async () => { await request('context', {threadId: threadId(), compacted: true}); });
+      pi.on('session_before_compact', () => { compacting = true; });
+      pi.on('session_compact_failed', () => { compacting = false; });
+      pi.on('session_compact', async () => { compacting = false; await request('context', {threadId: threadId(), compacted: true}); });
       pi.on('tool_execution_start', async event => { runningTools.set(event.toolCallId, event.toolName); });
       pi.on('tool_execution_end', async (event, c) => { if (c.signal?.aborted) aborted = true; runningTools.delete(event.toolCallId); });
       // Without a terminal ymux shows the dialog itself, from Pi's own request for it.
@@ -215,6 +221,22 @@ extension TerminalCLITransport {
           }
           let result = {}, applied = false;
           try {
+            // Neither control command may append a durable claim: the host is comparing
+            // the file's last entry with the live leaf and watching for concurrent writes.
+            if (command.operation === 'quiesce') {
+              await flushCompletions();
+              holdUntil = Date.now() + Math.min(10000, Math.max(0, command.milliseconds));
+              result = {idle: ctx.isIdle(), runningTools: runningTools.size, dialogs: dialogs.length,
+                currentTurn, pendingTurn, compacting, queued: ctx.hasPendingMessages(),
+                draft: !emptyPromptBox(), leaf: ctx.sessionManager.getLeafId(), holdUntil};
+            } else if (command.operation === 'release') {
+              holdUntil = 0;
+            }
+            if (command.operation === 'quiesce' || command.operation === 'release') {
+              await request('ack', {id: command.id, result}); return;
+            }
+            if (Date.now() < holdUntil) throw new Error('Pi is about to be stopped; command was not carried out');
+            if (command.emptyPromptBox && !emptyPromptBox()) throw new Error('Pi has text in the prompt box');
             pi.appendEntry('ymux-command', {id: command.id, binding: connection.binding});
             claimedCommands.add(command.id);
             if (command.operation === 'interrupt') { aborted = true; applied = true; ctx.abort(); }

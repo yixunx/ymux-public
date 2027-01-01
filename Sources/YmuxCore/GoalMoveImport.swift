@@ -330,7 +330,8 @@ import YmuxProtocol
         let manifest = try readManifest(moveID)
         var notes = (try? JSONDecoder().decode([String].self, from: Data(contentsOf: moveFolder(moveID).appendingPathComponent("notes.json")))) ?? []
         let package = moveFolder(moveID).appendingPathComponent("package")
-        var missing = Set(manifest.liveSessionIDs)
+        let conversations = manifest.conversationSessionIDs
+        var missing = conversations
         for transcript in manifest.transcripts {
             guard let session = state.sessions.first(where: { $0.id == transcript.sessionID }) else { continue }
             do { try placeTranscript(transcript, session: session, package: package, moveID: moveID); missing.remove(session.id) }
@@ -343,8 +344,8 @@ import YmuxProtocol
             state.goals?[i].ledgerEntries?.append(GoalLedgerEntry(author: "ymux", authorID: "ymux", kind: "status", body: "Moved here from \(move.peerName).", createdAt: now))
         }
         let note = moveNote(manifest, peer: move.peerName, notes: notes, now: now)
-        for i in state.sessions.indices where manifest.liveSessionIDs.contains(state.sessions[i].id) {
-            state.sessions[i].archived = false
+        for i in state.sessions.indices where conversations.contains(state.sessions[i].id) {
+            state.sessions[i].archived = !manifest.liveSessionIDs.contains(state.sessions[i].id)
             let previous = state.sessions[i].handoffContext.map(Self.removingMoveNote) ?? ""
             var context = note
             if state.sessions[i].provider != .agy && missing.contains(state.sessions[i].id) && !state.sessions[i].threadID.isEmpty && state.sessions[i].provider.terminalHosted {

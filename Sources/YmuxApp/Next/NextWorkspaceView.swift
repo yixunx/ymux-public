@@ -15,6 +15,9 @@ enum Destination: Hashable {
     var isQuickChat: Bool { if case .chat = self { return true }; return self == .quickChat }
     var chatHost: String? { if case .chat(let host, _) = self { return host }; return nil }
     var chatID: String? { if case .chat(_, let id) = self { return id }; return nil }
+    /// The host picker owns remote conversations. Only the highlight and
+    /// sidebar keyboard navigation share the local Quick chat row.
+    var sidebarDestination: Destination { chatHost == nil ? self : .quickChat }
     var isManager: Bool { self == .manager || managerID != nil }
     /// A review under its goal in the sidebar (#309): the goal's ID and the guide's.
     case review(goal: String, guide: String)
@@ -270,7 +273,10 @@ struct NextWorkspaceView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in workspace(width: geometry.size.width) }
+        GeometryReader { geometry in
+            workspace(width: geometry.size.width)
+                .environment(\.workspaceBannerHeight, geometry.safeAreaInsets.bottom)
+        }
     }
 
     private func splitView(width: CGFloat) -> some View {
@@ -504,6 +510,9 @@ struct NextWorkspaceView: View {
             }
         }
         .onChange(of: model.ui.conversationRequest) { _, _ in if workspace.isActive { showAgentPanel() } }
+        .onReceive(RemoteHosts.shared.$hosts) { hosts in
+            if let id = destination?.chatHost, !hosts.contains(where: { $0.config.id == id }) { destination = .quickChat }
+        }
         .onReceive(remoteConversationRequests) { _ in if workspace.isActive { showAgentPanel() } }
         // Only the primary window's own selection switches Obsidian workspaces.
         .onChange(of: model.ui.selectedProjectPath) { _, _ in followObsidian() }
@@ -609,7 +618,7 @@ struct NextWorkspaceView: View {
             case .quickChat, .chat:
                 let id = pageChat?.id ?? destination?.chatID
                 let host = pageModel
-                NextQuickChatPage(conversationID: id, action: commands.send, model: host, tab: $conversationTab, past: pastSessions.quickChat(on: destination?.chatHost),
+                NextQuickChatPage(conversationID: id, detailWidth: detailWidth, action: commands.send, model: host, tab: $conversationTab, past: pastSessions.quickChat(on: destination?.chatHost),
                                   clear: { try await host.clearQuickChat(conversationID: id) }, restored: showRestored)
                     .id(quickChatDraftKey(id, host: destination?.chatHost))
             case .scheduledGoals: NextScheduledGoalsPage(model: model)
@@ -1156,6 +1165,10 @@ struct NextWorkspaceView: View {
                 conversationTab = .discussion
                 open(managerDestination(id), focus: .reply)
             } catch { model.ui.errorMessage = error.localizedDescription }
+        case .switchQuickChat(let hostID, let id):
+            guard let host = chatHost(hostID) else { model.ui.errorMessage = "This host is no longer available."; return }
+            guard id == nil || host.view.quickChat(id) != nil else { model.ui.errorMessage = "This quick chat is closed."; return }
+            open(chatDestination(id ?? host.view.quickChat?.id, on: host), focus: nil)
         case .newQuickChat(let hostID, let project):
             guard let host = chatHost(hostID) else { return }
             host.ui.perform {

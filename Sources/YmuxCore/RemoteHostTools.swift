@@ -92,7 +92,7 @@ import YmuxProtocol
         info["updated_at"] = host.updatedAt.map { HostISO8601().string(from: $0) } ?? NSNull()
         info["projects"] = view.projects.map { project in
             var item: Object = ["id": project.id, "name": project.name]
-            if view.isProjectArchived(project.id) { item["archived"] = true }
+            if project.archived == true { item["archived"] = true }
             return item
         }
         info["models"] = Coordinator.groupedModels(view.availableModelChoices)

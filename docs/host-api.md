@@ -11,6 +11,18 @@ The rules it follows:
 
 `models.refresh` (feature `models.refresh`, #346; no parameters) runs the host's own capability discovery, returns `Models` as `models.list` does, and publishes the updated workspace catalog. It makes no agent turn. Clients allow 180 seconds for CLI discovery and re-read the workspace afterwards. Older hosts do not advertise it. `Models.warnings` is an optional array of discovery problems (#347), unresolved model settings and notices about enabled choices lost in this refresh (#504). A notice distinguishes a removed effort from a removed model and names affected settings or leads, or says no action is needed. Missing CLIs and Pi's successfully queried empty registry (no configured provider) produce no warning; a failed query keeps that provider's previous catalog and does not prevent other providers from refreshing. The RPC still succeeds with the resulting models, so older clients ignore the additive field; new clients display each warning with the host's name.
 
+## Usage limits
+
+Feature `usage.limits` (#550) indicates support on both versions. Each host starts with checks off. A Mac can explicitly change that host’s setting with `settings.setUsageLimits` (v2, `{enabled: Bool}` → `CommandResult`, outcome `updated`). It is independent of automatic `settings.setModels` synchronization.
+
+When enabled, `goals.list` (v1) and `workspace.get` (v2) include `usageLimits: {providers: [{id, name, refreshing, windows: [{group?, label, remainingPercent, resetsAt?}], updatedAt?, error?}]}`. IDs are strings, currently `codex`, `claude` and `agy`. Each window reports the remaining integer percentage. A group distinguishes model families. Dates use the normal wire format. A failure retains the last successful windows and `updatedAt`, attaching a short error. Before any success the windows are empty and the date is absent.
+
+`goals.changed` and `workspace.changed` replace that whole object when it changes. They can carry this change alone. Turning checks off sends `usageLimitsCleared: true` once. Neither field on an event means no change. An absent field on a full snapshot clears any prior reading, including after a downgrade. Clients without this feature ignore the additions.
+
+`usage.limits.refresh` (v1 and v2, no parameters) returns `CommandResult` with outcome `requested` immediately. Results arrive independently through subscriptions. Concurrent checks coalesce. Claude Code checks wait at least a minute after success and 15, 30, 60, 120 or 240 minutes after consecutive failures. An off host returns `rejected`. Both operations are for human callers only and sent live, never queued.
+
+The agent tool `ymux_list_models` reads only the current host’s cache. When enabled it adds `usage_limits` keyed by provider ID. Each value contains `windows` with `label`, optional `group`, `remaining_percent` and optional `resets_at`, plus provider-level `updated_at`, `refreshing` and `error` when applicable. Times are ISO 8601 UTC. No raw CLI output is included.
+
 ## Code
 
 - `YmuxProtocol` (Foundation only; macOS, iOS and Linux): the wire types (`HostAPI`), JSON coding (`HostJSON`), the `HostConnection` protocol, `MemoryPipe` (an in-memory connection that can drop, delay, duplicate, reorder and cut lines) and `HostClient`, the client library.
@@ -77,7 +89,7 @@ An `agent` caller is a program that one of `ymuxd`'s own agents started and that
 
 | Method | Params | Result |
 |---|---|---|
-| `goals.list` | none | `{revision, goals: [GoalSummary], groups?}`: open goals plus the 20 most recently finished done goals, in sidebar order; with feature `goal.groups` the Mac's sidebar groups in order (`[{id, name}]`) |
+| `goals.list` | none | `{revision, goals: [GoalSummary], groups?, usageLimits?}`: open goals plus the 20 most recently finished done goals, in sidebar order; with feature `goal.groups` the Mac's sidebar groups in order (`[{id, name}]`) |
 | `goal.get` | `{goalID}` | `{revision, goal: {summary, detail, workState, checks, completionEvidence, artifacts: [{title, url, finishedAt?, pinnedAt?}], sessions: [{id, title, isLead, provider, model, phase, phaseTitle}]}}` |
 | `goal.discussion` | `{goalID, before?, limit?}` | `{revision, goalID, entries, before, total}`: entries newest first; `limit` defaults to 20 (at most 50); pass the result's `before` to read the next older page; `before` is null at the start of the discussion |
 | `projects.list` | none | `{projects: [{id, name, archived?}]}`: every catalog project, archived ones with `archived: true` (feature `projects.archived`) |
@@ -175,7 +187,7 @@ If the `requestID` was used for a different command (another goal, another kind 
 
 `subscribe` (no params) returns `{revision}`. After that, the connection gets events:
 
-- `goals.changed` `{revision, changed: [GoalSummary], removed: [goalID], groups?}`: whole summaries of goals that changed since the last batch, and the goals no longer listed (deleted, or done goals that dropped out of the 20 most recent). With feature `goal.groups`, `groups` is every group in order when a group was added, renamed, moved or deleted; an event may carry only that.
+- `goals.changed` `{revision, changed: [GoalSummary], removed: [goalID], groups?, usageLimits?, usageLimitsCleared?}`: whole summaries of goals that changed since the last batch, and the goals no longer listed (deleted, or done goals that dropped out of the 20 most recent). With feature `goal.groups`, `groups` is every group in order when a group was added, renamed, moved or deleted; an event may carry only that.
 - `goal.discussion.appended` `{revision, goalID, entries}`: entries added to a listed goal's discussion, oldest first (at most 50; refetch the page if a client needs more).
 - `goal.discussion.changed` `{revision, goalID, entries}`: entries edited or deleted in place, whole, including updated goal descriptions. This also carries context resend details when the host confirms a resend after the lead's post arrived. A deleted entry keeps its ID and has `deletedAt`. The coordinator reports changed entry IDs through a hook that is set only while a client is subscribed, so the host never scans discussions for edits.
 
@@ -204,11 +216,11 @@ Applying an event the fetched data already contains is harmless: summaries are r
 
 ## Archived projects (feature `projects.archived`)
 
-The user can archive a project in ymux (#298): the folder stays, and the Mac leaves it out of the pickers that offer projects for new work. A host with the feature marks such a project `archived: true` in `projects.list` (version 1) and in the workspace's `projects` (`WorkspaceProject`, version 2; a change arrives in `workspace.changed` like any other change to `projects`). A project that isn't archived has no field, so an older client sees the same list as before, and an older host never sends it, so its projects all show. There is no method to archive: that's done on the host itself.
+The host reads archive status from the project's `PROJECT.md` frontmatter (#546) on catalog discovery, including `projects.list`. Values of `archived`, `done`, `completed` and `retired` are case-insensitive. Other values and absent keys or files mean active. The project stays in its folder and the Mac leaves archived projects out of pickers for new work. A host with the feature marks such a project `archived: true` in `projects.list` (version 1) and in the workspace's `projects` (`WorkspaceProject`, version 2; a change arrives in `workspace.changed` like any other change to `projects`). A project that isn't archived has no field, so an older client sees the same list as before, and an older host never sends it, so its projects all show. There is no method to archive: that's done on the host itself.
 
 - **Phone.** New goal leaves archived projects out and offers **Show N archived projects**; a chosen archived project stays listed. It reloads `projects.list` when New goal opens, so a project archived on the Mac since the last refresh is left out.
 - **Mac client.** `HostWorkspaceMapping` turns the flags into the remote view's archived set, so New goal for that host hides them the same way, and `ymux_list_hosts` marks them `archived: true`.
-- **Unarchiving.** `goal.create` with an archived project among `projectIDs` unarchives it on the host, as New goal on the Mac does; a goal in it is a sign it's in use again.
+- **Unarchiving.** `goal.create` with an archived project among `projectIDs` writes `status: active` on the host, just like New goal on the Mac. If the update fails, the host rejects the request.
 
 ## Sidebar groups (feature `goal.groups`)
 
@@ -270,7 +282,9 @@ Quick chat uses the manager payload types under separate method names. Only show
 
 `quickChat.list.changed` gives the updated list. Clients retain their selected ID when present and reload the selected discussion when its last entry, count or clear generation changes. The phone queues text, photos and clears with their original target. The normal approval methods resolve the selected session's pending cards.
 
-On protocol 2, workspace sessions include a window of up to 20 entries, the chat name, history ID, clears and unread time. `quickChat.history` accepts an operation (`list`, `search`, `read`, `attachment`, `problem`, `restore`, `delete`, `importEarlier`), an array of history IDs, and optional query or attachment fields. These IDs identify saved conversations independently of live sessions. History access checks the discussion kind. The host retains provider bindings and resumes the conversation itself.
+On protocol 2, each open quick chat in `workspace.get` and `workspace.changed` includes an optional `quickChatState` with the same summary as `quickChat.list`. The Mac caches those summaries in `snapshot.quickChats`. Older hosts omit the summary. The open workspace session's `quickChat` flag and ID suffice to display and message it on either version of the host, even before a discussion exists. Once present, the session's discussion fields include up to 20 entries, the chat name, history ID, clears and unread time.
+
+`quickChat.history` accepts an operation (`list`, `search`, `read`, `attachment`, `problem`, `restore`, `delete`, `importEarlier`), an array of history IDs, and optional query or attachment fields. These IDs identify saved conversations independently of live sessions. History access checks the discussion kind. The host retains provider bindings and resumes the conversation itself.
 
 ## Restarting the Mac app (feature `host.restart`)
 

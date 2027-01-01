@@ -14,7 +14,7 @@ extension HostService {
                                     pendingRequests: requests.isEmpty ? nil : requests)
     }
 
-    private func quickChatState(_ chat: Session) -> HostAPI.ManagerState {
+    func quickChatState(_ chat: Session) -> HostAPI.ManagerState {
         let phase = model.view.phase(of: chat)
         let requests = withheldFeatures.contains(HostAPI.Feature.nativeApprovals.rawValue) ? [] : wirePendingRequests(sessionIDs: [chat.id])
         let discussion = model.view.discussionForQuickChat(chat.id)

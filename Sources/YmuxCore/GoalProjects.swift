@@ -18,11 +18,10 @@ import Foundation
         var updated = state.goals![i]
         updated.projectIDs = ids; updated.revision += 1; updated.updatedAt = Date()
         let stagedLedgerMove = try stageLedgerMove(for: &updated)
-        unarchiveProjects(ids, keeping: state.goals?[i].projectIDs ?? [])
         state.goals?[i] = updated
         recordGoalProjectChange(id)
         if stagedLedgerMove != nil { resetLedgerExportState(for: id) }
-        do { try persist("goal.projects_changed") } catch {
+        do { try persist("goal.projects_changed", unarchiving: ids, keeping: before.goals?[i].projectIDs ?? []) } catch {
             state = before
             if let stagedLedgerMove { rollbackLedgerMove(stagedLedgerMove) }
             throw error

@@ -20,6 +20,7 @@ enum WorkspaceAction {
     case needsYou(forward: Bool)
     case toggleSidebar, toggleInspector
     case askAside
+    case switchQuickChat(host: String?, id: String?)
     case newQuickChat(host: String?, project: String?), renameQuickChat(host: String?, id: String)
     case goalManagerPage, newManagerConversation, managerInPanel(String), renameManager(String)
     /// Shows the goal manager in the agent panel, beside the page (#398).
@@ -608,26 +609,21 @@ private struct RegionAnchor: NSViewRepresentable {
 
 /// A Mac-local preference shared by all workspace windows, including remote pages.
 struct PaneHighlight: DynamicProperty {
-    enum Mode: String, CaseIterable { case headerTint, outline, off }
-
-    private static let key = "focusedPaneStyle"
-    private static let legacyKey = "highlightFocusedPane"
+    typealias Mode = FocusedPaneStyle
     @AppStorage private var storedMode: Mode
     private let store: UserDefaults
 
     init(store: UserDefaults = .standard) {
         self.store = store
-        if store.object(forKey: Self.key) == nil && store.bool(forKey: Self.legacyKey) {
-            store.set(Mode.outline.rawValue, forKey: Self.key)
-        }
-        _storedMode = AppStorage(wrappedValue: .headerTint, Self.key, store: store)
+        Mode.preference(nil, in: store)
+        _storedMode = AppStorage(wrappedValue: .headerTint, Mode.key, store: store)
     }
 
     var mode: Mode {
         get { storedMode }
         nonmutating set {
             storedMode = newValue
-            store.set(newValue == .outline, forKey: Self.legacyKey)
+            store.set(newValue == .outline, forKey: Mode.legacyKey)
         }
     }
 

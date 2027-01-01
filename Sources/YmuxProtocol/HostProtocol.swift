@@ -72,6 +72,8 @@ public enum HostAPI {
         /// Posting a review's comments to its pull request and asking the lead to proofread them (feature `review.post`, #452).
         case reviewPostPlan = "review.postPlan", reviewPost = "review.post", reviewProofread = "review.proofread"
         case reviewPresence = "review.presence", reviewAvailability = "review.availability"
+        /// On-demand usage check (v1/v2) and explicit host-local opt-in (v2).
+        case usageLimitsRefresh = "usage.limits.refresh", settingsSetUsageLimits = "settings.setUsageLimits"
         /// The client's model settings, which the host follows (feature `modelSettings`, #273; `ModelSettings`).
         case settingsSetModels = "settings.setModels"
         /// A Mac's default for new background goals (feature goal.freshLeadThreshold).
@@ -93,7 +95,7 @@ public enum HostAPI {
             case .quickChatHistory, .workspaceGet, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach, .sessionFeed, .sessionInspect, .sessionInterrupt, .sessionSetPanel: 2
             case .reviewSource, .reviewPullRequest, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit, .reviewReorder: 2
             case .reviewPostPlan, .reviewPost, .reviewProofread, .reviewPresence: 2
-            case .settingsSetModels, .settingsSetFreshLeadThreshold, .terminalSetAppearance: 2
+            case .settingsSetUsageLimits, .settingsSetModels, .settingsSetFreshLeadThreshold, .terminalSetAppearance: 2
             case .goalPinArtifact, .goalRemoveArtifact, .goalUndoArtifactRemoval: 2
             case .movePreflight, .moveProbe, .moveBegin, .moveStatus, .moveDecide, .moveRead, .moveCommit, .moveOffer, .moveWrite, .moveImport, .moveActivate, .moveCancel: 2
             case .localTaskList, .localTaskClaim, .localTaskComplete, .localTaskDecline, .localTaskCancel: 2
@@ -126,6 +128,7 @@ public enum HostAPI {
         case nativeApprovals = "attention.nativeApprovals"
         /// Run the host's capability discovery again after updating its agent CLIs (#346).
         case modelsRefresh = "models.refresh"
+        case usageLimits = "usage.limits"
         /// The `goal.setStatus` method.
         case goalSetStatus = "goal.setStatus"
         /// `attachments` on `goal.reply` and `goal.replyToAction` (`Attachment`).
@@ -463,7 +466,8 @@ public enum HostAPI {
     public struct GoalsList: Codable, Sendable, Equatable { public var revision: Int; public var goals: [GoalSummary]
         /// Feature `goal.groups` (#373): the Mac's sidebar groups in their order; nil from an older host.
         public var groups: [GoalGroupInfo]?
-        public init(revision: Int, goals: [GoalSummary], groups: [GoalGroupInfo]? = nil) { self.revision = revision; self.goals = goals; self.groups = groups }
+        public var usageLimits: UsageLimits?
+        public init(revision: Int, goals: [GoalSummary], groups: [GoalGroupInfo]? = nil, usageLimits: UsageLimits? = nil) { self.usageLimits = usageLimits; self.revision = revision; self.goals = goals; self.groups = groups }
     }
     /// One of the Mac's sidebar groups (#373).
     public struct GoalGroupInfo: Codable, Sendable, Equatable, Identifiable {
@@ -591,7 +595,9 @@ public enum HostAPI {
         /// Feature `goal.groups` (#373): every group, in order, when any was added, renamed,
         /// moved or deleted; nil when they didn't change.
         public var groups: [GoalGroupInfo]?
-        public init(revision: Int, changed: [GoalSummary], removed: [String], groups: [GoalGroupInfo]? = nil) { self.revision = revision; self.changed = changed; self.removed = removed; self.groups = groups }
+        public var usageLimits: UsageLimits?
+        public var usageLimitsCleared: Bool?
+        public init(revision: Int, changed: [GoalSummary], removed: [String], groups: [GoalGroupInfo]? = nil, usageLimits: UsageLimits? = nil) { self.usageLimits = usageLimits; self.revision = revision; self.changed = changed; self.removed = removed; self.groups = groups }
     }
     public struct DiscussionAppended: Codable, Sendable, Equatable { public var revision: Int; public var goalID: String; public var entries: [Entry]
         public init(revision: Int, goalID: String, entries: [Entry]) { self.revision = revision; self.goalID = goalID; self.entries = entries }

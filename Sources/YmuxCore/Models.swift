@@ -11,6 +11,8 @@ public struct Project: Codable, Identifiable, Hashable {
     /// The newer of the folder's and PROJECT.md's modification dates: a project's last
     /// activity only when ymux has no goal or session for it (`ProjectActivity`).
     public var folderModifiedAt: Date? = nil
+    /// Discovered from PROJECT.md, or supplied by the remote host. Nil means active.
+    public var archived: Bool? = nil
 }
 public struct HeldContext: Codable, Equatable {
     public var threadID: String
@@ -226,6 +228,8 @@ public struct Settings: Codable, Equatable {
     /// Explicit host-only Pi choices in Settings → Models, keyed by this Mac’s host config ID.
     public var remotePiModels: [String: [ModelChoice]]?
     public var remoteAgyModels: [String: [ModelChoice]]?
+    /// This host only. Never inherited from a connecting Mac’s model preferences.
+    public var showUsageLimits: Bool?
     public var modelCatalog: [ModelCapability]?
     public var allowedModels: [ModelChoice]?
     public var defaultModel: ModelChoice?
@@ -249,6 +253,8 @@ public struct Settings: Codable, Equatable {
     public var hibernatesIdleAgents: Bool { hibernateIdleAgents ?? true }
     /// Copied into new background goals only. Older settings and goals default to 200k.
     public internal(set) var backgroundFreshLeadThreshold: Int?
+    /// Nil preserves the usual background-dependent behavior when the goal moves.
+    public internal(set) var backgroundFreshLeadDefault: Bool?
     public var newBackgroundGoalThreshold: Int { backgroundFreshLeadThreshold ?? Goal.freshLeadDefaultThreshold }
     /// The system-wide shortcut that brings ymux forward (#139). Off unless turned on.
     public var globalHotkey: GlobalHotkey?
@@ -274,8 +280,7 @@ public struct Snapshot: Codable {
     public var sessions: [Session] = []
     public var workspaceBindings: [String: [String]] = [:]
     public var projectIcons: [String: String]?
-    /// Projects the user archived in ymux (#298), by ID, with when. Only a filter on ymux's
-    /// pickers and lists: the folder, its notes and goal archives stay where they are.
+    /// Legacy #298 entries still awaiting migration to PROJECT.md (#546).
     public var archivedProjects: [String: Date]?
     public var receipts: [ActionReceipt] = []
     public var supervisorUpdates: [SupervisorUpdate]? = []

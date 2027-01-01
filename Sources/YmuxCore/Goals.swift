@@ -395,6 +395,7 @@ public enum GoalAttentionKind: String {
             // A new child isn't indexed yet. Its parent already knows the family's background status.
             let parent = goal.parentGoalID.flatMap { view.goal($0) }
             if goal.background == true || parent.map(goalRunsInBackground) == true {
+                goal.freshLead = state.settings.backgroundFreshLeadDefault
                 goal.freshLeadThreshold = state.settings.newBackgroundGoalThreshold
             }
         }
@@ -638,9 +639,8 @@ public enum GoalAttentionKind: String {
         if let parent = goal.parentGoalID { queueGoalReview(parent, reason: "Subgoal updated: " + goal.title, evidence: true) }
         let projectsChanged = previousGoal != nil && previousGoal?.projectIDs != goal.projectIDs
         if projectsChanged { recordGoalProjectChange(goal.id) }
-        unarchiveProjects(goalProjectIDs(goal), keeping: previousGoal.map { goalProjectIDs($0) } ?? [])
         if stagedLedgerMove != nil { resetLedgerExportState(for: goal.id) }
-        do { try persist("goal.updated") } catch {
+        do { try persist("goal.updated", unarchiving: goalProjectIDs(goal), keeping: previousGoal.map { goalProjectIDs($0) } ?? []) } catch {
             state = previous
             if let preparedSnapshotDirectory {
                 for snapshot in preparedSnapshots { InlineAppFiles.removeSnapshot(snapshot, directory: preparedSnapshotDirectory) }
@@ -712,7 +712,7 @@ public enum GoalAttentionKind: String {
         if status == "done" { try validateGoalCompletion(id) }
         if status == "active", goalAncestors(id)?.contains(where: { $0.status == "done" }) == true { throw YmuxError.message("Reopen the parent goal before reopening this subgoal") }
         let before = state
-        let reopening = status == "active" && state.goals?[i].status == "done"
+        let reopening = status != "done" && state.goals?[i].status == "done"
         if let followUp {
             appendGoalLedgerEvent(followUp.source.id, body: "Reopened side goal \(state.goals![i].discussionLink).", now: now, bySystem: true)
             appendGoalLedgerEvent(id, body: "Reopened by goal \(followUp.source.discussionLink) for a follow-up.", now: now, bySystem: true, reopenCallID: followUp.callID)
@@ -729,7 +729,17 @@ public enum GoalAttentionKind: String {
         state.goals?[i].revision += 1; state.goals?[i].updatedAt = now
         // A send under way settles by itself.
         if state.goals?[i].reviewState != "sending" { state.goals?[i].reviewState = "none" }
-        if reopening { restoreLeadOnReopen(i, now: now) }
+        if reopening {
+            // A legacy snapshot can have unfinished children under a done goal.
+            // Only restore leads whose last finished ancestor has just reopened.
+            let family = goalFamily(state.goals![i])
+            let positions = stateCaches.goalPositions(state.goals!)
+            for member in family where member.status != "done" {
+                if let j = positions[member.id], goalAncestors(member.id)?.contains(where: { $0.status == "done" }) == false {
+                    restoreLeadOnReopen(j, now: now)
+                }
+            }
+        }
         if var message = followUp?.message {
             // Requests from the closed round stay in its discussion, not in Needs you.
             state.goals?[i].humanActions = []
@@ -750,10 +760,13 @@ public enum GoalAttentionKind: String {
             for s in goalCanvasSessions(id) { goalAgentStops[s.id] = nil }
         }
         do { try persist("goal.status_changed") } catch { state = before; throw error }
+        if reopening {
+            pendingTerminalParking = pendingTerminalParking.filter { sid in view.session(sid).map(isOnFinishedGoal) == true }
+        }
         clearSettledUpdateRetry(state.goals![i].managerID)
         cleanupGoalWorkers()
         if status == "done" { parkTerminals(ofGoal: id) }
-        if status == "active" { wakeGoalFamily(id); scheduleGoalWork(id) }
+        if status == "active" { wakeGoalFamily(id); scheduleGoalWork(id, reopening: reopening) }
     }
     public func assignGoal(_ sessionID: String, goalID: String, managerID: String, expectedRevision: Int) throws {
         let goal = try ownedGoal(goalID, managerID: managerID)
@@ -1104,7 +1117,7 @@ public enum GoalAttentionKind: String {
         info["work_state"] = goalWorkState(goal).rawValue
         info["agent_can_complete"] = agentCanCompleteGoal(goal)
         info["background"] = goalRunsInBackground(goal)
-        info["owner_session_id"] = goalOwner(goal)?.id as Any? ?? NSNull()
+        info["owner_session_id"] = view.displayedLead(goal)?.id as Any? ?? NSNull()
         info["project_assignment_needed"] = goalProjectIDs(goal).isEmpty
         info["new_project_requested"] = goalProjectIDs(goal).isEmpty && goal.newProjectRequested == true
         info["owner_replacement_pending"] = ownerReplacementPending(goal)

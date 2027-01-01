@@ -65,6 +65,108 @@ import Combine
                    baseSettings: settings, connector: link.connector(s.service))
     }
 
+    /// #545: the first message has no discussion to load. The session is already
+    /// an addressable conversation, even after a cold start on a Pi-only host.
+    func testQuickChatRemotePiBeforeFirstMessage() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        roots.append(root)
+        let project = root.appendingPathComponent("projects/demo_misc")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        var chat = Session(projectID: project.path, title: "Quick chat", workspace: project.path)
+        chat.quickChat = true; chat.standalone = true; chat.headless = true
+        chat.threadID = UUID().uuidString.lowercased(); chat.activity = "Idle"
+        chat.modelChoice = ModelChoice(provider: .pi, model: "google/gemini-fixture", effort: "high")
+        var state = Snapshot()
+        state.sessions = [chat]
+        state.settings.projectRoot = project.deletingLastPathComponent().path
+        state.settings.quickChatProjectID = project.path
+        state.settings.piExecutable = "/bin/echo"
+        try Store(url: root.appendingPathComponent("ymux.sqlite")).save(state)
+        let c = try Coordinator(directory: root)
+        c.discoverProjects()
+        c.claudePlugins[chat.id] = root.appendingPathComponent("binding")
+        _ = try await c.terminalCLIRequest(chat.id, operation: "ready", body: ["binding": "binding", "threadId": chat.threadID])
+        XCTAssertEqual(c.quickChat?.activity, "Idle")
+        XCTAssertNil(c.state.quickChatDiscussion)
+        XCTAssertNil(c.state.additionalQuickChatDiscussions)
+        XCTAssertEqual(c.quickChat?.revision, 0)
+        XCTAssertTrue(c.canStartWork(provider: .pi))
+        let service = HostService(model: c, hostName: "Devbox", ymuxVersion: "test")
+        let phone = HostClient(), pipe = MemoryPipe()
+        pipes.append(pipe)
+        service.serve(pipe.host, caller: .human(via: "phone"))
+        try await phone.connect(pipe.client)
+        let list = await phone.quickChats
+        XCTAssertEqual(list.map(\.sessionID), [chat.id])
+        XCTAssertEqual(list.first?.total, 0)
+
+        let link = Link(), config = RemoteHostConfig(id: "test", name: "Remote Devbox", command: "fixture")
+        let host = RemoteHost(config: config, cacheDirectory: root, baseSettings: { Settings() }, connector: link.connector(service))
+        host.start()
+        defer { host.stop() }
+        await eventually("Pi chat connected") { host.link == .connected && host.view.host.piInstalled }
+        let snapshot = await host.client.snapshot()
+        XCTAssertEqual(snapshot.workspace?.sessions.first?.panel, true)
+        XCTAssertEqual(snapshot.quickChats, list)
+        let target = try XCTUnwrap(host.view.quickChat(chat.id))
+        XCTAssertEqual(target.threadID, chat.threadID)
+        XCTAssertEqual(host.view.quickChatProject?.id, chat.projectID)
+        XCTAssertTrue(host.view.canStartWork(provider: target.provider))
+        XCTAssertTrue(host.view.canStartQuickChat)
+        // An already running v0.394 host has no summary or entries in its
+        // workspace. Its existing session ID is still the exact send route.
+        let summary = service.workspaceFeed.quickChatState
+        service.workspaceFeed.quickChatState = { _ in nil }
+        try await host.client.refresh()
+        let legacy = await host.client.snapshot()
+        XCTAssertTrue(legacy.quickChats?.isEmpty == true)
+        XCTAssertNil(legacy.workspace?.sessions.first?.quickChatEntries)
+        XCTAssertTrue(host.view.canStartQuickChat)
+        // Stand in for the Pi extension at its prompt/ack boundary.
+        let id = target.id
+        let send = Task { try await host.messageQuickChat("First", conversationID: id) }
+        await eventually("Pi prompt", seconds: 3) { c.claudeCommands[id]?.first != nil }
+        if c.claudeCommands[id]?.first == nil { _ = try await send.value }
+        let command = try XCTUnwrap(c.claudeCommands[id]?.first)
+        XCTAssertEqual(string(command["operation"]), "prompt")
+        XCTAssertEqual(string(command["text"]), "First")
+        XCTAssertEqual(string(command["threadId"]), chat.threadID)
+        _ = try await c.terminalCLIRequest(id, operation: "ack", body: [
+            "binding": "binding", "id": string(command["id"]), "result": ["turn": ["id": "run"]]
+        ])
+        let outcome = try await send.value
+        XCTAssertEqual(outcome, "sent")
+        await eventually("first entry") { host.view.quickChatDiscussion.first?.body == "First" }
+        XCTAssertEqual(c.view.quickChats.map(\.id), [id])
+        XCTAssertEqual(c.state.quickChatDiscussion?.sessionID, id)
+        service.workspaceFeed.quickChatState = summary
+        service.workspaceFeed.batch()
+        await eventually("live summary") { await host.client.quickChats.first?.total == 1 }
+        await host.save()
+        let cached = RemoteHost(config: config, cacheDirectory: root, baseSettings: { Settings() }, connector: link.connector(service))
+        let saved = await cached.client.snapshot()
+        XCTAssertEqual(saved.quickChats?.first?.total, 1)
+        XCTAssertEqual(cached.view.quickChat?.id, id)
+        XCTAssertFalse(cached.view.canStartQuickChat)
+        await phone.disconnect()
+    }
+
+    func testProjectArchiveEditsPropagateThroughWorkspaceChanges() async throws {
+        let s = try fixture(), link = Link()
+        let host = remote(s, link)
+        host.start()
+        defer { host.stop() }
+        await eventually("connected") { host.link == .connected && host.view.activeProjects.count == 1 }
+        let project = try XCTUnwrap(s.c.projects.first)
+        let file = URL(fileURLWithPath: project.path).appendingPathComponent("PROJECT.md")
+        try "---\nstatus: done\n---\n".write(to: file, atomically: true, encoding: .utf8)
+        await s.c.discoverProjectsAsync()
+        await eventually("archived project reaches remote picker") { host.view.archivedCatalogProjects.map(\.id) == [project.id] }
+        XCTAssertTrue(host.view.activeProjects.isEmpty)
+        try s.c.setProjectArchived(project.id, archived: false)
+        await eventually("unarchive reaches remote picker") { host.view.activeProjects.map(\.id) == [project.id] }
+    }
+
     func testQuickChatRoundTripOnRemoteAndPhone() async throws {
         let s = try fixture(), link = Link()
         let c = s.c, host = remote(s, link, cache: s.root)
@@ -105,6 +207,8 @@ import Combine
         XCTAssertEqual(entries.map(\.body), ["Second", "Reply Second"])
         try await host.closeQuickChatConversation(second)
         await eventually("closed") { host.view.quickChats.count == 1 }
+        let remaining = await host.client.quickChats
+        XCTAssertEqual(remaining.map(\.sessionID), [first])
         do {
             _ = try await phone.sendQuickChat(.init(text: "lost", requestID: UUID().uuidString, conversationID: second))
             XCTFail("closed target accepted")

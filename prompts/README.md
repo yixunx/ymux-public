@@ -86,6 +86,7 @@ Which tools the conversation has. They're on for Claude Code, Pi and new Codex c
 | `delete_reviews` | `ymux_delete_reviews` |
 | `reopen_goal` | `ymux_reopen_goal` |
 | `forward_message` | `ymux_forward_message` |
+| `app_action` | `ymux_app_action` (goal manager only) |
 | `schedule_tools` | the scheduled goal tools (managers) |
 | `remote_host_tools` | the remote host tools (managers) |
 | `project_archive_tools` | `ymux_set_project_archived` (managers) |

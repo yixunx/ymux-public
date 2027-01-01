@@ -79,6 +79,9 @@ import Combine
         switch event {
         case .reviewsDeleted: break
         case .connected:
+            // The archived lead is still the selected finished goal's history.
+            if let id = selectedGoalID, let goal = model.view.goal(id), goal.status == "done",
+               let selected, model.view.displayedLead(goal)?.id == selected.id { return }
             if selected == nil || selected?.archived == true { selectedID = model.view.topManager?.id ?? model.view.state.sessions.first(where: { !$0.archived })?.id }
         case .sessionCreated(let id, let select):
             if select { selectedID = id }

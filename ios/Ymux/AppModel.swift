@@ -50,6 +50,7 @@ import YmuxProtocol
     private var startingChoiceReplies: Set<ActionReplyTarget> = []
     /// The Mac's sidebar groups in order (feature `goal.groups`, #373); nil from an older Mac.
     private(set) var groups: [HostAPI.GoalGroupInfo]?
+    private(set) var usageLimits: HostAPI.UsageLimits?
     private(set) var details: [String: HostAPI.GoalDetail] = [:]
     private(set) var discussions: [String: HostClient.Discussion] = [:]
     private(set) var queue: [HostClient.Command] = []
@@ -163,6 +164,7 @@ import YmuxProtocol
         // A proposal adds a request linking its card and a decision removes it: read the triggers again.
         let marks = HostAPI.triggerRequests(sorted.flatMap(\.humanActions))
         if marks != triggerMarks, connected { triggerMarks = marks; Task { await loadTriggers() } }
+        if s.usageLimits != usageLimits { usageLimits = s.usageLimits }
         if s.groups != groups { groups = s.groups }
         if s.details != details { details = s.details }
         if s.discussions != discussions { discussions = s.discussions }
@@ -214,7 +216,7 @@ import YmuxProtocol
         if previousHost != new.hostID {
             let old = client; Task { await old.disconnect() }
             client = HostClient(); watchClient(); images.clear()
-            goals = []; goalMentions = GoalMentionIndex(); groups = nil; details = [:]; discussions = [:]; queue = []; outcomes = [:]; sent = [:]; updatedAt = nil; hostName = new.name
+            goals = []; goalMentions = GoalMentionIndex(); groups = nil; usageLimits = nil; details = [:]; discussions = [:]; queue = []; outcomes = [:]; sent = [:]; updatedAt = nil; hostName = new.name
             scheduledGoals = nil; scheduleRuns = [:]; features = []; knowsFeatures = false; managers = []; manager = nil; managerThread = nil; quickChats = []; quickChatThread = nil
             restart = nil; macVersion = nil; inlineAppWrites = [:]; triggers = nil; triggerMarks = nil
         }
@@ -225,7 +227,7 @@ import YmuxProtocol
         let old = client; Task { await old.disconnect() }
         keychain.delete(); store.delete(); images.clear()
         pairing = nil; client = HostClient(); watchClient()
-        goals = []; goalMentions = GoalMentionIndex(); groups = nil; details = [:]; discussions = [:]; queue = []; outcomes = [:]; sent = [:]; updatedAt = nil; hostName = nil
+        goals = []; goalMentions = GoalMentionIndex(); groups = nil; usageLimits = nil; details = [:]; discussions = [:]; queue = []; outcomes = [:]; sent = [:]; updatedAt = nil; hostName = nil
         scheduledGoals = nil; scheduleRuns = [:]; features = []; knowsFeatures = false; managers = []; manager = nil; managerThread = nil; quickChats = []; quickChatThread = nil
         restart = nil; macVersion = nil; restartWatch?.cancel(); inlineAppWrites = [:]; triggers = nil; triggerMarks = nil
         connection = .unpaired
@@ -294,6 +296,8 @@ import YmuxProtocol
             retry = nil; connect()
         }
     }
+
+    func refreshUsageLimits() async throws { try await client.refreshUsageLimits() }
 
     func refresh() async {
         if connection == .connected { try? await client.refresh() } else { retryDelay = 2; connect() }

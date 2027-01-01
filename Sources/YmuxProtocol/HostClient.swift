@@ -154,7 +154,8 @@ public actor HostClient {
         public var workspace: HostAPI.Workspace?
         /// The host's scheduled goals as last read; nil until read (and in a cache saved before them).
         public var scheduledGoals: [HostAPI.ScheduledGoal]?
-        /// The goal manager and its discussion as last read; nil until read.
+        /// Open quick chats. On v2, the workspace supplies the list and the
+        /// per-session entries. Only the phone loads a selected thread here.
         public var quickChats: [HostAPI.ManagerState]?
         public var quickChatThread: ManagerThread?
         public var managers: [HostAPI.ManagerState]?
@@ -162,6 +163,7 @@ public actor HostClient {
         public var managerThread: ManagerThread?
         /// The Mac's sidebar groups (feature `goal.groups`, #373); nil from an older host, and in a cache saved before them.
         public var groups: [HostAPI.GoalGroupInfo]?
+        public var usageLimits: HostAPI.UsageLimits?
         public init(hello: HostAPI.HelloResult?, goals: [String: HostAPI.GoalSummary], details: [String: HostAPI.GoalDetail], discussions: [String: Discussion],
                     watched: [String], queue: [Command], outcomes: [String: Outcome], updatedAt: Date?, projects: [HostAPI.Project], models: [HostAPI.Model], workspace: HostAPI.Workspace? = nil,
                     scheduledGoals: [HostAPI.ScheduledGoal]? = nil, manager: HostAPI.ManagerState? = nil, managerThread: ManagerThread? = nil, managers: [HostAPI.ManagerState]? = nil, groups: [HostAPI.GoalGroupInfo]? = nil) {
@@ -176,6 +178,8 @@ public actor HostClient {
     public private(set) var goals: [String: HostAPI.GoalSummary] = [:]
     /// Version 1: the Mac's sidebar groups in order (feature `goal.groups`, #373); nil from an older host.
     public private(set) var groups: [HostAPI.GoalGroupInfo]?
+    /// Version 1. Version 2 reports these on the workspace itself.
+    public private(set) var usageLimits: HostAPI.UsageLimits?
     public private(set) var details: [String: HostAPI.GoalDetail] = [:]
     public private(set) var discussions: [String: Discussion] = [:]
     public private(set) var projects: [HostAPI.Project] = []
@@ -244,6 +248,7 @@ public actor HostClient {
         scheduledGoals = snapshot.scheduledGoals; manager = snapshot.manager; managerThread = snapshot.managerThread
         quickChats = snapshot.quickChats ?? []; quickChatThread = snapshot.quickChatThread
         groups = snapshot.groups
+        usageLimits = snapshot.usageLimits
         managers = snapshot.managers ?? snapshot.manager.map { [$0] } ?? []
     }
 
@@ -251,6 +256,7 @@ public actor HostClient {
         var result = Snapshot(hello: hello, goals: goals, details: details, discussions: discussions, watched: watched, queue: queue,
                  outcomes: outcomes, updatedAt: updatedAt, projects: projects, models: models, workspace: workspace, scheduledGoals: scheduledGoals,
                  manager: manager, managerThread: managerThread, managers: managers, groups: groups)
+        result.usageLimits = usageLimits
         result.quickChats = quickChats
         result.quickChatThread = quickChatThread
         return result
@@ -343,7 +349,7 @@ public actor HostClient {
         connection.close(); closed(connection)
     }
     /// Forgets a different host's cache (a new pairing).
-    private func reset() { goals = [:]; details = [:]; discussions = [:]; watched = []; revision = 0; workspace = nil; scheduledGoals = nil; manager = nil; managers = []; quickChats = []; quickChatThread = nil; pendingChatSelection = nil; quickChatLoad += 1; managerLoad += 1; managerThread = nil }
+    private func reset() { goals = [:]; details = [:]; discussions = [:]; watched = []; revision = 0; usageLimits = nil; workspace = nil; scheduledGoals = nil; manager = nil; managers = []; quickChats = []; quickChatThread = nil; pendingChatSelection = nil; quickChatLoad += 1; managerLoad += 1; managerThread = nil }
 
     /// Opens a goal: caches its detail and newest discussion page, and keeps them current.
     public func watch(_ goalID: String) async throws {
@@ -639,6 +645,15 @@ public actor HostClient {
         return result.warnings ?? []
     }
 
+    /// Neither operation is queued. Results arrive through the normal revision stream.
+    public func refreshUsageLimits() async throws {
+        let _: HostAPI.CommandResult = try await call(.usageLimitsRefresh, Empty())
+    }
+
+    public func setUsageLimits(_ enabled: Bool) async throws {
+        let _: HostAPI.CommandResult = try await call(.settingsSetUsageLimits, HostAPI.UsageSetting(enabled: enabled))
+    }
+
     // MARK: Requests
 
     struct Empty: Codable, Sendable {}
@@ -708,6 +723,9 @@ public actor HostClient {
         case .workspaceChanged:
             guard let change = try? decoder.decode(HostEventEnvelope<HostAPI.WorkspaceChanged>.self, from: data).params else { return }
             workspace?.merge(change)
+            if !change.sessions.isEmpty || !change.removedSessions.isEmpty {
+                quickChats = workspace?.sessions.compactMap(\.quickChatState) ?? []
+            }
         case .goalsChanged:
             guard let change = try? decoder.decode(HostEventEnvelope<HostAPI.GoalsChanged>.self, from: data).params else { return }
             for goal in change.changed {
@@ -715,6 +733,8 @@ public actor HostClient {
                 if details[goal.id] != nil { details[goal.id]?.summary = goal }
             }
             for id in change.removed { goals[id] = nil }
+            if change.usageLimitsCleared == true { usageLimits = nil }
+            else if let v = change.usageLimits { usageLimits = v }
             if let changed = change.groups { groups = changed }
         case .discussionAppended:
             guard let appended = try? decoder.decode(HostEventEnvelope<HostAPI.DiscussionAppended>.self, from: data).params else { return }
@@ -799,6 +819,7 @@ public actor HostClient {
             if protocolVersion >= 2 {
                 let fetched: HostAPI.Workspace = try await call(.workspaceGet, Empty())
                 workspace = fetched
+                quickChats = fetched.sessions.compactMap(\.quickChatState)
                 let ids = Set(fetched.goals.map(\.id))
                 for goalID in Array(discussions.keys) where !ids.contains(goalID) { discussions[goalID] = nil }
                 for goalID in watched.suffix(Self.refetchedDiscussions) where ids.contains(goalID) { try? await refresh(goalID) }
@@ -807,6 +828,7 @@ public actor HostClient {
                 let list: HostAPI.GoalsList = try await call(.goalsList, Empty())
                 goals = Dictionary(uniqueKeysWithValues: list.goals.map { ($0.id, $0) })
                 groups = list.groups
+                usageLimits = list.usageLimits
                 for goalID in watched.suffix(Self.refetchedDiscussions) where goals[goalID] != nil || details[goalID] != nil {
                     try? await refresh(goalID)
                 }

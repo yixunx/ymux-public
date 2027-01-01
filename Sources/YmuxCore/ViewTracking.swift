@@ -29,7 +29,7 @@ public final class ViewTracking {
     /// A field of `WorkspaceView`: its state's fields, its live status, and `.host` for reads of the host itself.
     public enum Field: Int, CaseIterable {
         case settings, sessions, goals, goalOrder, goalGroups, goalPinnedSessionIDs, scheduledGoals, managerDiscussion, quickChatDiscussion
-        case projectIcons, archivedProjects, supervisorUpdates, workspaceBindings
+        case projectIcons, supervisorUpdates, workspaceBindings
         case projects, attention, waitingSessionIDs, claudeBackgroundTasks, claudeStartingTurns, claudeStartProblems, restartingAgents, claudeReady
         case claudeNotConnected, reconnectAttempts, restoringSessionIDs, wakingSessionIDs, lostConversationIDs, embeddedAttachments
         case connection, connectionDetail, sessionRestoration, hostDraining, drainingSince, drainTurns, restoreFailures, busy, updateRetry
@@ -367,7 +367,6 @@ public final class ViewTracking {
         case .managerDiscussion: return s._managerDiscussion != t._managerDiscussion || s._additionalManagerDiscussions != t._additionalManagerDiscussions
         case .quickChatDiscussion: return s._quickChatDiscussion != t._quickChatDiscussion || s._additionalQuickChatDiscussions != t._additionalQuickChatDiscussions
         case .projectIcons: return s._projectIcons != t._projectIcons
-        case .archivedProjects: return s._archivedProjects != t._archivedProjects
         case .supervisorUpdates: return s._supervisorUpdates != t._supervisorUpdates
         case .workspaceBindings: return s._workspaceBindings != t._workspaceBindings
         default: return true

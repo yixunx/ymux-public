@@ -105,6 +105,9 @@ extension Probe {
                 case "/rename-group":
                     guard let group = c.goalGroups.first(where: { $0.name == query["from"] }) else { return "no group" }
                     return (try? c.renameGoalGroup(group.id, to: query["to"] ?? "")) != nil ? "renamed" : "failed"
+                case "/usage-limits":
+                    if let on = query["on"] { c.setUsageLimits(on == "1") }
+                    return c.usageLimits?.minimum.map(String.init) ?? "off"
                 case "/pi":
                     let pi = [ModelCapability(provider: .pi, model: "google/gemini-fixture", name: "Gemini", efforts: ["low", "high"], defaultEffort: "low", isDefault: false),
                               ModelCapability(provider: .pi, model: "moonshotai/kimi-fixture", name: "Kimi", efforts: ["off", "low"], defaultEffort: "off", isDefault: false)]
@@ -217,6 +220,8 @@ extension Probe {
         let archivedProject = root.appendingPathComponent("projects/Tax return 2024")
         try FileManager.default.createDirectory(at: archivedProject, withIntermediateDirectories: true)
         let c = try Coordinator(directory: root.appendingPathComponent("data"))
+        let samples = FixtureUsage()
+        c.usageProbeOverride = { await samples.windows($0) }
         if let hostID { try hostID.write(to: c.directory.appendingPathComponent("host-id"), atomically: true, encoding: .utf8) }
         c.state.settings.projectRoot = project.deletingLastPathComponent().path
         c.state.settings.executable = root.appendingPathComponent("offline-fixture-no-codex").path
@@ -406,5 +411,25 @@ final class FixtureControl: @unchecked Sendable {
             }
         }
         listener.start(queue: queue)
+    }
+}
+
+/// Only the fixture runs these synthetic probes. The second Codex reading
+/// makes an actual refresh round trip observable from the phone.
+private actor FixtureUsage {
+    var reads = 0
+    func windows(_ provider: AgentProvider) -> [HostAPI.UsageLimits.Window] {
+        func pair(_ session: Int, _ week: Int, group: String? = nil) -> [HostAPI.UsageLimits.Window] {
+            [.init(group: group, label: "5h", remainingPercent: session, resetsAt: Date().addingTimeInterval(7200)),
+             .init(group: group, label: "Weekly", remainingPercent: week, resetsAt: Date().addingTimeInterval(190800))]
+        }
+        switch provider {
+        case .codex:
+            reads += 1
+            return pair(reads == 1 ? 18 : 14, 62)
+        case .claude: return pair(76, 45)
+        case .agy: return pair(58, 84, group: "Gemini Models") + pair(38, 52, group: "Claude and GPT models")
+        case .pi: return []
+        }
     }
 }

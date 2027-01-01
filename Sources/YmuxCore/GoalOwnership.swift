@@ -63,6 +63,7 @@ public enum GoalWorkState: String, CaseIterable {
         goal.automaticOwner = true; goal.originManagerID = origin?.originManagerID.flatMap { view.goalManager($0)?.id } ?? topManager?.id; goal.requiresHumanCompletion = true
         if background {
             goal.background = true
+            goal.freshLead = state.settings.backgroundFreshLeadDefault
             goal.freshLeadThreshold = state.settings.newBackgroundGoalThreshold
         }
         if workState == .human { goal.humanActions = [LedgerMarkdown.linkingLocalPaths(humanAction.trimmingCharacters(in: .whitespacesAndNewlines))].filter { !$0.isEmpty } }
@@ -81,9 +82,8 @@ public enum GoalWorkState: String, CaseIterable {
             appendGoalLedgerEvent(origin.id, body: "Opened side goal \(goal.discussionLink).", bySystem: true)
             appendGoalLedgerEvent(goal.id, body: "Spun off from \(origin.discussionLink).", bySystem: true)
         }
-        unarchiveProjects(projects)
         if workState == .agent { queueGoalReview(goal.id, reason: "New user goal: read its description and discussion, then begin the authorized work" + (goal.newProjectRequested == true ? ". The user asked for a new project: create one for this goal (new_project_requested)" : "")) }
-        do { try persist("goal.created_by_user") } catch { state = before; storedNewGoalDraft = previousDraft; throw error }
+        do { try persist("goal.created_by_user", unarchiving: projects) } catch { state = before; storedNewGoalDraft = previousDraft; throw error }
         if let consumingDraft { consumedNewGoalDraftIDs.insert(consumingDraft.id); if state.recoveredNewGoalDrafts?[consumingDraft.id] == nil { try? FileManager.default.removeItem(at: newGoalDraftDirectory(consumingDraft)) } }
         scheduleGoalWork(goal.id)
         // A side goal goes in its source's sidebar group (#373).
@@ -124,11 +124,12 @@ public enum GoalWorkState: String, CaseIterable {
     /// Reuse only the bound generation in its current project. Test for an idle
     /// handover before the resume review or follow-up itself makes the lead busy.
     func restoreLeadOnReopen(_ i: Int, now: Date) {
-        guard let goal = state.goals?[i], goal.automaticOwner == true else { return }
+        guard let goal = state.goals?[i] else { return }
         if let j = state.sessions.firstIndex(where: { $0.id == goal.managerID && $0.archived && !$0.isHistoryOnly }) {
             var candidate = state.sessions[j]
             candidate.archived = false
             if isGoalOwner(candidate, of: goal) {
+                candidate.goalArchiveRevision = nil
                 candidate.revision += 1
                 state.sessions[j] = candidate
             }
@@ -140,13 +141,21 @@ public enum GoalWorkState: String, CaseIterable {
 
     /// New goals and user replies enqueue work on the same main actor immediately.
     /// The periodic pass only repairs missed wakeups/reconnection, without model polling.
-    func scheduleGoalWork(_ id: String) {
+    func scheduleGoalWork(_ id: String, reopening: Bool = false) {
         guard goalWorkTasks[id] == nil else { goalWorkNeedsPass.insert(id); return }
         goalWorkTasks[id] = Task { [weak self] in
             guard let self else { return }
             defer { self.goalWorkTasks[id] = nil; self.goalWorkNeedsPass.remove(id) }
             repeat {
                 do {
+                    // Launch skips finished goals. If activity is still Unknown,
+                    // reconcile with the provider before sending the resume review.
+                    if reopening, let goal = self.view.goal(id), self.goalIsEffectivelyActive(goal),
+                       let owner = self.goalOwner(goal), owner.activity == "Unknown", owner.activeTurn == nil,
+                       !self.inFlight.contains(owner.id), !self.restoringSessionIDs.contains(owner.id),
+                       self.canStartWork(provider: owner.provider) {
+                        try await self.restoreIfNeeded(owner.id)
+                    }
                     try await self.ensureGoalOwner(id)
                     guard !Task.isCancelled else { return }
                     try await self.deliverGoalFeedback(id)
@@ -309,7 +318,9 @@ public enum GoalWorkState: String, CaseIterable {
             (s.provider.terminalHosted && !claudeReady.contains(s.id) && !embeddedAttachments.contains(s.id))
             || (s.provider == .agy && agyACPSessions[s.id] == nil)
         )
-        let idle = s.activity == "Idle" || disconnectedNonCodex
+        // A closed goal may have had a replacement pending at restart. Its
+        // archived thread isn't restored, so it won't receive another Idle event.
+        let idle = s.activity == "Idle" || disconnectedNonCodex || (s.archived && s.activity == "Unknown")
         return idle && s.activeTurn == nil && !hasBackgroundWork(s) && !inFlight.contains(s.id) && !isHeldUp(s.id)
             && !externalTerminalIsOpen(s.id) && s.terminalPID == nil
     }
@@ -432,14 +443,22 @@ extension WorkspaceView {
         guard let session = session(goal.managerID), isGoalOwner(session, of: goal) else { return nil }
         return session
     }
+    /// The last lead remains visible on its finished goal. It has no live
+    /// ownership or dispatch rights until Reopen restores its binding.
+    func displayedLead(_ goal: Goal) -> Session? {
+        if goal.status == "done", let lead = session(goal.managerID), lead.coordinatorGoalID == goal.id,
+           !lead.isHistoryOnly, lead.coordinatorGeneration == goal.coordinatorGeneration { return lead }
+        return goalOwner(goal)
+    }
     public func goalCanvasSessions(_ id: String, includeArchived: Bool = false) -> [Session] {
         guard let goal = indexedGoal(id) else { return [] }
         let positions = caches.sessionPositions(state.sessions)
+        let finishedLead = goal.status == "done" ? displayedLead(goal)?.id : nil
         var seen = Set<String>()
         var matched: [(Int, Session)] = []
         for member in goalFamily(goal) {
             for session in goalAssociatedSessions(member) {
-                guard (includeArchived || !session.archived), seen.insert(session.id).inserted else { continue }
+                guard (includeArchived || !session.archived || session.id == finishedLead), seen.insert(session.id).inserted else { continue }
                 matched.append((positions[session.id] ?? Int.max, session))
             }
         }

@@ -423,7 +423,7 @@ extension Coordinator {
         if body["starting"] as? Bool == true { noteClaudeTurnStarting(id) }
         switch operation {
         case "ready":
-            if session.provider == .pi, string(body["threadId"]) != session.threadID,
+            if session.provider == .pi, !session.isHibernated, string(body["threadId"]) != session.threadID,
                ["new", "resume", "fork"].contains(string(body["reason"])), !string(body["threadId"]).isEmpty {
                 followClaudeThread(index, to: string(body["threadId"]))
                 state.sessions[index].piSessionFile = nil
@@ -1023,7 +1023,7 @@ extension Coordinator {
             if let session = state.sessions.first(where: { $0.id == id }), session.activeTurn == nil, session.activity == "Idle" { return }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        throw YmuxError.message("Interruption is not confirmed. Reconcile this session before changing its model.")
+        throw YmuxError.message("Interruption is not confirmed. Reconcile this session before continuing.")
     }
 }
 

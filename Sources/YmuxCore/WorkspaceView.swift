@@ -35,7 +35,6 @@ public struct WorkspaceView {
         let _additionalQuickChatDiscussions: [String: ManagerDiscussion]?
         let _quickChatDiscussion: ManagerDiscussion?
         let _projectIcons: [String: String]?
-        let _archivedProjects: [String: Date]?
         let _supervisorUpdates: [SupervisorUpdate]?
         let _workspaceBindings: [String: [String]]
         /// The host's tracking; nil for a view no body draws (tests, the host's own work).
@@ -46,7 +45,7 @@ public struct WorkspaceView {
             _additionalManagerDiscussions = snapshot.additionalManagerDiscussions
             _additionalQuickChatDiscussions = snapshot.additionalQuickChatDiscussions
             _managerDiscussion = snapshot.managerDiscussion; _quickChatDiscussion = snapshot.quickChatDiscussion
-            _projectIcons = snapshot.projectIcons; _archivedProjects = snapshot.archivedProjects; _supervisorUpdates = snapshot.supervisorUpdates; _workspaceBindings = snapshot.workspaceBindings
+            _projectIcons = snapshot.projectIcons; _supervisorUpdates = snapshot.supervisorUpdates; _workspaceBindings = snapshot.workspaceBindings
             self.tracking = tracking
         }
         @inline(__always) func track(_ field: ViewTracking.Field) { tracking?.access(field, self) }
@@ -62,7 +61,6 @@ public struct WorkspaceView {
         var additionalQuickChatDiscussions: [String: ManagerDiscussion]? { track(.quickChatDiscussion); return _additionalQuickChatDiscussions }
         public var quickChatDiscussion: ManagerDiscussion? { track(.quickChatDiscussion); return _quickChatDiscussion }
         public var projectIcons: [String: String]? { track(.projectIcons); return _projectIcons }
-        public var archivedProjects: [String: Date]? { track(.archivedProjects); return _archivedProjects }
         public var supervisorUpdates: [SupervisorUpdate]? { track(.supervisorUpdates); return _supervisorUpdates }
         public var workspaceBindings: [String: [String]] { track(.workspaceBindings); return _workspaceBindings }
     }
@@ -276,7 +274,7 @@ public struct WorkspaceView {
         case .codex: return canStartWork
         case .claude: return !busy && host.claudeInstalled
         case .agy: return !busy && host.agyProblem == nil
-        case .pi: return !isRemote && !busy && host.piInstalled
+        case .pi: return !busy && host.piInstalled
         }
     }
     /// Whether a new agent on the default model can start now.
@@ -290,10 +288,11 @@ public struct WorkspaceView {
     }
     /// Whether Quick chat can start or take messages now: uses its existing session's
     /// provider, else its remembered model, else the app default.
-    public var canStartQuickChat: Bool {
-        if let chat = quickChat { return canStartWork(provider: chat.provider) }
+    public var canStartQuickChat: Bool { canStartWork(provider: quickChatProvider) }
+    package var quickChatProvider: AgentProvider {
+        if let chat = quickChat { return chat.provider }
         let remembered = state.settings.quickChatModel.flatMap { availableModelChoices.contains($0) ? $0 : nil }
-        return canStartWork(provider: (remembered ?? defaultModelChoice)?.provider ?? .codex)
+        return (remembered ?? defaultModelChoice)?.provider ?? .codex
     }
     /// Whether a new side chat can start now, using its remembered model else the app default.
     public var canStartSideChat: Bool {

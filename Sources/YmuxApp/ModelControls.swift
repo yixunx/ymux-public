@@ -88,16 +88,20 @@ struct ModelSettings: View {
                 }
             } header: { Text("Default").id("defaultModel") }
             Section {
-                ProviderSwitcher(selection: $selection.modelProvider, count: { all[$0]?.count ?? 0 })
-                if provider.canUsePanel {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Picker("New \(provider.title) agents open in", selection: Binding(get: { model.view.state.settings.opensInPanel(provider) }, set: { model.state.settings.setOpensInPanel(provider, $0); model.saveUI() })) {
-                            Text("Terminal").tag(false); Text("Chat UI").tag(true)
-                        }.pickerStyle(.segmented).fixedSize().accessibilityIdentifier("panel-default-" + provider.rawValue)
-                        Text("Chat UI shows the conversation in the agent panel\(provider == .codex ? "" : " without starting \(provider.title)’s terminal"). Switch views from the agent’s ••• menu.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }.id("agentInterface")
+                Toggle("Show usage limits", isOn: Binding(get: { model.state.settings.showUsageLimits == true },
+                                                         set: { model.setUsageLimits($0) }))
+                    .accessibilityIdentifier("show-usage-limits")
+                ForEach(model.remoteHosts?() ?? [], id: \.config.id) { host in
+                    RemoteUsageSetting(host: host, status: host.status)
                 }
+            } header: { Text("Usage").id("usageLimits") } footer: {
+                Text("Check Codex, Claude Code and Antigravity every 15 minutes on each selected host. Show remaining limits in the sidebar, on paired phones and to agents choosing models.")
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section {
+                ProviderSwitcher(selection: $selection.modelProvider, count: { all[$0]?.count ?? 0 })
+                panelDefault
                 HStack(spacing: 8) {
                     HStack(spacing: 5) {
                         Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary).accessibilityHidden(true)
@@ -125,7 +129,7 @@ struct ModelSettings: View {
                     }.font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }
             } header: { Text("Allowed models and efforts").id("allowedModels") } footer: {
-                SettingsNote(provider == .agy ? "Antigravity connects directly over ACP with per-session tools and native approval prompts. Enable models or efforts explicitly. Host-only choices apply to the named host." : "Enabled combinations are offered to you and to goal owners and managers when they create sessions. Existing sessions keep their choice.")
+                allowedModelsFooter
             }
             if rows.isEmpty {
                 Section { Text(emptyText(provider, filtered: all[provider]?.isEmpty == false)).foregroundStyle(.secondary) }
@@ -144,6 +148,31 @@ struct ModelSettings: View {
         }.formStyle(.grouped)
         .onReceive(Publishers.MergeMany((model.remoteHosts?() ?? []).map(\.modelCatalogChanges))) { remoteCatalogRevision += 1 }
     }
+
+    @ViewBuilder var panelDefault: some View {
+        let provider = selection.modelProvider
+        if provider.canUsePanel {
+            VStack(alignment: .leading, spacing: 4) {
+                let label = "New \(provider.title) agents open in"
+                HStack {
+                    Text(label).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Picker(label, selection: Binding(get: { model.view.state.settings.opensInPanel(provider) }, set: { model.state.settings.setOpensInPanel(provider, $0); model.saveUI() })) {
+                        Text("Terminal").tag(false); Text("Chat UI").tag(true)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .accessibilityIdentifier("panel-default-" + provider.rawValue)
+                }
+                Text("Switch views from the agent’s ••• menu.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.id("agentInterface")
+        }
+    }
+
+    var allowedModelsFooter: SettingsNote {
+        SettingsNote("Enabled combinations are offered to you and to goal owners and managers when they create sessions. Existing sessions keep their choice.")
+    }
+
     private func emptyText(_ provider: AgentProvider, filtered: Bool) -> String {
         if filtered { return "No \(provider.title) models match “\(filter)”." }
         if provider == .agy { return model.view.host.agyProblem ?? "Refresh capabilities to load Antigravity models. If signed out, run agy login in a terminal." }

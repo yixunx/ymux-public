@@ -194,7 +194,7 @@ struct ClaudeQuiesce: Equatable {
     // MARK: Background work and schedules
 
     func claudeSessionWork(_ id: String, now: Date = Date()) -> ClaudeSessionWork {
-        guard let session = state.sessions.first(where: { $0.id == id }), session.provider == .claude else { return .unknown(["not a Claude session"]) }
+        guard let session = view.indexedSession(id), session.provider == .claude else { return .unknown(["not a Claude session"]) }
         guard claudeReady.contains(id), now.timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10 else { return .unknown(["not connected"]) }
         guard let report = claudeWorkReports[id], report.threadID == session.threadID else { return .unknown(["no report from its plugin"]) }
         let items = (claudeBackgroundTasks[id] ?? []) + report.schedules.map { ($0.isWakeup ? "scheduled wakeup: " : "scheduled prompt: ") + SessionPreview.text($0.prompt) }

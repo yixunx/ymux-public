@@ -191,7 +191,7 @@ struct AdvancedSettings: View {
                 Toggle("Hibernate idle agents", isOn: Binding(get: { view.state.settings.hibernatesIdleAgents }, set: { model.state.settings.hibernateIdleAgents = $0; model.saveUI() }))
                     .accessibilityIdentifier("hibernateIdleAgents")
             } header: { Text("Memory").id("memory") } footer: {
-                SettingsNote("Ends the process of a Claude Code or Antigravity agent that has been idle for 15 minutes while its goal waits for a check or for you, or runs in the background. It resumes with its conversation when there's work, when you reply, or when you choose Resume.")
+                SettingsNote("After 15 minutes of inactivity, ymux stops idle Claude Code, Antigravity and Pi processes and unloads idle Codex threads and their MCP servers. Agents resume the same conversation when you reply, when new work arrives or when you choose Resume.")
             }
             AgyApprovalRulesSettings(model: model)
         }.formStyle(.grouped)

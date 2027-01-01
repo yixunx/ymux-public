@@ -23,8 +23,9 @@ import Foundation
             throw YmuxError.message("This coordinator assignment is stale or its goal is snoozed/done; reconcile before dispatch")
         }
     }
-    static let managerOnlyTools: Set<String> = ["ymux_start_manager", "ymux_assign_manager", "ymux_delegate_goal", "ymux_replace_goal_owner", "ymux_set_goal_parent", "ymux_reorder_goals", "ymux_set_project_archived"]
+    static let managerOnlyTools: Set<String> = [appActionToolName, "ymux_start_manager", "ymux_assign_manager", "ymux_delegate_goal", "ymux_replace_goal_owner", "ymux_set_goal_parent", "ymux_reorder_goals", "ymux_set_project_archived"]
     func validateCoordinatorTool(_ manager: Session, name: String, args: Object) throws {
+        if name == Self.appActionToolName, !manager.isGoalManager || manager.isStandalone { throw YmuxError.message(Self.appActionDenied) }
         // A forward is checked as the tool that would send its text (#442).
         if name == Self.forwardToolName {
             let goal = string(args["goal_id"])

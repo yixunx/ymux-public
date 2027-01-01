@@ -846,6 +846,49 @@ public struct ToolOutputPresentation: Equatable, Sendable {
         }
     }
 
+    /// Computed once on the builder actor. Don't materialize a String for every line
+    /// of a growing log, or join them again on the UI thread.
+    public struct Preview: Equatable, Sendable {
+        public let text: String
+        public let hiddenLines: Int
+        public let tail: Bool
+        public let clipped: Bool
+
+        // Count line breaks without building an array proportional to the log.
+        // ICU's \R treats CRLF as one break, like Character.isNewline.
+        private static let lineBreak = try! NSRegularExpression(pattern: #"\R"#)
+
+        fileprivate init(_ output: String, tail: Bool) {
+            self.tail = tail
+            let range = NSRange(location: 0, length: output.utf16.count)
+            let count = Self.lineBreak.numberOfMatches(in: output, range: range) + 1
+            hiddenLines = count > 12 ? count - 10 : 0
+            if tail {
+                // Bound a single enormous line too, such as a JSON response.
+                var visible = output.suffix(4096)
+                var shortened = visible.startIndex != output.startIndex
+                if hiddenLines > 0 {
+                    let lines = visible.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                    if lines.count > 10 {
+                        visible = visible[lines[lines.count - 10].startIndex...]
+                        shortened = false
+                    }
+                }
+                clipped = shortened
+                text = String(visible)
+            } else {
+                clipped = false
+                if hiddenLines > 0 {
+                    let head = output.split(maxSplits: 10, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                    text = String(output[..<head[9].endIndex])
+                } else {
+                    text = output
+                }
+            }
+        }
+    }
+
+    public let preview: Preview?
     public let trimmedOutput: String?
     public let hasOutput: Bool
     public let collapsedBadge: String?
@@ -861,10 +904,15 @@ public struct ToolOutputPresentation: Equatable, Sendable {
         canOpenRemoteInVSCode: Bool = false,
         hasCompleteFullOutput: Bool = true
     ) {
-        let trimmed = item.output?.trimmingCharacters(in: .newlines)
+        let trimmed = item.output.map { text in
+            text.first?.isNewline == true || text.last?.isNewline == true
+                ? text.trimmingCharacters(in: .newlines) : text
+        }
         let nonEmptyOutput = (trimmed?.isEmpty == false) ? trimmed : nil
         self.trimmedOutput = nonEmptyOutput
+        self.preview = nonEmptyOutput.map { Preview($0, tail: item.toolStatus == .inProgress || item.toolStatus == .pending) }
 
+        let characterCount = nonEmptyOutput?.count ?? 0
         let filePath = (item.outputFile?.isEmpty == false) ? item.outputFile : nil
         let fileName = filePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "output.txt"
         let truncated = item.outputTruncated == true
@@ -932,7 +980,7 @@ public struct ToolOutputPresentation: Equatable, Sendable {
                 )
             }
         } else if truncated {
-            let shown = nonEmptyOutput?.count ?? 0
+            let shown = characterCount
             if let total = item.outputTotalChars, total > shown {
                 self.collapsedBadge = "truncated"
                 self.statusLabel = "\(Self.formatCount(shown)) / \(Self.formatCount(total)) chars"
@@ -989,9 +1037,9 @@ public struct ToolOutputPresentation: Equatable, Sendable {
                     copiesFullOutput: false
                 ) : nil
             }
-        } else if let nonEmptyOutput, nonEmptyOutput.count > 600 || nonEmptyOutput.split(separator: "\n", omittingEmptySubsequences: false).count > 12 {
+        } else if characterCount > 600 || (preview?.hiddenLines ?? 0) > 0 {
             self.collapsedBadge = nil
-            self.statusLabel = "\(Self.formatCount(nonEmptyOutput.count)) chars"
+            self.statusLabel = "\(Self.formatCount(characterCount)) chars"
             self.primaryAction = Action(
                 kind: .openPreviewInEditor,
                 label: "Open in editor",
@@ -1040,7 +1088,9 @@ public struct FeedWorkRow: Equatable, Identifiable, Sendable {
     public let diff: FeedDiff?
     public let argumentsLines: [String]
     public let outputPresentation: ToolOutputPresentation
-    public let outputLines: [String]
+    public var outputLines: [String] {
+        outputPresentation.trimmedOutput?.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) ?? []
+    }
     public let isFailed: Bool
     public let isInProgress: Bool
     public let isPending: Bool
@@ -1225,6 +1275,8 @@ public struct FeedBuildResult: Equatable, Sendable {
     public let totalRawMatchCount: Int
     public let autoExpandedGroupIDs: Set<String>
     public let autoExpandedRowIDs: Set<String>
+    /// Independent of filter matches so a hidden running row keeps its disclosure preference.
+    public let runningRowIDs: Set<String>
     public let hasInProgressToolInActiveTurn: Bool
     /// Number of earlier raw turns skipped during tail-windowed building (0 when full build or filtering).
     public let skippedEarlierTurnCount: Int
@@ -1401,7 +1453,6 @@ public final class FeedPresentationCache {
                 diff: nil,
                 argumentsLines: [],
                 outputPresentation: outPres,
-                outputLines: [],
                 isFailed: false,
                 isInProgress: false,
                 isPending: false,
@@ -1430,12 +1481,6 @@ public final class FeedPresentationCache {
                 canOpenRemoteInVSCode: canOpenRemoteInVSCode,
                 hasCompleteFullOutput: hasCompleteFullOutput
             )
-            let outputLines: [String]
-            if let trimmed = outPres.trimmedOutput {
-                outputLines = trimmed.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            } else {
-                outputLines = []
-            }
             let argumentsLines: [String]
             if let rawArgs = item.arguments?.trimmingCharacters(in: .newlines), !rawArgs.isEmpty {
                 argumentsLines = rawArgs.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -1443,7 +1488,8 @@ public final class FeedPresentationCache {
                 argumentsLines = []
             }
             let firstErrorLine: String? = status == .failed
-                ? outputLines.first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+                ? outPres.trimmedOutput?.split(whereSeparator: \.isNewline)
+                    .first(where: { !$0.allSatisfy(\.isWhitespace) }).map(String.init)
                 : nil
             row = FeedWorkRow(
                 id: item.id,
@@ -1459,7 +1505,6 @@ public final class FeedPresentationCache {
                 diff: diff,
                 argumentsLines: argumentsLines,
                 outputPresentation: outPres,
-                outputLines: outputLines,
                 isFailed: status == .failed,
                 isInProgress: status == .inProgress,
                 isPending: status == .pending,
@@ -1674,6 +1719,7 @@ public enum FeedPresentation {
         var totalRawMatches = 0
         var autoExpandedGroups = Set<String>()
         var autoExpandedRows = Set<String>()
+        var runningRowIDs = Set<String>()
         var hasInProgressToolInActiveTurn = false
 
         for slice in selectedTurnSlices {
@@ -1694,8 +1740,12 @@ public enum FeedPresentation {
                     )
                 }
 
-                if isTailOfActiveTurn && builtRows.contains(where: { !$0.isThought && ($0.isInProgress || $0.isPending) }) {
+                let activeLiveRows: [FeedWorkRow] = isTailOfActiveTurn
+                    ? builtRows.filter { !$0.isThought && ($0.isInProgress || $0.isPending) }
+                    : []
+                if !activeLiveRows.isEmpty {
                     hasInProgressToolInActiveTurn = true
+                    runningRowIDs = Set(activeLiveRows.lazy.filter(\.hasDetails).map(\.id))
                 }
 
                 let matchingRows: [FeedWorkRow]
@@ -1720,9 +1770,6 @@ public enum FeedPresentation {
                 let groupID = "group:" + runItems[0].id
                 let editRows = builtRows.filter { !$0.isThought && $0.diff != nil }
                 let surfaceEdits = editRows.count > 0 && editRows.count <= 3
-                let activeLiveRows: [FeedWorkRow] = isTailOfActiveTurn
-                    ? builtRows.filter { !$0.isThought && ($0.isInProgress || $0.isPending) }
-                    : []
 
                 var surfacedIDs: [String] = []
                 var surfacedSeen = Set<String>()
@@ -1863,6 +1910,7 @@ public enum FeedPresentation {
             totalRawMatchCount: isFiltering ? totalRawMatches : items.count,
             autoExpandedGroupIDs: autoExpandedGroups,
             autoExpandedRowIDs: autoExpandedRows,
+            runningRowIDs: runningRowIDs,
             hasInProgressToolInActiveTurn: hasInProgressToolInActiveTurn,
             skippedEarlierTurnCount: skippedEarlierTurnCount,
             skippedEarlierBlockCount: skippedEarlierBlockCount,

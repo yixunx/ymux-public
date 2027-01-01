@@ -224,9 +224,9 @@ import YmuxProtocol
         let lead = session(manager: true, goal: "g", model: claude)
         let worker = session(model: codex) { $0.parentID = lead.id }
         let restricted: Set<String> = ["ymux_start_manager", "ymux_assign_manager", "ymux_delegate_goal",
-                                       "ymux_replace_goal_owner", "ymux_set_goal_parent", "ymux_reorder_goals"]
+                                       "ymux_replace_goal_owner", "ymux_set_goal_parent", "ymux_reorder_goals", "ymux_app_action"]
         XCTAssertTrue(Set(names(front)).isSuperset(of: restricted))
-        XCTAssertEqual(Set(names(front)).subtracting(names(sub)), ["ymux_reorder_goals"])
+        XCTAssertEqual(Set(names(front)).subtracting(names(sub)), ["ymux_reorder_goals", "ymux_app_action"])
         XCTAssertTrue(restricted.isDisjoint(with: names(lead)))
         XCTAssertTrue(restricted.isDisjoint(with: names(lead, localTasks: true)))
         func fields(_ role: Session, _ name: String) throws -> Object {

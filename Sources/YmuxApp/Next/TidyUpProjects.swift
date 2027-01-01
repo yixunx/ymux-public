@@ -3,7 +3,7 @@ import YmuxCore
 
 /// Settings → General → Tidy Up Projects (#298): projects with no open goal and no activity for
 /// 30 days, to archive together, and the archived ones, to bring back. ymux suggests; only the
-/// user archives. Archiving changes nothing on disk.
+/// user archives. Archiving sets the status in PROJECT.md.
 struct TidyUpProjectsSheet: View {
     @ObservedObject var model: Coordinator
     @Environment(\.dismiss) private var dismiss
@@ -20,7 +20,7 @@ struct TidyUpProjectsSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Tidy Up Projects").font(.headline)
-                Text("Projects with no open goals and no activity in the last \(Self.idleDays) days. Archiving one leaves its folder, notes and goals as they are; ymux just stops offering it in New goal, quick chat and the goal manager's project list. Giving a goal work in it brings it back.")
+                Text("Projects with no open goals and no activity in the last \(Self.idleDays) days. Archiving sets the status in PROJECT.md to archived and keeps the folder in place. The project leaves New goal, quick chat and the goal manager's project list. Giving a goal work in it brings it back.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(20)
             Divider()
@@ -67,7 +67,10 @@ struct TidyUpProjectsSheet: View {
             }.padding(16)
         }
         .frame(width: 560, height: 520)
-        .onAppear(perform: reload)
+        .task {
+            await model.discoverProjectsAsync()
+            reload()
+        }
     }
 
     private func row(_ project: Project, detail: String) -> some View {

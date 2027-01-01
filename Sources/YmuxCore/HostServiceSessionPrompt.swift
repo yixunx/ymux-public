@@ -57,7 +57,7 @@ import YmuxProtocol
         }
         guard let goal = model.state.goals?.first(where: { $0.id == p.goalID }) else { throw HostAPI.Failure(.notFound, "No goal \(p.goalID)") }
         // Only the goal's own agents: not the goal manager, a quick chat or another goal's.
-        guard model.goalCanvasSessions(goal.id).contains(where: { $0.id == p.sessionID && !$0.isHistoryOnly }) else { throw HostAPI.Failure(.notFound, "That agent isn't one of this goal's") }
+        guard model.goalCanvasSessions(goal.id).contains(where: { $0.id == p.sessionID && !$0.archived && !$0.isHistoryOnly }) else { throw HostAPI.Failure(.notFound, "That agent isn't one of this goal's") }
         let model = self.model, session = p.sessionID, text = p.text, goalID = p.goalID
         let task = Task { @MainActor () throws -> HostAPI.CommandResult in
             let outcome = try await model.promptSession(session, text: text)

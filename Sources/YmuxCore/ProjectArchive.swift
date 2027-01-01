@@ -2,17 +2,17 @@ import Foundation
 import YmuxProtocol
 
 /// Archiving projects (#298). An archived project stays in the catalog and on disk: its folder,
-/// notes, `_ymux/goals` archives and links are untouched. ymux only leaves it out of the places
+/// goal archives and links stay in place. PROJECT.md records its status. ymux leaves it out of the places
 /// that offer projects for new work (New goal, quick chat, the other project pickers, the
 /// goal manager's `ymux_list_projects`), and the user brings it back with Unarchive or by giving
 /// a goal work in it. ymux never archives on its own; Settings → General's Tidy Up Projects lists
 /// candidates (`tidyUpCandidates`) for the user to choose from.
 
-/// What catalog discovery reads from a project's PROJECT.md: a bounded prefix, never on render,
-/// typing or a tool call.
+/// Catalog discovery reads PROJECT.md for the goal and archive flag. Rendering uses the catalog.
 struct ProjectNotes: Equatable {
     /// The "## Goal" section's text, whitespace collapsed; empty without one.
     var goal: String
+    var archived: Bool
     static let readLimit = 16_384
     /// The goal line `ymux_list_projects` returns is at most this many characters.
     static let goalLineLimit = 240
@@ -22,8 +22,15 @@ struct ProjectNotes: Equatable {
         guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
               let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
-        let text = (try? handle.read(upToCount: readLimit)).map { String(decoding: $0, as: UTF8.self) } ?? ""
-        return ProjectNotes(goal: goalSection(text))
+        var data = (try? handle.read(upToCount: readLimit)) ?? Data()
+        let text = String(decoding: data, as: UTF8.self)
+        var header = ProjectFrontmatter(text)
+        // A long YAML block can extend past the goal/icon preview. Grow only as needed.
+        while header.unterminated, let more = try? handle.read(upToCount: data.count), !more.isEmpty {
+            data.append(more)
+            header = ProjectFrontmatter(String(decoding: data, as: UTF8.self))
+        }
+        return ProjectNotes(goal: goalSection(text), archived: header.archived)
     }
     static func goalSection(_ text: String) -> String {
         var inGoal = false, lines: [String] = []
@@ -68,10 +75,10 @@ public struct ProjectActivity: Equatable, Sendable {
 }
 
 extension WorkspaceView {
-    public func isProjectArchived(_ id: String) -> Bool { state.archivedProjects?[id] != nil }
+    public func isProjectArchived(_ id: String) -> Bool { projects.first { $0.id == id }?.archived == true }
     /// The catalog without archived projects, in catalog order: what pickers offer.
-    public var activeProjects: [Project] { projects.filter { !isProjectArchived($0.id) } }
-    public var archivedCatalogProjects: [Project] { projects.filter { isProjectArchived($0.id) } }
+    public var activeProjects: [Project] { projects.filter { $0.archived != true } }
+    public var archivedCatalogProjects: [Project] { projects.filter { $0.archived == true } }
 
     /// Each catalog project's activity, in one pass over goals and sessions.
     public func projectActivity() -> [String: ProjectActivity] {
@@ -105,7 +112,7 @@ extension WorkspaceView {
         if let quick = state.settings.quickChatProjectID { inUse.insert(quick) }
         for schedule in state.scheduledGoals ?? [] where schedule.enabled { inUse.formUnion(schedule.projectIDs) }
         return projects.compactMap { project in
-            guard !isProjectArchived(project.id), !inUse.contains(project.id), let a = activity[project.id], a.openGoals == 0,
+            guard project.archived != true, !inUse.contains(project.id), let a = activity[project.id], a.openGoals == 0,
                   a.lastActivity.map({ $0 < cutoff }) ?? true else { return nil }
             return (project, a)
         }.sorted { ($0.activity.lastActivity ?? .distantPast) < ($1.activity.lastActivity ?? .distantPast) }
@@ -115,31 +122,93 @@ extension WorkspaceView {
 @MainActor extension Coordinator {
     public func isProjectArchived(_ id: String) -> Bool { view.isProjectArchived(id) }
 
-    /// Archives or unarchives projects; nothing on disk changes. Unarchiving also accepts an
-    /// archived ID whose folder has left the catalog, so the entry can be cleared.
-    public func setProjectsArchived(_ ids: [String], archived: Bool, now: Date = Date()) throws {
-        var seen = Set<String>()
-        let ids = ids.filter { seen.insert($0).inserted }
-        guard !ids.isEmpty else { return }
-        for id in ids where !projects.contains(where: { $0.id == id }) && (archived || state.archivedProjects?[id] == nil) {
-            throw YmuxError.message("Project \(id.debugDescription) is not in the catalog; use an id from ymux_list_projects")
+    /// Only migrate IDs actually discovered under the configured projects root. Missing
+    /// folders and failed writes stay pending for a later discovery.
+    func migrateArchivedProjects(in catalog: inout [Project]) {
+        guard let legacy = state.archivedProjects else { return }
+        var pending = legacy
+        for i in catalog.indices where legacy[catalog[i].id] != nil {
+            do {
+                if try ProjectStatusEdit.apply(catalog[i], archived: true) != nil {
+                    catalog[i].folderModifiedAt = ProjectNotes.modified(URL(fileURLWithPath: catalog[i].path))
+                }
+                catalog[i].archived = true
+                pending[catalog[i].id] = nil
+            } catch { errorMessage = error.localizedDescription }
         }
-        let before = state.archivedProjects
-        var map = before ?? [:]
-        for id in ids { if archived { map[id] = map[id] ?? now } else { map[id] = nil } }
-        guard map != (before ?? [:]) else { return }
-        state.archivedProjects = map.isEmpty ? nil : map
-        do { try persist(archived ? "project.archived" : "project.unarchived") } catch { state.archivedProjects = before; throw error }
+        guard pending != legacy || pending.isEmpty else { return }
+        state.archivedProjects = pending.isEmpty ? nil : pending
+        do { try persist("project.archive_migrated") }
+        catch {
+            // A retry recognizes already archived notes and won't rewrite them.
+            state.archivedProjects = legacy
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func setProjectsArchived(_ ids: [String], archived: Bool) throws {
+        guard !ids.isEmpty else { return }
+        try saveProjectStatus(ids, archived: archived, event: archived ? "project.archived" : "project.unarchived")
     }
     public func setProjectArchived(_ id: String, archived: Bool) throws { try setProjectsArchived([id], archived: archived) }
 
-    /// Projects a goal starts using come back from the archive (#298): a new goal's projects,
-    /// or the ones an update adds. Changes `state` only; the caller saves (and rolls back).
-    func unarchiveProjects(_ ids: [String], keeping previous: [String] = []) {
-        let added = ids.filter { !previous.contains($0) && state.archivedProjects?[$0] != nil }
-        guard !added.isEmpty else { return }
-        for id in added { state.archivedProjects?[id] = nil }
-        if state.archivedProjects?.isEmpty == true { state.archivedProjects = nil }
+    /// Save the enclosing operation together with any newly used projects. Existing goal
+    /// associations don't bring an archived project back just because its goal was edited.
+    func persist(_ event: String, unarchiving ids: [String], keeping previous: [String] = []) throws {
+        let added = ids.filter { id in
+            guard !previous.contains(id), let project = projects.first(where: { $0.id == id }) else { return false }
+            // Recheck a recent manual edit, but don't require a full or writable note for
+            // ordinary work in an active project.
+            return project.archived == true || state.archivedProjects?[id] != nil ||
+                ProjectNotes.read(URL(fileURLWithPath: project.path))?.archived == true
+        }
+        if added.isEmpty { try persist(event) }
+        else { try saveProjectStatus(added, archived: false, event: event) }
+    }
+
+    /// No suspension between the first file change and the snapshot save. Publish the new
+    /// catalog only on success. The caller rolls back its own goal/chat state on failure.
+    private func saveProjectStatus(_ ids: [String], archived: Bool, event: String) throws {
+        let legacy = state.archivedProjects
+        var seen = Set<String>()
+        let unique = ids.filter { seen.insert($0).inserted }
+        let indices = try unique.compactMap { id -> Int? in
+            guard let i = projects.firstIndex(where: { $0.id == id }) else {
+                // A legacy archive entry can still be cleared after its folder disappeared.
+                if !archived, legacy?[id] != nil { return nil }
+                throw YmuxError.message("Project \(id.debugDescription) is not in the catalog; use an id from ymux_list_projects")
+            }
+            return i
+        }
+        var edits: [ProjectStatusEdit] = []
+        var updated = projects
+        do {
+            for i in indices {
+                let project = projects[i]
+                if let edit = try ProjectStatusEdit.apply(project, archived: archived) {
+                    edits.append(edit)
+                    updated[i].folderModifiedAt = ProjectNotes.modified(URL(fileURLWithPath: project.path))
+                }
+                updated[i].archived = archived ? true : nil
+            }
+            for id in unique where legacy?[id] != nil { state.archivedProjects?[id] = nil }
+            if state.archivedProjects?.isEmpty == true { state.archivedProjects = nil }
+            try persist(event)
+        } catch {
+            state.archivedProjects = legacy
+            var failures: [String] = []
+            for edit in edits.reversed() {
+                do { try edit.undo() } catch { failures.append(error.localizedDescription) }
+            }
+            if !edits.isEmpty, discoveringProjects || !failures.isEmpty { discoverProjects() }
+            if !failures.isEmpty {
+                throw YmuxError.message("\(error.localizedDescription) Could not roll back PROJECT.md: \(failures.joined(separator: ", "))")
+            }
+            throw error
+        }
+        if updated != projects { projects = updated }
+        // An in-flight scan may have read the previous status.
+        if discoveringProjects && !edits.isEmpty { discoverProjects() }
     }
 
     /// `ymux_list_projects` (#298): routing data for each project, archived ones only on request.
@@ -149,7 +218,7 @@ extension WorkspaceView {
         let activity = view.projectActivity()
         let formatter = HostISO8601()
         return projects.compactMap { project in
-            let archived = isProjectArchived(project.id)
+            let archived = project.archived == true
             guard includeArchived || !archived else { return nil }
             var item: Object = ["id": project.id, "name": project.name, "notesPath": project.path, "workspaces": project.workspaces,
                                 "icon": projectIcon(project.id).id, "icon_chosen": projectIconIsChosen(project.id)]

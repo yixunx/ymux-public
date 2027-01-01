@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.400.0
+
+- **Hibernate idle Pi and Codex sessions (unloading Codex threads and per-thread stdio MCP servers) and optimize the hibernation scan** ([#549](https://github.com/yixunx/ymux/issues/549)).
+  - Extends automatic and manual (`Hibernate Now`) idle hibernation to **Pi** (Terminal and Chat UI `--mode rpc` via `PiExtension.swift` quiesce/snapshot + verified `--session <piSessionFile>` resume, guarding unsent drafts, active turns/tools, and compaction) and **Codex** (Terminal and Chat UI via terminal park + `thread/unsubscribe`, keeping threads deferred across reconnects/restarts so `codex app-server` can unload them and exit per-thread stdio MCP servers, and resuming via single-flight `thread/resume` on wake).
+  - Optimizes `hibernationTick` from per-session repeated lookups to a single pre-indexed O(N) pass with ancestor memoization and per-tick batched `hibernation.log` writes, and updates **Settings → Advanced → Memory** copy to cover all four providers.
+- **Show opt-in per-host remaining usage limits for Codex, Claude Code, and Antigravity on Mac, iPhone, and `ymux_list_models`** ([#550](https://github.com/yixunx/ymux/issues/550)).
+  - Adds **Settings → Models → Show usage limits** (off by default per host, toggleable per connected remote host from Mac without copying across model sync) with native zero-dependency probes: Codex `account/rateLimits/read`, Antigravity `agy usage --json`, and a built-in cross-platform Claude Code PTY `/usage` probe with graceful `/exit`, 60s manual cooldown, exponential failure backoff, and conservative folder-trust handling.
+  - Syncs `HostAPI.UsageLimits` across v1 `goals.list` and v2 `workspace.get` (`usage.limits` feature, `usage.limits.refresh`, `settings.setUsageLimits`), embeds cached `usage_limits` in `ymux_list_models` when enabled, and displays remaining usage in a Mac sidebar footer pill/popover and iPhone Connection/Home summary and detail screens.
+- **Archive settled goal lead sessions when their goals close and restore them on reopen** ([#551](https://github.com/yixunx/ymux/issues/551)).
+  - Enqueues settled goal leads in `pendingTerminalParking` on goal close (both human and agent-closed background/subgoals), archives them once idle/safe, and runs a one-time idempotent startup migration (`archiveFinishedLeadsAtLaunch`) in a single batched SQLite save for historical done goals while preserving closed-goal history, latest output, and cross-host native conversation migration.
+  - Restores the exact bound lead (conversation, thread ID, permissions, and model) on reopen while retaining existing fresh-lead rotation checks, reducing default `ymux_list_sessions` payload size and background review/scan work on large workspaces.
+- **Add an on-demand `ymux_app_action` tool for the root Goal Manager covering 19 app actions** ([#552](https://github.com/yixunx/ymux/issues/552)).
+  - Introduces a single root-Goal-Manager-only `ymux_app_action` (`list` / `describe` / `run`) tool with minimal prompt footprint and server-side role enforcement across Session (`switch_session_view` for Codex/Claude/Pi with default `skip` and explicit `interrupt`, `change_session_model`, `hibernate_session`, `resume_session`, `archive_session`, `unarchive_session`, `restart_goal_lead`, `set_session_pinned`), Settings (`get_app_settings`, `set_provider_default_view`, `set_default_model`, `set_model_allowed`, `refresh_model_capabilities`, allowlisted `set_app_preference`), and Goal status (`close_goal`, `reopen_goal`, `snooze_goal`, `unsnooze_goal`, `set_goal_background`).
+
+## 0.399.0
+
+- **Auto-expand currently running tools in Chat UI with a bounded live output tail** ([#547](https://github.com/yixunx/ymux/issues/547)).
+  - Automatically expands active-turn running and pending tools (both standalone rows and surfaced rows under a collapsed work group, keeping the parent work group collapsed) and collapses them again once completed, failed, or cancelled.
+  - Supports clicking a running tool to collapse it while it finishes (and clicking again to keep it open after completion), without interfering with search/filter auto-expansion or scroll position.
+  - Computes bounded output previews off the main thread (`ToolOutputPresentation.Preview`), showing the latest 10 lines (capped at 4,096 chars on huge single lines with horizontal scroll) plus a **Show N earlier lines** / **Show full output** toggle while running, returning to the first 10 lines on completion.
+- **Simplify Settings → Models and keep the Terminal / Chat UI picker aligned across providers** ([#548](https://github.com/yixunx/ymux/issues/548)).
+  - Removes the redundant `"Chat UI shows the conversation in the agent panel..."` sentence, keeping only `"Switch views from the agent’s ••• menu."`.
+  - Lays out `"New <Provider> agents open in"` on a single line beside a fixed right-aligned segmented picker so **Claude Code**, **Codex**, and **Pi** stay single-line with zero horizontal or vertical shift when switching tabs.
+  - Unifies the **Allowed models and efforts** section footer across all four providers (including Antigravity).
+
+## 0.398.0
+
+- **Fix remote Pi Quick Chat sending, explain blocked/failed sends inline, and move remote Quick Chat switching into the Quick Chat composer** ([#545](https://github.com/yixunx/ymux/issues/545)).
+  - Removes the stale `!isRemote` guard in `WorkspaceView.canStartWork(.pi)` so remote Pi sessions use the remote host's own `piInstalled` and busy status, allowing an updated Mac app to message existing remote Pi quick chats immediately without restarting the host or migrating SQLite.
+  - Includes optional `quickChatState` summaries on protocol 2 `WorkspaceSession` payloads so `HostClient.quickChats` stays populated on initial fetch and incremental updates while remaining backward-compatible with older hosts.
+  - Surfaces concrete inline reasons in the shared `DiscussionComposer` (Quick Chat, Goal Manager page, and Goal Manager panel) whenever typing with Send/Steer disabled, and preserves drafts while showing rejection errors clearly rather than failing silently.
+  - Keeps the Mac sidebar local-only for Quick Chat and adds an **On This Mac** host/conversation picker chip beside the project and model chips in Quick Chat (hidden when no remote hosts are configured; lists offline hosts and all open remote conversations with Working / Unread / Needs you status labels).
+- **Use `PROJECT.md` YAML frontmatter `status:` as the single source of truth for archived projects** ([#546](https://github.com/yixunx/ymux/issues/546)).
+  - Reads top-level `status:` from `PROJECT.md` YAML frontmatter on catalog discovery, periodic refresh, `ymux_list_projects`, host `projects.list`, and opening **Tidy Up Projects** (`archived`, `done`, `completed`, and `retired` case-insensitively mark a project archived; missing frontmatter, missing `status`, or `active` remain live).
+  - Writes `status: archived` / `status: active` in place when archiving or unarchiving (preserving BOM, line endings, quotes, inline comments, other frontmatter keys, and body; seeding `status: active` in newly created `PROJECT.md` files; rolling back batch edits on write/save failure; deferring Past Sessions restore writes until launch; never moving project folders).
+  - Migrates legacy `state.archivedProjects` entries into `PROJECT.md` on discovery without overwriting existing archived aliases, preserving `#298` UX and the `HostAPI` `projects.archived` wire contract.
+
 ## 0.397.0
 
 - **Keep discussion text motionless when opening and closing Find (`⌘F`).**

@@ -278,6 +278,10 @@ public enum Hierarchy {
     private func maintenanceSteps() async {
         guard maintenanceEnabled, !isConnecting else { return }
         notePower()
+        if state.settings.showUsageLimits == true { pollUsageLimits() }
+        if Date() >= nextCatalogRefresh, !discoveringProjects, !state.settings.projectRoot.isEmpty {
+            Task { await discoverProjectsAsync() }
+        }
         cleanupReplacedQuickChats()
         parkSettledTerminals()
         if pruneUnreadableInbox() { try? persist("inbox.pruned") }

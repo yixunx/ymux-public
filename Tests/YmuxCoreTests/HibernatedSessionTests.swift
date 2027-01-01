@@ -43,7 +43,7 @@ import YmuxProtocol
         }
         check("setting", nil, .turnedOff, { c.state.settings.hibernateIdleAgents = false }, undo: { c.state.settings.hibernateIdleAgents = nil })
         check("host", nil, .otherHost, { c.hibernatesOnThisHost = false }, undo: { c.hibernatesOnThisHost = true })
-        session("provider", .notClaude) { $0.modelChoice = ModelChoice(provider: .codex, model: "m", effort: "") }
+        session("Codex disconnected", .notConnected) { $0.modelChoice = ModelChoice(provider: .codex, model: "m", effort: "") }
         session("archived", .notLive) { $0.archived = true }
         session("no conversation", .notLive) { $0.threadID = "" }
         session("side chat", .role, of: f.worker) { $0.standalone = true; $0.sideChatGoalID = f.goal }
@@ -1107,8 +1107,8 @@ import YmuxProtocol
         struct Old: Codable { var id: String; var activity: String }
         XCTAssertEqual(try JSONDecoder().decode(Old.self, from: data).id, s.id)
         plain = [:]
-        // It only means something on a live Claude session.
-        for change in [{ $0.archived = true }, { $0.modelChoice = ModelChoice(provider: .codex, model: "m", effort: "") }, { $0.retiredAt = Date() }] as [(inout Session) -> Void] {
+        // It only means something on a live session.
+        for change in [{ $0.archived = true }, { $0.retiredAt = Date() }] as [(inout Session) -> Void] {
             var other = s; change(&other); XCTAssertFalse(other.isHibernated)
         }
         XCTAssertTrue(Settings().hibernatesIdleAgents)

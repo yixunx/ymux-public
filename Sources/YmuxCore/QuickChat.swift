@@ -11,14 +11,13 @@ import YmuxPrompts
     /// Replaced chats keep their history and archive once their work is settled.
     public func setQuickChatProject(_ id: String) throws {
         guard projects.contains(where: { $0.id == id }) else { throw YmuxError.message("Choose a catalog project") }
-        guard state.settings.quickChatProjectID != id else { return }
+        guard state.settings.quickChatProjectID != id || isProjectArchived(id) else { return }
         // Its conversation goes to Past Sessions (#479).
         if view.quickChats.count == 1, let current = quickChat, current.projectID != id { try keepCurrentConversation(current.id) }
         let previous = state
         if view.quickChats.count == 1, let current = quickChat, current.projectID != id { retireQuickChat(current.id) }
         state.settings.quickChatProjectID = id
-        unarchiveProjects([id])
-        do { try persist("quick_chat.project") } catch { state = previous; throw error }
+        do { try persist("quick_chat.project", unarchiving: [id]) } catch { state = previous; throw error }
         cleanupReplacedQuickChats()
     }
 
@@ -45,6 +44,7 @@ import YmuxPrompts
     public func quickChatSession() async throws -> String {
         if let current = quickChat { return current.id }
         guard let project = quickChatProject else { throw YmuxError.message("Choose a project for quick chat first") }
+        if project.archived == true { try setQuickChatProject(project.id) }
         return try await createQuickChat(in: project, select: true)
     }
 
@@ -59,11 +59,10 @@ import YmuxPrompts
         guard let project = projects.first(where: { $0.id == (projectID ?? state.settings.quickChatProjectID) }) else {
             throw YmuxError.message("Choose a project for quick chat first")
         }
-        if projectID != nil && (project.id != state.settings.quickChatProjectID || view.isProjectArchived(project.id)) {
+        if project.id != state.settings.quickChatProjectID || view.isProjectArchived(project.id) {
             let previous = state
             state.settings.quickChatProjectID = project.id
-            unarchiveProjects([project.id])
-            do { try persist("quick_chat.default_project") } catch { state = previous; throw error }
+            do { try persist("quick_chat.default_project", unarchiving: [project.id]) } catch { state = previous; throw error }
         }
         if let empty = view.quickChats.first(where: { $0.projectID == project.id && view.quickChatIsEmpty($0) }) { return empty.id }
         return try await createQuickChat(in: project, select: false)

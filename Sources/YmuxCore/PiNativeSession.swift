@@ -44,17 +44,18 @@ enum PiNativeSession {
               !string(header["cwd"]).isEmpty else { throw YmuxError.message("Pi's native session header doesn't match this conversation") }
         return header
     }
+    private static func matches(_ url: URL, threadID: String, cwd: String) -> Bool {
+        guard url.pathExtension == "jsonl", let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]), values.isRegularFile == true, values.isSymbolicLink != true,
+              let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 65536), let h = try? header(data, threadID: threadID) else { return false }
+        return GoalMoveGit.realPath(string(h["cwd"])) == GoalMoveGit.realPath(cwd)
+    }
     static func find(_ threadID: String, cwd: String, location: Location, reported: String? = nil) -> URL? {
-        func matches(_ url: URL) -> Bool {
-            guard url.pathExtension == "jsonl", let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]), values.isRegularFile == true, values.isSymbolicLink != true,
-                  let handle = try? FileHandle(forReadingFrom: url) else { return false }
-            defer { try? handle.close() }
-            guard let data = try? handle.read(upToCount: 65536), let h = try? header(data, threadID: threadID) else { return false }
-            return GoalMoveGit.realPath(string(h["cwd"])) == GoalMoveGit.realPath(cwd)
-        }
-        if let reported, reported.hasPrefix("/") { let url = URL(fileURLWithPath: reported); if matches(url) { return url } }
+        func matchesFile(_ url: URL) -> Bool { matches(url, threadID: threadID, cwd: cwd) }
+        if let reported, reported.hasPrefix("/") { let url = URL(fileURLWithPath: reported); if matchesFile(url) { return url } }
         let folder = location.folder(cwd: cwd)
-        return (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]))?.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }).first { matches($0) }
+        return (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]))?.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }).first(where: matchesFile)
     }
     static func moved(_ data: Data, threadID: String, cwd: String) throws -> Data {
         var h = try header(data, threadID: threadID); h["cwd"] = cwd
@@ -67,22 +68,48 @@ enum PiNativeSession {
         guard !timestamp.isEmpty, timestamp.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-:.".contains($0)) }) else { throw YmuxError.message("Pi's session timestamp is invalid") }
         return timestamp.replacingOccurrences(of: ":", with: "-").replacingOccurrences(of: ".", with: "-") + "_" + threadID + ".jsonl"
     }
+    /// A resume by ID can silently create an empty session. Only reopen the exact
+    /// native file that Pi reported, with the same conversation and project.
+    static func resumeFile(_ session: Session) -> URL? {
+        guard let path = session.piSessionFile, path.hasPrefix("/") else { return nil }
+        let url = URL(fileURLWithPath: path)
+        guard matches(url, threadID: session.threadID, cwd: session.workspace) else { return nil }
+        return url
+    }
+
+    /// Pi reopens the last JSONL entry as its leaf. Require the final exchange on
+    /// that branch to have an answer. Later metadata and compactions are fine.
+    static func savedLeaf(_ session: Session) -> (HistoryStamp, String)? {
+        guard let file = resumeFile(session), let stamp = HistoryStamp(file),
+              let data = try? Data(contentsOf: file, options: .mappedIfSafe),
+              let branch = try? activeBranch(data, summaryOnly: true),
+              let leaf = branch.last?["id"] as? String,
+              branch.last(where: { ["user", "assistant"].contains(string($0["role"])) })?["role"] as? String == "assistant" else { return nil }
+        return (stamp, leaf)
+    }
+
     /// SessionManager._buildIndex selects the last entry as leaf; getBranch follows
     /// parentId to the root. Reconstruct that active branch, not discarded forks.
     static func checkpoint(_ data: Data, threadID: String) throws -> Object {
         _ = try header(data, threadID: threadID)
         guard data.count <= 64 * 1024 * 1024 else { throw YmuxError.message("Pi's visible move checkpoint exceeds 64 MiB") }
+        return try PiCheckpoint.conversation(["threadId": threadID, "entries": try activeBranch(data)])
+    }
+    private static func activeBranch(_ data: Data, summaryOnly: Bool = false) throws -> [Object] {
         var entries: [String: Object] = [:], leaf = ""
         for line in data.split(separator: 10).dropFirst() {
             guard let row = try JSONSerialization.jsonObject(with: Data(line)) as? Object else { throw YmuxError.message("Invalid Pi session entry") }
-            let id = string(row["id"]); guard !id.isEmpty else { continue }; entries[id] = row; leaf = id
+            let id = string(row["id"]); guard !id.isEmpty else { continue }
+            // The idle scan doesn't need to retain the transcript or its base64 attachments.
+            entries[id] = summaryOnly ? ["id": id, "parentId": string(row["parentId"]), "role": string(object(row["message"])["role"])] : row
+            leaf = id
         }
         var branch: [Object] = [], visited: Set<String> = []
         while !leaf.isEmpty {
             guard visited.insert(leaf).inserted, let row = entries[leaf] else { throw YmuxError.message("Pi's active branch is incomplete") }
             branch.append(row); leaf = string(row["parentId"])
         }
-        return try PiCheckpoint.conversation(["threadId": threadID, "entries": Array(branch.reversed())])
+        return Array(branch.reversed())
     }
 }
 

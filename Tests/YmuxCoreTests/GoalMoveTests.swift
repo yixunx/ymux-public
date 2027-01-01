@@ -175,6 +175,28 @@ import YmuxProtocol
 
     // MARK: Moving
 
+    func testFinishedLeadMovesItsConversationAndStaysArchivedUntilReopen() async throws {
+        let w = try world()
+        let (goal, lead, _, sub) = try goal(on: w.mac, provider: .claude)
+        let folder = w.mac.c.claudeProjectsDirectory.appendingPathComponent(GoalMovePackage.claudeFolderName(lead.workspace))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "history".write(to: folder.appendingPathComponent("lead-thread.jsonl"), atomically: true, encoding: .utf8)
+        try w.mac.c.setGoalStatus(sub.id, status: "done")
+        try w.mac.c.setGoalStatus(goal.id, status: "done")
+        XCTAssertTrue(w.mac.c.view.session(lead.id)!.archived)
+        let host = await connect(w); defer { host.stop() }
+        let mover = mover(w, host)
+        let move = try mover.moveToRemote(goal.id, host: host, interrupt: false, fullRepositories: [])
+        await eventually("moved") { w.mac.c.goalMove(move)?.peerActivated == true }
+        let c = w.server.c
+        let moved = try XCTUnwrap(c.view.session(lead.id))
+        XCTAssertTrue(moved.archived)
+        let target = c.claudeProjectsDirectory.appendingPathComponent(GoalMovePackage.claudeFolderName(GoalMoveGit.realPath(moved.workspace)))
+        XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("lead-thread.jsonl"), encoding: .utf8), "history")
+        try c.setGoalStatus(goal.id, status: "active")
+        XCTAssertEqual(c.goalOwner(try XCTUnwrap(c.view.goal(goal.id)))?.threadID, "lead-thread")
+    }
+
     func testAGoalMovesToTheServerWithItsAgentsInboxFilesCodeAndConversation() async throws {
         let w = try world()
         let (goal, lead, worker, sub) = try goal(on: w.mac, provider: .claude)

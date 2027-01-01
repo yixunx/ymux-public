@@ -11,7 +11,7 @@ public enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable
     case codex, claude, pi, agy
     public var id: String { rawValue }
     public var title: String { switch self { case .codex: "Codex"; case .claude: "Claude Code"; case .pi: "Pi"; case .agy: "Antigravity" } }
-    public var supportsHibernation: Bool { self == .claude || self == .agy }
+    public var supportsHibernation: Bool { switch self { case .claude, .agy, .pi, .codex: true } }
     /// Interactive PTY terminal + HTTP plugin callback loop (Claude Code, Pi).
     /// Codex uses app-server RPC; Antigravity uses direct ACP JSON-RPC over stdio.
     public var terminalHosted: Bool { switch self { case .codex, .agy: false; case .claude, .pi: true } }
@@ -306,7 +306,9 @@ extension Coordinator {
         ["provider": choice.provider.rawValue, "model": choice.model, "effort": choice.effort]
     }
     var modelOptions: Object {
-        ["models": Self.groupedModels(availableModelChoices), "default": defaultModelChoice.map(Self.modelTriple) as Any? ?? NSNull()]
+        var options: Object = ["models": Self.groupedModels(availableModelChoices), "default": defaultModelChoice.map(Self.modelTriple) as Any? ?? NSNull()]
+        if let usageLimits { options["usage_limits"] = usageLimits.agentFields }
+        return options
     }
     public var modelOptionsForAgents: String { jsonText(modelOptions) }
 }

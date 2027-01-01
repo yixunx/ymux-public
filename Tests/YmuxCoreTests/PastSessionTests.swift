@@ -404,7 +404,9 @@ final class PastSessionTests: XCTestCase {
         let s = try Stage(.claude); defer { s.close() }
         let first = s.chat.id, misc = s.project("misc"), other = s.project("other")
         try await s.start(first); try s.say(first, "In misc", "Yes")
+        try s.c.setProjectArchived(other.id, archived: true)
         try s.c.setQuickChatProject(other.id)
+        XCTAssertEqual(try String(contentsOfFile: other.path + "/PROJECT.md", encoding: .utf8), "---\nstatus: active\n---\n")
         XCTAssertNil(s.c.quickChat)
         XCTAssertTrue(s.c.state.sessions.first { $0.id == first }!.archived)
         // Restored with no quick chat open: nothing to save, and no new agent.
@@ -416,14 +418,19 @@ final class PastSessionTests: XCTestCase {
         s.c.state.settings.quickChatModel = Stage.models[.claude]
         let second = try await s.c.quickChatSession(); try await s.start(second); try s.say(second, "In other", "Yes")
         // misc was archived meanwhile: it comes back, as when a goal uses it.
-        try s.c.setProjectArchived(misc.id, archived: true)
+        let file = URL(fileURLWithPath: misc.path).appendingPathComponent("PROJECT.md")
+        let original = "---\r\nstatus: 'completed' # preserved\r\n---\r\nBody"
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        s.c.discoverProjects()
         // A failure puts the project and both chats back.
         s.launchFails = true
         let sessions = s.c.state.sessions
         await assertThrows("The terminal didn't open") { try await s.restore("In misc", .quickChat) }
         XCTAssertEqual(s.c.state.sessions, sessions); XCTAssertEqual(s.c.state.settings.quickChatProjectID, other.id); XCTAssertTrue(s.c.isProjectArchived(misc.id))
+        XCTAssertEqual(try Data(contentsOf: file), Data(original.utf8))
         s.launchFails = false
         try await s.restore("In misc", .quickChat)
+        XCTAssertEqual(try Data(contentsOf: file), Data(original.replacingOccurrences(of: "completed", with: "active").utf8))
         XCTAssertEqual(s.c.view.quickChats.map(\.projectID), [other.id, misc.id])
         XCTAssertFalse(s.c.isProjectArchived(misc.id))
         try await s.c.closeQuickChatConversation(second)

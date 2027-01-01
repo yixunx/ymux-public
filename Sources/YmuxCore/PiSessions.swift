@@ -7,7 +7,12 @@ extension Session {
 extension Coordinator {
     static func piArguments(executable: String, session: Session, extensionFile: URL) throws -> [String] {
         guard let choice = session.modelChoice, choice.provider == .pi, !session.archived else { throw YmuxError.message("Prepare an active pi session before attaching") }
-        var args = [executable, "--session-id", session.threadID, "--model", choice.model, "--thinking", choice.effort, "-e", extensionFile.path]
+        var args = [executable]
+        if session.isHibernated {
+            guard let file = PiNativeSession.resumeFile(session) else { throw CannotWake(message: "Pi's saved conversation is missing or belongs to a different session.") }
+            args += ["--session", file.path]
+        } else { args += ["--session-id", session.threadID] }
+        args += ["--model", choice.model, "--thinking", choice.effort, "-e", extensionFile.path]
         if session.readOnly { args += ["--tools", "read,grep,find,ls"] }
         if session.headless == true { args += ["--mode", "rpc"] }
         return args

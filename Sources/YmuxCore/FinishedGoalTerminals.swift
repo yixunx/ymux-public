@@ -4,7 +4,7 @@ import Foundation
 /// terminal is a live CLI process, and for Claude that process is the agent
 /// itself. Marking a goal done closes the terminals of its settled agents (busy
 /// ones once they settle), launch skips starting Claude for them, and nothing
-/// attaches until the goal is reopened or the user presses Attach. Conversations
+/// attaches automatically until the goal is reopened. Settled leads are archived. Conversations
 /// are kept; work sent to such an agent starts its process again on demand.
 /// After a restart the same holds (#210): launch and reconciliation leave these
 /// agents alone, and a Codex thread is resumed only when work is sent to it,
@@ -22,12 +22,47 @@ extension Coordinator {
     public func overviewSessions(includeArchived: Bool = false, includeFinished: Bool = false) -> [Session] { view.overviewSessions(includeArchived: includeArchived, includeFinished: includeFinished) }
     func waitsForFinishedGoal(_ s: Session) -> Bool { view.waitsForFinishedGoal(s) }
     func finishedGoalTerminalIsSettled(_ s: Session) -> Bool {
-        s.activity == "Idle" && s.activeTurn == nil && !inFlight.contains(s.id) && !switchingModels.contains(s.id)
-            && !isHeldUp(s.id) && !backgroundWorkKeepsRunning(s.id)
+        let id = s.id
+        // A restart resets activity to Unknown. With no turn or process there is
+        // nothing to interrupt. Never close a live terminal of uncertain status.
+        let disconnected = s.activity == "Unknown" && !embeddedAttachments.contains(id) && !claudeReady.contains(id)
+            && terminals?.isRunning(id) != true && agyACPSessions[id] == nil
+        guard s.activity == "Idle" || disconnected, s.activeTurn == nil, !inFlight.contains(id), !switchingModels.contains(id),
+              !isHeldUp(id), !backgroundWorkKeepsRunning(id), !claudeStartingTurns.contains(id),
+              !waitingSessionIDs.contains(id), !sendingReviewsTo.contains(id), (executingTools[id] ?? 0) == 0,
+              !restoresInFlight.contains(id), !restoringSessionIDs.contains(id), !restartingAgents.contains(id),
+              hibernation.work[id] == nil, hibernation.stopping[id] == nil, hibernation.wakes[id] == nil,
+              claudeQueued[id] == nil, claudeCommands[id]?.isEmpty != false, claudeCheckpoints[id] == nil,
+              !claudeToolTasks.contains(where: { $0.hasPrefix("\(s.provider.rawValue):\(s.threadID):") }),
+              s.terminalPID == nil, !externalTerminalIsOpen(id) else { return false }
+        if let acp = agyACPSessions[id] {
+            guard acp.isIdle, acp.runningTools.isEmpty || goalAgentStops[id] != nil else { return false }
+        }
+        return true
+    }
+
+    /// Recover the queue before launch resets activity, including leads left live
+    /// by older versions (#551). Save all changes together, without touching
+    /// unrelated sessions or running the ordinary post-save ledger exports.
+    func archiveFinishedLeadsAtLaunch() -> Bool {
+        var sessions = state.sessions
+        var changed = false
+        for i in sessions.indices {
+            let s = sessions[i]
+            guard s.coordinatorGoalID != nil, !s.archived, !s.isHistoryOnly, isOnFinishedGoal(s) else { continue }
+            if finishedGoalTerminalIsSettled(s) {
+                sessions[i].archiveFinishedLead()
+                changed = true
+            } else {
+                pendingTerminalParking.insert(s.id)
+            }
+        }
+        if changed { state.sessions = sessions }
+        return changed
     }
     /// Queues the goal's agents for closing; called when the goal is marked done.
     func parkTerminals(ofGoal goalID: String) {
-        let family = Set([goalID] + (state.goals ?? []).filter { goalAncestors($0.id)?.contains(where: { $0.id == goalID }) == true }.map(\.id))
+        let family = Set([goalID] + goalDescendants(goalID).map(\.id))
         for s in state.sessions where !s.archived && self.goalID(of: s).map(family.contains) == true { pendingTerminalParking.insert(s.id) }
         parkSettledTerminals()
     }
@@ -36,16 +71,29 @@ extension Coordinator {
     func parkSettledTerminals() {
         stopGoalAgents()
         for id in pendingTerminalParking {
-            guard let s = state.sessions.first(where: { $0.id == id }), !s.archived, isOnFinishedGoal(s) else { pendingTerminalParking.remove(id); continue }
+            guard let s = view.session(id), !s.archived, !s.isHistoryOnly, isOnFinishedGoal(s) else { pendingTerminalParking.remove(id); continue }
             guard finishedGoalTerminalIsSettled(s) else { continue }
-            pendingTerminalParking.remove(id)
-            if embeddedAttachments.contains(id) || claudeReady.contains(id) {
+            if embeddedAttachments.contains(id) || claudeReady.contains(id) || terminals?.isRunning(id) == true {
                 // Claude's exit is expected here: keep the agent Idle so reopening can send it work.
                 parkingTerminals.insert(id)
                 terminals?.stop(id)
                 parkingTerminals.remove(id)
             }
+            guard !embeddedAttachments.contains(id), !claudeReady.contains(id), terminals?.isRunning(id) != true else { continue }
             unloadThread(of: s)
+            if s.coordinatorGoalID != nil, let i = state.sessions.firstIndex(where: { $0.id == id }) {
+                // Keep the binding, questions, permissions and conversation. Reopen
+                // reuses this generation, unlike a manually retired worker.
+                let before = state.sessions[i]
+                state.sessions[i].archiveFinishedLead()
+                do { try persist("goal.lead_archived") }
+                catch {
+                    state.sessions[i] = before
+                    errorMessage = "Goal cleanup: " + error.localizedDescription
+                    continue
+                }
+            }
+            pendingTerminalParking.remove(id)
         }
     }
     /// Lets Codex unload a settled session's thread. The conversation stays on disk:
@@ -73,12 +121,20 @@ extension Coordinator {
     }
 }
 
+private extension Session {
+    mutating func archiveFinishedLead() {
+        archived = true
+        goalArchiveRevision = nil
+        hibernatedAt = nil
+    }
+}
+
 extension WorkspaceView {
     /// The goal a lead, worker or side chat works on.
     public func goalID(of session: Session) -> String? { session.coordinatorGoalID ?? session.goalID ?? session.sideChatGoalID }
     /// True when the session's goal (or an ancestor) is done.
     public func isOnFinishedGoal(_ session: Session) -> Bool {
-        guard let id = goalID(of: session), let goal = state.goals?.first(where: { $0.id == id }) else { return false }
+        guard let id = goalID(of: session), let goal = indexedGoal(id) else { return false }
         return goal.status == "done" || goalAncestors(id)?.contains(where: { $0.status == "done" }) == true
     }
     /// Whether showing this agent attaches its terminal by itself. A finished goal's

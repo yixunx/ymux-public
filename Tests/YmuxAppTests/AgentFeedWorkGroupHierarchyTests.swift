@@ -367,8 +367,8 @@ final class AgentFeedWorkGroupHierarchyTests: XCTestCase {
         let scale = CGFloat(wideShot.pixelsHigh) / host.view.bounds.height
 
         func pixelColor(_ rep: NSBitmapImageRep, xPt: CGFloat, yFromTopPt: CGFloat) -> NSColor? {
-            let px = Int((xPt * scale).rounded())
-            let py = Int((yFromTopPt * scale).rounded())
+            let px = Int(floor(xPt * scale))
+            let py = Int(floor(yFromTopPt * scale))
             guard px >= 0, px < rep.pixelsWide, py >= 0, py < rep.pixelsHigh else { return nil }
             return rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB)
         }

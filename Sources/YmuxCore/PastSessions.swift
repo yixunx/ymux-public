@@ -192,7 +192,7 @@ extension SessionDiscussionKind {
         else if kind == .quickChat && replaced == nil && view.quickChat != nil { destination = \.[additionalChat: target.id] }
         else { destination = kind.discussion }
         let before = RestoreRollback(sessions: state.sessions.filter { held.contains($0.id) || $0.id == plan.holder }, targetID: target.id, path: destination,
-                                     discussion: state[keyPath: destination], quickChatProjectID: state.settings.quickChatProjectID, archivedProjects: state.archivedProjects)
+                                     discussion: state[keyPath: destination], quickChatProjectID: state.settings.quickChatProjectID)
         do {
             if let holder = plan.holder, let i = state.sessions.firstIndex(where: { $0.id == holder }) {
                 // An archived session had it. A conversation has one owner.
@@ -203,7 +203,6 @@ extension SessionDiscussionKind {
                 if let replaced, replaced.id != target.id { retireQuickChat(replaced.id) }
                 target.quickChat = true; target.title = "Quick chat"; target.replacedQuickChat = nil; target.goalArchiveRevision = nil
                 state.settings.quickChatProjectID = target.projectID
-                unarchiveProjects([target.projectID])
             }
             if kind == .goalManager { target.managerLastUsedAt = Date() }
             if let i = state.sessions.firstIndex(where: { $0.id == target.id }) { state.sessions[i] = target } else { state.sessions.append(target) }
@@ -221,13 +220,15 @@ extension SessionDiscussionKind {
                 else if plan.choice.provider == .agy { _ = try await ensureAgyACP(target.id) }
                 else { try await ensureTerminalCLI(target.id) }
             }
+            // Don't touch PROJECT.md until the provider is ready. A failed launch leaves
+            // even a manually edited archive status intact.
+            try persist("past_session.restored", unarchiving: kind == .quickChat ? [target.projectID] : [])
         } catch {
             undoRestore(before, stopping: !sameConversation)
             if opened != nil { releaseThread(target.threadID) }
             throw error
         }
         if previousProvider == .codex, previousThread != target.threadID { releaseThread(previousThread) }
-        try persist("past_session.restored")
         pastSessionsChanged()
         if kind == .quickChat { cleanupReplacedQuickChats() }
     }
@@ -253,7 +254,7 @@ extension SessionDiscussionKind {
     }
     private struct RestoreRollback {
         var sessions: [Session], targetID: String, path: WritableKeyPath<Snapshot, ManagerDiscussion?>
-        var discussion: ManagerDiscussion?, quickChatProjectID: String?, archivedProjects: [String: Date]?
+        var discussion: ManagerDiscussion?, quickChatProjectID: String?
     }
 
     private func restorePlan(_ saved: SavedConversation) async throws -> RestorePlan {
@@ -358,7 +359,7 @@ extension SessionDiscussionKind {
         for session in before.sessions { if let i = state.sessions.firstIndex(where: { $0.id == session.id }) { state.sessions[i] = session } }
         if !before.sessions.contains(where: { $0.id == before.targetID }) { state.sessions.removeAll { $0.id == before.targetID } }
         state[keyPath: before.path] = before.discussion
-        state.settings.quickChatProjectID = before.quickChatProjectID; state.archivedProjects = before.archivedProjects
+        state.settings.quickChatProjectID = before.quickChatProjectID
         do { try persist("past_session.restore_failed") } catch { errorMessage = error.localizedDescription }
     }
 

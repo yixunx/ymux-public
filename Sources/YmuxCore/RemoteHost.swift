@@ -61,6 +61,7 @@ public struct RemoteLink: Sendable {
         public var reachability: RemoteHost.Reachability = .offline
         public var connection = ""
         public var hello: HostAPI.HelloResult?
+        public var usageLimits: HostAPI.UsageLimits?
         public var queue: [HostClient.Command] = []
         public var inFlight: String?
     }
@@ -152,7 +153,7 @@ public struct RemoteLink: Sendable {
     public private(set) var inFlight: String?
     /// The link, hello and queue for small views, published only when they change.
     public let status = RemoteStatus()
-    private func updateStatus() { status.update(RemoteStatus.Value(link: link, reachability: reachability, connection: view.connection, hello: hello, queue: queue, inFlight: inFlight)) }
+    private func updateStatus() { status.update(RemoteStatus.Value(link: link, reachability: reachability, connection: view.connection, hello: hello, usageLimits: lastSnapshot?.workspace?.usageLimits, queue: queue, inFlight: inFlight)) }
 
     /// This Mac's own settings (appearance), under the host's behavior settings.
     let baseSettings: () -> Settings

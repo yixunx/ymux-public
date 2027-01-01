@@ -6,8 +6,9 @@ final class FinishedGoalTerminalTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ymux-finished-terminals-" + UUID().uuidString)
         let c = try Coordinator(directory: dir)
         var manager = Session(projectID: "meta", title: "Goal manager", workspace: dir.path, manager: true); manager.threadID = "manager"
-        let goal = Goal(managerID: manager.id, title: "Ship it")
-        var lead = Session(projectID: "meta", title: "Lead", workspace: dir.path, manager: true)
+        var goal = Goal(managerID: "", title: "Ship it")
+        var lead = Session(projectID: dir.path, title: "Lead", workspace: dir.path, manager: true)
+        goal.managerID = lead.id; goal.projectIDs = [dir.path]; goal.automaticOwner = true
         lead.threadID = "lead"; lead.parentID = manager.id; lead.coordinatorGoalID = goal.id; lead.activity = "Idle"; lead.modelChoice = ModelChoice(provider: provider, model: "m", effort: "low")
         var chat = Session(projectID: "meta", title: "Side chat", workspace: dir.path); chat.threadID = "chat"; chat.activity = "Idle"
         chat.sideChatGoalID = goal.id
@@ -29,6 +30,7 @@ final class FinishedGoalTerminalTests: XCTestCase {
         XCTAssertEqual(c.embeddedAttachments, [manager.id])
         XCTAssertTrue(c.isOnFinishedGoal(c.state.sessions[1])); XCTAssertTrue(c.isOnFinishedGoal(c.state.sessions[2]))
         XCTAssertFalse(c.isOnFinishedGoal(manager))
+        XCTAssertTrue(c.state.sessions[1].archived); XCTAssertFalse(c.state.sessions[2].archived)
         XCTAssertEqual(c.state.sessions.first { $0.id == lead.id }?.activity, "Idle")
         // Reopening doesn't close anything; terminals attach again when you open the agent.
         try c.setGoalStatus(goal.id, status: "active")
@@ -46,7 +48,9 @@ final class FinishedGoalTerminalTests: XCTestCase {
         c.state.sessions[1].activeTurn = nil; c.state.sessions[1].activity = "Idle"
         c.parkSettledTerminals()
         XCTAssertFalse(c.embeddedAttachments.contains(lead.id))
-        // Attaching again later (the Attach button) stays attached.
+        XCTAssertTrue(c.state.sessions[1].archived)
+        // Unarchiving and attaching again later stays attached.
+        try c.archive(lead.id)
         c.embeddedAttachments.insert(lead.id); c.parkSettledTerminals()
         XCTAssertTrue(c.embeddedAttachments.contains(lead.id))
     }
@@ -59,6 +63,8 @@ final class FinishedGoalTerminalTests: XCTestCase {
         c.state.sessions[1].activeTurn = nil; c.state.sessions[1].activity = "Idle"
         c.parkSettledTerminals()
         XCTAssertTrue(c.embeddedAttachments.contains(lead.id))
+        XCTAssertFalse(c.state.sessions[1].archived)
+        XCTAssertFalse(c.pendingTerminalParking.contains(lead.id))
     }
 
     @MainActor func testAClosedClaudeLeadStaysIdleAndIsNotStartedAtLaunch() throws {
@@ -169,9 +175,11 @@ final class FinishedGoalTerminalTests: XCTestCase {
         c.parkSettledTerminals()
         try await waitForRequest("thread/unsubscribe lead", in: log)
         XCTAssertEqual(c.deferredThreads, [chat.id, lead.id])
-        // Work sent afterwards subscribes again before it starts, so its events arrive.
-        c.state.sessions[1].goalID = goal.id; c.state.sessions[1].coordinatorGoalID = nil; c.state.sessions[1].manager = false
-        try await c.send(lead.id, text: "One more thing")
+        // Reopening resumes the same thread before the review turn.
+        XCTAssertTrue(c.state.sessions[1].archived)
+        try c.setGoalStatus(goal.id, status: "active")
+        await c.goalWorkTasks[goal.id]?.value
+        XCTAssertEqual(c.goalOwner(c.state.goals![0])?.id, lead.id)
         let sent = requests(log)
         XCTAssertLessThan(sent.firstIndex(of: "thread/unsubscribe lead")!, sent.firstIndex(of: "thread/resume lead")!)
         XCTAssertLessThan(sent.firstIndex(of: "thread/resume lead")!, sent.firstIndex(of: "turn/start lead")!)
@@ -248,7 +256,7 @@ final class FinishedGoalTerminalTests: XCTestCase {
         c.state.sessions[2].standalone = true
         var worker = Session(projectID: "meta", title: "Worker", workspace: dir.path); worker.parentID = lead.id; worker.goalID = open.id
         var archived = Session(projectID: "meta", title: "Old worker", workspace: dir.path); archived.parentID = lead.id; archived.goalID = open.id; archived.archived = true
-        let finished = Goal(managerID: manager.id, title: "Shipped")
+        var finished = Goal(managerID: "", title: "Shipped")
         var sub = Goal(managerID: manager.id, title: "Shipped part"); sub.parentGoalID = finished.id
         var snoozed = Goal(managerID: manager.id, title: "Later"); snoozed.status = "snoozed"
         func leadOf(_ goal: Goal) -> Session {
@@ -258,14 +266,18 @@ final class FinishedGoalTerminalTests: XCTestCase {
         // A busy worker outlives its goal's completion (idle ones are retired).
         var busy = Session(projectID: "meta", title: "Shipped worker", workspace: dir.path)
         busy.parentID = c.state.sessions[1].id; busy.goalID = finished.id; busy.activity = "Running"; busy.activeTurn = "turn"
-        c.state.sessions += [worker, archived, leadOf(finished), leadOf(sub), leadOf(snoozed), busy]
+        var finishedLead = leadOf(finished)
+        finishedLead.workspace = finishedLead.projectID
+        finished.managerID = finishedLead.id; finished.projectIDs = [finishedLead.projectID]
+        c.state.sessions += [worker, archived, finishedLead, leadOf(sub), leadOf(snoozed), busy]
         c.state.goals = [open, finished, sub, snoozed]
         try c.setGoalStatus(sub.id, status: "done"); try c.setGoalStatus(finished.id, status: "done")
         let titles = { (archived: Bool, finished: Bool) in Set(c.overviewSessions(includeArchived: archived, includeFinished: finished).map(\.title)) }
         // Side chats never show on Overview.
         XCTAssertEqual(titles(false, false), ["Goal manager", "Lead", "Worker", "Later lead"])
         XCTAssertEqual(titles(true, false), ["Goal manager", "Lead", "Worker", "Old worker", "Later lead"])
-        XCTAssertEqual(titles(false, true), ["Goal manager", "Lead", "Worker", "Later lead", "Shipped lead", "Shipped part lead", "Shipped worker"])
+        XCTAssertEqual(titles(false, true), ["Goal manager", "Lead", "Worker", "Later lead", "Shipped worker"])
+        XCTAssertEqual(titles(true, true), ["Goal manager", "Lead", "Worker", "Old worker", "Later lead", "Shipped lead", "Shipped part lead", "Shipped worker"])
         // Reopening the goal brings back its agents; its finished subgoal stays hidden.
         try c.setGoalStatus(finished.id, status: "active")
         XCTAssertEqual(titles(false, false), ["Goal manager", "Lead", "Worker", "Later lead", "Shipped lead", "Shipped worker"])

@@ -416,6 +416,20 @@ struct ConnectionSheet: View {
                     if case .offline = model.connection, model.restart?.isRestarting != true {
                         Section { Button("Try again") { Task { await model.refresh() } } }
                     }
+                    if model.connection == .connected, model.supports(.usageLimits), let usage = model.usageLimits {
+                        Section {
+                            NavigationLink {
+                                UsageLimitsView(model: model)
+                            } label: {
+                                LabeledContent {
+                                    if usage.hasError { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                                    Text(usage.minimum.map { "\($0)% left" } ?? (usage.refreshing ? "Checking…" : "Unavailable"))
+                                } label: {
+                                    Label("Usage limits", systemImage: "gauge.with.dots.needle.50percent")
+                                }
+                            }.accessibilityIdentifier("usage-limits")
+                        }
+                    }
                     // Offline, Restart can't run: the sheet stays about the connection, unless a
                     // restart is under way or just failed.
                     if model.connection == .connected || model.restart != nil { RestartSection(model: model) }
@@ -430,7 +444,7 @@ struct ConnectionSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(model.usageLimits == nil ? [.medium, .large] : [.large])
     }
 }
 

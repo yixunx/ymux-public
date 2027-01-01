@@ -386,7 +386,7 @@ extension Coordinator: WorkspaceHost, WorkspaceClientHints, WorkspaceFeedback, W
     public var changes: ObservableObjectPublisher { objectWillChange }
     public var deniedCallBlocker: String? { nil }
     public func loadSessionFeed(_ id: String) async {
-        if let s = state.sessions.first(where: { $0.id == id }), s.headless == true, s.provider != .agy { await openSessionFeed(s); return }
+        if let s = state.sessions.first(where: { $0.id == id }), !s.isHibernated, s.headless == true, s.provider != .agy { await openSessionFeed(s); return }
         guard let s = state.sessions.first(where: { $0.id == id }), s.provider == .agy,
               view.attachesTerminalWhenShown(s), canStartWork(provider: .agy) else { return }
         _ = try? await ensureAgyACP(id)

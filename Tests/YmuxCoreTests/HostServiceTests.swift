@@ -95,6 +95,96 @@ import YmuxProtocol
         XCTAssertEqual((none?["error"] as? Object)?["code"] as? String, "not_found")
     }
 
+    private final class UsageSocket: RPCSocket {
+        let replies = AsyncStream<Data>.makeStream()
+        func send(_ text: String) async throws {
+            let request = object(try JSONSerialization.jsonObject(with: Data(text.utf8)))
+            guard let id = request["id"] as? Int else { return }
+            var result = Object()
+            if string(request["method"]) == "account/rateLimits/read" {
+                result["rateLimits"] = ["primary": ["usedPercent": 71]]
+            }
+            replies.continuation.yield(Data(jsonText(["id": id, "result": result]).utf8))
+        }
+        func receive() async throws -> Data {
+            var iterator = replies.stream.makeAsyncIterator()
+            guard let data = await iterator.next() else { throw CancellationError() }
+            return data
+        }
+        func close() { replies.continuation.finish() }
+    }
+
+    func testUsageLimitsCodexReusesConnectionAndDoesNotWaitForClaude() async throws {
+        let s = try fixture(), socket = UsageSocket()
+        let fake = s.root.appendingPathComponent("stand-in")
+        try "#!/bin/sh\nprintf '❯ '\nread line\nsleep 1\necho 'Current session 80% left'\nread line\n".write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
+        s.c.state.settings.claudeExecutable = fake.path
+        s.c.state.settings.agyExecutable = s.root.appendingPathComponent("no-agy").path
+        s.c.client.openSocket = { _ in socket }
+        try await s.c.client.connect(endpoint: "ws://127.0.0.1:1", token: "fixture")
+        defer { s.c.client.disconnect() }
+        s.c.client.openSocket = { _ in XCTFail("Opened another Codex connection"); throw CancellationError() }
+        s.c.setUsageLimits(true)
+        await eventually("Codex reading") { s.c.usageLimits?.minimum == 29 }
+        XCTAssertTrue(s.c.usageLimits?.refreshing == true)
+        await eventually("PTY finished") { s.c.usageLimits?.refreshing == false }
+        let baseline = s.c.usageLimits
+        XCTAssertEqual(baseline?.providers.first(where: { $0.id == "claude" })?.windows.first?.remainingPercent, 80)
+        s.c.pollUsageLimits(now: Date().addingTimeInterval(50))
+        XCTAssertEqual(s.c.usageLimits, baseline)
+        s.c.setUsageLimits(false)
+    }
+
+    func testUsageLimitsOffByDefaultAndLiveOnBothProtocols() async throws {
+        let s = try fixture()
+        let phone = try await connected(s)
+        let mac = try await connected(s, protocols: [2])
+        let raw = Raw(s.service)
+        _ = try await result(raw, "hello", ["protocols": [2]])
+        let initial = try await result(raw, "workspace.get")
+        XCTAssertNil(initial["usageLimits"])
+        XCTAssertNil(s.c.usageLimits)
+        s.c.usageProbeOverride = { _ in XCTFail("Probed while disabled"); return [] }
+        s.c.refreshUsageLimits()
+        s.c.pollUsageLimits(now: .distantFuture)
+        let denied = await raw.call("usage.limits.refresh")
+        XCTAssertEqual(object(denied?["error"])["code"] as? String, "rejected")
+        func options() async throws -> Object {
+            let response = await s.c.executeTool(id: 1, params: ["threadId": "lead", "callId": id(), "tool": "ymux_list_models", "arguments": Object()])
+            let text = string((response["contentItems"] as? [Object])?.first?["text"])
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? Object, text)
+        }
+        let before = try await options()
+        XCTAssertNotNil(before["models"])
+        XCTAssertNil(before["usage_limits"])
+        s.c.usageProbeOverride = { p in
+            if p == .agy { throw YmuxError.message("Not installed") }
+            return [.init(label: "5h", remainingPercent: 31, resetsAt: Date(timeIntervalSince1970: 1_800_000_000))]
+        }
+        try await mac.setUsageLimits(true)
+        await eventually("phone got update") { await phone.snapshot().usageLimits?.minimum == 31 }
+        await eventually("Mac got update") { await mac.workspace?.usageLimits?.minimum == 31 }
+        let fields = object(try await options()["usage_limits"])
+        XCTAssertEqual(object(fields["agy"])["error"] as? String, "Not installed")
+        let codex = object(fields["codex"])
+        XCTAssertNotNil(codex["updated_at"])
+        let window = try XCTUnwrap((codex["windows"] as? [Object])?.first)
+        XCTAssertEqual(window["remaining_percent"] as? Int, 31)
+        XCTAssertEqual(window["resets_at"] as? String, "2027-01-15T08:00:00Z")
+        s.c.usageProbeOverride = { _ in [.init(label: "Weekly", remainingPercent: 7)] }
+        try await phone.refreshUsageLimits()
+        await eventually("phone refresh reaches remote") { await mac.workspace?.usageLimits?.minimum == 7 }
+        let newer = try await connected(s)
+        let snapshot = await newer.snapshot()
+        XCTAssertEqual(snapshot.usageLimits?.minimum, 7)
+        try await mac.setUsageLimits(false)
+        await eventually("phone clear") { await phone.snapshot().usageLimits == nil }
+        await eventually("Mac clear") { await mac.workspace?.usageLimits == nil }
+        let after = try await options()
+        XCTAssertNil(after["usage_limits"])
+    }
+
     func testGoalsListUsesTheSidebarsSummaries() async throws {
         let s = try fixture()
         // Some done goals: only the 20 most recently finished are listed.

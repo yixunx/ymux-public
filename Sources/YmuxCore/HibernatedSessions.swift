@@ -1,8 +1,8 @@
 import Foundation
 import YmuxProtocol
 
-/// Hibernation (#390): an idle background agent's Claude Code process is ended, and started
-/// again with `--resume` when there's work for it. A hibernated agent is an Idle one: its goal,
+/// Hibernation (#390): an idle agent's process is ended or its Codex thread unloaded,
+/// then its conversation is resumed when there's work for it. A hibernated agent is an Idle one: its goal,
 /// inbox, team and conversation stay as they are, and `Session.hibernatedAt` is saved, so that a
 /// restart of ymux doesn't start it either.
 ///
@@ -63,7 +63,7 @@ import YmuxProtocol
     var superseded: Set<String> = []
 }
 
-/// A conversation's history file as it was when it was read: a change means Claude Code wrote it.
+/// A conversation's history file as it was when it was read, before quiescing the agent.
 struct HistoryStamp: Equatable, Sendable {
     let url: URL
     let size: UInt64
@@ -101,61 +101,127 @@ struct CannotWake: LocalizedError, NothingDelivered {
 
     // MARK: Facts
 
-    func hibernationFacts(_ s: Session, now: Date = Date()) -> HibernationFacts {
+    /// Shared only within one synchronous scan. A manual check and each recheck
+    /// after an await get fresh facts, including the external terminal marker.
+    struct HibernationScan {
+        var viewed: Set<String>?
+        var top: String?
+        var terminalMarkers: Set<String>?
+        var receipts: [String: Date] = [:]
+        var undelivered = Set<String>(), questions = Set<String>(), asking = Set<String>()
+        var moving = Set<String>(), tools = Set<String>(), subagents = Set<String>()
+        var goals: [String: HibernationFacts.GoalFacts] = [:]
+    }
+
+    func hibernationScan(viewed: Set<String>?, only session: Session? = nil) -> HibernationScan {
+        let view = self.view
+        var scan = HibernationScan(viewed: viewed, top: view.topManager?.id)
+        scan.questions = Set(attention.map(\.sessionID))
+        scan.subagents = sessionsRunningSubagents
+        for key in claudeToolTasks {
+            // Key is provider:thread:call. The call ID may itself contain colons.
+            let parts = key.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            if parts.count == 3 { scan.tools.insert(parts[0] + ":" + parts[1]) }
+        }
+        for receipt in state.receipts { scan.receipts[receipt.sessionID] = receipt.time }
+        for update in state.supervisorUpdates ?? [] where update.retiredAt == nil && (update.delivery == "pending" || update.delivery == "sending") {
+            scan.undelivered.insert(update.managerID)
+        }
+        for move in activeMoves {
+            if let mark = view.indexedGoal(move.rootGoalID)?.move, mark.stage != .moved { scan.moving.formUnion(move.sessionIDs) }
+        }
+        // As in goalInputSessions: workers and the current coordinator, then
+        // propagate each question up the family, visiting each ancestor at most once.
+        for id in scan.questions {
+            guard let s = view.indexedSession(id), !s.archived else { continue }
+            for gid in [s.goalID, s.coordinatorGoalID].compactMap({ $0 }) {
+                guard var goal = view.indexedGoal(gid), goal.status != "done", s.goalID == gid || goal.managerID == id else { continue }
+                while scan.asking.insert(goal.id).inserted, let parent = goal.parentGoalID.flatMap(view.indexedGoal) { goal = parent }
+            }
+        }
+        let focus = session.flatMap { view.goalID(of: $0) }
+        // Build parents before their children. Missing parents and cycles are paused.
+        for goal in state.goals ?? [] {
+            if goal.status != "done", goal.reviewState != "none" { scan.undelivered.insert(goal.managerID) }
+            if session != nil && goal.id != focus { continue }
+            if scan.goals[goal.id] != nil { continue }
+            var path = [goal], seen = Set<String>()
+            while let parent = path.last?.parentGoalID, scan.goals[parent] == nil, seen.insert(parent).inserted,
+                  let ancestor = view.indexedGoal(parent) { path.append(ancestor) }
+            for member in path.reversed() {
+                let parent = member.parentGoalID.flatMap { scan.goals[$0] }
+                let above = member.parentGoalID == nil || (parent?.status == "active" && member.parentGoalID.flatMap(view.indexedGoal)?.move == nil)
+                scan.goals[member.id] = HibernationFacts.GoalFacts(
+                    status: above ? member.status : "paused", snoozedUntil: member.snoozedUntil,
+                    background: member.parentGoalID == nil ? member.background == true : parent?.background == true,
+                    workState: view.goalWorkState(member), asking: scan.asking.contains(member.id),
+                    localTask: member.localTaskFor != nil || !view.openLocalTasks(member).isEmpty,
+                    replacingLead: member.ownerReplacementGeneration != nil || (member.automaticOwner == true && view.goalOwner(member) == nil) || member.ownerSetupError != nil,
+                    nextCheck: member.checks.map(\.nextCheck).min())
+            }
+        }
+        return scan
+    }
+
+    private func hibernationConnected(_ s: Session, now: Date) -> Bool {
+        let id = s.id
+        switch s.provider {
+        case .codex: return canStartWork && !deferredThreads.contains(id)
+        case .agy: return agyACPSessions[id]?.connected == true && agyACPSessions[id]?.client.isRunning == true
+        case .claude, .pi: return claudeReady.contains(id) && now.timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10
+        }
+    }
+
+    func hibernationFacts(_ s: Session, now: Date = Date(), scan shared: HibernationScan? = nil) -> HibernationFacts {
         let id = s.id, view = self.view
-        let goal = goalID(of: s).flatMap { id in state.goals?.first { $0.id == id } }
+        let scan = shared ?? hibernationScan(viewed: viewedTerminals?(), only: s)
+        let goal = view.goalID(of: s).flatMap(view.indexedGoal)
         let role: HibernationFacts.Role
         if s.isSideChat { role = .other("Side chats stay running.") }
         else if s.isQuickChat || s.isStandalone { role = .other("Quick chats and standalone agents stay running.") }
-        else if s.id == topManager?.id { role = .other("The goal manager stays running.") }
+        else if s.id == scan.top { role = .other("The goal manager stays running.") }
         else if s.isGoalManager { role = .manager }
         else if let goal, s.coordinatorGoalID == goal.id, view.isGoalOwner(s, of: goal), goal.automaticOwner == true { role = .lead }
         else if !s.manager, s.coordinatorGoalID == nil, goal != nil { role = .worker }
         else { role = .other("It's neither a goal's lead nor a worker of one.") }
-        let updates = state.supervisorUpdates ?? []
-        let ownReview = (state.goals ?? []).contains { $0.managerID == id && $0.status != "done" && $0.reviewState != "none" }
-        let undelivered = ownReview || updates.contains { $0.managerID == id && $0.retiredAt == nil && ["pending", "sending"].contains($0.delivery) }
         let goalBusy = goal.map { goalWorkTasks[$0.id] != nil || provisioningGoals.contains($0.id) } ?? false
         let dispatching = inFlight.contains(id) || sendingReviewsTo.contains(id) || switchingModels.contains(id) || hibernation.work[id] != nil
             || hibernation.wanted.contains(id) || wakingSessionIDs.contains(id) || goalAgentStops[id] != nil || pendingTerminalParking.contains(id) || (s.coordinatorGoalID != nil && goalBusy)
         let started = terminalStartedAt[id]
         // What was typed to an earlier process went with it.
         let input = terminalInputs[id].flatMap { input in started.map { $0 <= input } ?? true ? input : nil }
-        let receipt = state.receipts.last { $0.sessionID == id }?.time
+        let receipt = scan.receipts[id]
         let used = [s.updatedAt, started, input, receipt, turnStartedAt[id]].compactMap { $0 }.max() ?? now
         let agy = agyACPSessions[id]
-        let isConnected = s.provider == .agy
-            ? (agy?.connected == true && agy?.client.isRunning == true)
-            : (claudeReady.contains(id) && now.timeIntervalSince(claudeHeartbeats[id] ?? .distantPast) < 10)
+        let work: ClaudeSessionWork
+        switch s.provider {
+        case .codex:
+            work = scan.subagents.contains(id) || hasBackgroundWork(s) ? .some(["Codex background work"]) : .none
+        case .agy:
+            work = agy.map { $0.backgroundTools.isEmpty ? .none : .some(Array(repeating: "Antigravity task", count: $0.backgroundTools.count)) } ?? .none
+        case .claude, .pi:
+            work = s.provider == .claude ? claudeSessionWork(id, now: now) : (hasBackgroundWork(s) ? .some(["Pi background work"]) : .none)
+        }
+        let pi = (terminals as? AgentRuns)?.headless[id] as? HeadlessPi
         return HibernationFacts(
             now: now, turnedOn: state.settings.hibernatesIdleAgents, thisHostHibernates: hibernatesOnThisHost, provider: s.provider,
-            live: !s.archived && !s.isHistoryOnly && !s.threadID.isEmpty, role: role, goal: goal.map { hibernationFacts($0) },
-            moving: movingMark(ofSession: id) != nil || goal?.move != nil,
-            connected: isConnected,
+            live: !s.archived && !s.isHistoryOnly && !s.threadID.isEmpty, role: role, goal: goal.flatMap { scan.goals[$0.id] },
+            moving: scan.moving.contains(id) || goal?.move != nil,
+            connected: hibernationConnected(s, now: now),
             canHold: claudePluginFeatures[id]?.contains("quiesce") == true,
-            idle: s.activity == "Idle" && s.activeTurn == nil && !claudeStartingTurns.contains(id)
+            idle: s.activity == "Idle" && s.activeTurn == nil && !claudeStartingTurns.contains(id) && pi?.compacting != true
                 && (s.provider != .agy || (agy?.isIdle == true && UUID(uuidString: s.threadID) != nil)),
             lastTurn: s.reportedTurnID == nil ? .none : ["completed": .completed, "failed": .failed][s.reportedTurnStatus ?? ""] ?? .unfinished,
-            work: s.provider == .agy
-                ? (agy.map { $0.backgroundTools.isEmpty ? .none : .some(Array(repeating: "Antigravity task", count: $0.backgroundTools.count)) } ?? .none)
-                : claudeSessionWork(id, now: now),
-            canListSchedules: claudePluginFeatures[id]?.contains("cronList") == true,
-            permissionMode: { if case .known = knownClaudePermissionMode(s) { return knownClaudePermissionMode(s) }; return .toRead }(),
-            question: attention.contains { $0.sessionID == id }, dispatching: dispatching,
+            work: work,
+            canListSchedules: s.provider == .claude && claudePluginFeatures[id]?.contains("cronList") == true,
+            permissionMode: { if s.provider == .claude, case .known(let mode) = knownClaudePermissionMode(s) { return .known(mode) }; return .toRead }(),
+            question: scan.questions.contains(id), dispatching: dispatching,
             waitingForInbox: inboxWaits[id] != nil || waitingSessionIDs.contains(id),
-            toolsRunning: (executingTools[id] ?? 0) > 0 || claudeToolTasks.contains { $0.hasPrefix("\(s.provider.rawValue):\(s.threadID):") } || (s.provider == .agy && agy?.runningTools.isEmpty == false),
+            toolsRunning: (executingTools[id] ?? 0) > 0 || scan.tools.contains("\(s.provider.rawValue):\(s.threadID)") || (s.provider == .agy && agy?.runningTools.isEmpty == false),
             commandsPending: claudeCommands[id]?.isEmpty == false || claudeCheckpoints[id] != nil,
-            externalTerminal: externalTerminalIsOpen(id) || s.terminalPID != nil, restoring: restoringSessionIDs.contains(id),
-            undelivered: undelivered, restarting: restartingAgents.contains(id), queued: claudeQueued[id] != nil, lastUsed: used, lastViewed: hibernation.lastViewed[id], lastInput: input, lastTurnStart: turnStartedAt[id],
-            viewed: viewedTerminals.map { $0().contains(id) } ?? true)
-    }
-    private func hibernationFacts(_ goal: Goal) -> HibernationFacts.GoalFacts {
-        let above = goalAncestors(goal.id)?.allSatisfy { $0.status == "active" && $0.move == nil } ?? false
-        return HibernationFacts.GoalFacts(
-            status: above ? goal.status : "paused", snoozedUntil: goal.snoozedUntil, background: goalRunsInBackground(goal), workState: goalWorkState(goal),
-            asking: !goalInputSessions(goal).isEmpty, localTask: goal.localTaskFor != nil || !view.openLocalTasks(goal).isEmpty,
-            replacingLead: goal.ownerReplacementGeneration != nil || (goal.automaticOwner == true && goalOwner(goal) == nil) || goal.ownerSetupError != nil,
-            nextCheck: goal.checks.map(\.nextCheck).min())
+            externalTerminal: s.terminalPID != nil || (scan.terminalMarkers?.contains("terminal-\(id).pid") != false && externalTerminalIsOpen(id)), restoring: restoringSessionIDs.contains(id) || restoresInFlight.contains(id),
+            undelivered: scan.undelivered.contains(id), restarting: restartingAgents.contains(id), queued: claudeQueued[id] != nil, lastUsed: used, lastViewed: hibernation.lastViewed[id], lastInput: input, lastTurnStart: turnStartedAt[id],
+            viewed: scan.viewed?.contains(id) ?? true)
     }
     /// Why ymux doesn't hibernate this agent now, as far as that's known without asking it; empty
     /// for one it may hibernate, or that is hibernated.
@@ -169,7 +235,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
     func hibernationInfo(_ s: Session) -> Any {
         guard s.provider.supportsHibernation else { return NSNull() }
         if s.isHibernated, let since = s.hibernatedAt {
-            var info: Object = ["since": HostISO8601().string(from: since), "note": "Its process is stopped to free memory. It's resumed for a message, an instruction or its goal's next update, and those aren't lost."]
+            var info: Object = ["since": HostISO8601().string(from: since), "note": "It hibernated to free memory. It's resumed for a message, an instruction or its goal's next update, and those aren't lost."]
             if let problem = hibernation.failures[s.id]?.reason { info["resume_problem"] = problem }
             return info
         }
@@ -184,23 +250,48 @@ struct CannotWake: LocalizedError, NothingDelivered {
     /// Looks for an agent to hibernate: at most one at a time, the one idle longest, so that many
     /// idle agents go down one after the other. Runs from `maintenanceTick`.
     func hibernationTick(now: Date = Date()) {
-        if let viewed = viewedTerminals?() { for id in viewed { hibernation.lastViewed[id] = now } }
+        let viewed = viewedTerminals?()
+        if let viewed { for id in viewed { hibernation.lastViewed[id] = now } }
         guard now >= hibernation.nextScan else { return }
         hibernation.nextScan = now.addingTimeInterval(hibernation.enabledScan)
         keepHibernatedConversations(now: now)
         // A history file written since it was read: Claude Code did something (a stat each, no read).
         for (id, refused) in hibernation.refused where refused.history?.changed ?? false { hibernationRecheck(id) }
         guard hibernatesOnThisHost, state.settings.hibernatesIdleAgents, hibernation.stopping.isEmpty, hibernation.exiting.isEmpty, lingeringProcesses().isEmpty else { return }
-        var candidates: [(id: String, lastActive: Date)] = []
-        for s in state.sessions where s.provider.supportsHibernation && !s.archived && !s.isHibernated {
-            let facts = hibernationFacts(s, now: now), blockers = HibernationPolicy.blockers(facts)
-            if let first = blockers.first {
-                // Only what keeps one of the agents this is for from being hibernated is worth a line.
-                let scope: Set<HibernationBlocker.Kind> = [.turnedOff, .otherHost, .notClaude, .notLive, .role, .goal, .notWaiting, .waitsForUser, .localTask, .moving, .replacingLead, .notIdle, .recentlyActive, .dispatching, .tools, .commands]
-                if !blockers.contains(where: { scope.contains($0.kind) }) { logBlocked(s.id, first) }
-            } else if hibernation.stopping[s.id] == nil, hibernation.retryAfter[s.id].map({ $0 <= now }) ?? true { candidates.append((s.id, facts.lastActive)) }
+        // Don't build the index until something could actually need it. These
+        // blockers are silent, or were already logged while disconnected.
+        let sessions = state.sessions
+        let idle = sessions.indices.filter { i in
+            let s = sessions[i]
+            guard !s.archived, !s.isHibernated, s.activity == "Idle", s.activeTurn == nil,
+                  now.timeIntervalSince(s.updatedAt) >= HibernationPolicy.idleTime else { return false }
+            if s.provider == .agy && agyACPSessions[s.id]?.isIdle != true { return false }
+            return hibernation.loggedBlocker[s.id] != .notConnected || hibernationConnected(s, now: now)
         }
-        if let next = candidates.min(by: { $0.lastActive < $1.lastActive }) { startHibernating(next.id) }
+        guard !idle.isEmpty else { return }
+        var scan = hibernationScan(viewed: viewed)
+        // Don't open hundreds of absent PID files. The final check always
+        // probes the marker directly, even when the listing succeeded.
+        scan.terminalMarkers = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)).map { Set($0.filter { $0.hasSuffix(".pid") }) }
+        let scope: Set<HibernationBlocker.Kind> = [.turnedOff, .otherHost, .notLive, .role, .goal, .notWaiting, .waitsForUser, .localTask, .moving, .replacingLead, .notIdle, .recentlyActive, .dispatching, .tools, .commands]
+        var next: (id: String, lastActive: Date)?
+        var changes: [String] = []
+        for i in idle {
+            let s = sessions[i], facts = hibernationFacts(s, now: now, scan: scan)
+            let blockers = HibernationPolicy.blockers(facts)
+            if let first = blockers.first {
+                if !blockers.contains(where: { scope.contains($0.kind) }), let line = changedBlocker(s.id, first) { changes.append(line) }
+            } else if hibernation.retryAfter[s.id].map({ $0 <= now }) ?? true, facts.lastActive < (next?.lastActive ?? .distantFuture) {
+                next = (s.id, facts.lastActive)
+            }
+        }
+        // On a cold scan hundreds can be disconnected at once. Format the time
+        // and open the private log just once, preserving a line per change.
+        if !changes.isEmpty {
+            let timestamp = HostISO8601().string(from: now)
+            HibernationLog.append(changes.map { "\(timestamp) \($0)" }, to: directory.appendingPathComponent("hibernation.log"))
+        }
+        if let next { startHibernating(next.id) }
     }
     @discardableResult private func startHibernating(_ id: String, manual: Bool = false, failed: ((HibernationBlocker) -> Void)? = nil) -> Task<Void, Never> {
         let task = Task { [weak self] in
@@ -214,7 +305,10 @@ struct CannotWake: LocalizedError, NothingDelivered {
                 let asked: Set<HibernationBlocker.Kind> = [.turnNotRecorded, .transcript, .busy, .draft, .compacting, .queued, .connectedElsewhere, .ownWork, .workUnknown, .modeDiffers, .stopping]
                 if asked.contains(blocker.kind) { self.hibernation.retryAfter[id] = Date().addingTimeInterval(300); self.hibernation.refused[id] = (blocker, read) }
                 else { self.hibernation.refused[id] = nil }
-                self.logBlocked(id, blocker); failed?(blocker)
+                if let line = self.changedBlocker(id, blocker) {
+                    HibernationLog.append("\(HostISO8601().string(from: Date())) \(line)", to: self.directory.appendingPathComponent("hibernation.log"))
+                }
+                failed?(blocker)
             } else { self.hibernation.refused[id] = nil; await self.confirmExit(id) }
             self.hibernation.nextScan = min(self.hibernation.nextScan, Date().addingTimeInterval(2))
         }
@@ -237,8 +331,8 @@ struct CannotWake: LocalizedError, NothingDelivered {
         }
         guard let before = state.sessions.first(where: { $0.id == id }) else { return blocker() }
         if let blocker = blocker() { return blocker }
-        if before.provider == .agy {
-            guard agyACPSessions[id]?.isIdle == true else {
+        if before.provider == .agy || before.provider == .codex {
+            if before.provider == .agy, agyACPSessions[id]?.isIdle != true {
                 return HibernationBlocker(.busy, "Antigravity is busy.")
             }
             guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { return blocker() }
@@ -248,10 +342,17 @@ struct CannotWake: LocalizedError, NothingDelivered {
                 state.sessions[i] = before
                 return HibernationBlocker(.stopping, "ymux couldn't save that: " + error.localizedDescription)
             }
-            closeAgyACP(id, preserveFeed: true)
+            if before.provider == .codex {
+                if embeddedAttachments.contains(id) || terminals?.isRunning(id) == true {
+                    parkingTerminals.insert(id); terminals?.stop(id); parkingTerminals.remove(id)
+                }
+                terminalRelays.removeValue(forKey: id)?.stop()
+                unloadThread(of: before)
+            } else { closeAgyACP(id, preserveFeed: true) }
             hibernation.loggedBlocker[id] = nil
             return nil
         }
+        if before.provider == .pi { return await hibernatePi(before, blocker: blocker) }
         let (files, history, stamp) = await hibernationFiles(before)
         hibernation.read[id] = stamp
         if let blocker = files ?? blocker() { return blocker }
@@ -284,6 +385,36 @@ struct CannotWake: LocalizedError, NothingDelivered {
         }
         hangUpHibernatingAgent(current)
         return nil
+    }
+    private func hibernatePi(_ before: Session, blocker: () -> HibernationBlocker?) async -> HibernationBlocker? {
+        let id = before.id, binding = claudePlugins[id]
+        guard let (stamp, leaf) = await Task.detached(priority: .utility, operation: { PiNativeSession.savedLeaf(before) }).value else {
+            return HibernationBlocker(.transcript, "Pi's saved conversation is missing or incomplete.")
+        }
+        hibernation.read[id] = stamp
+        if let refusal = blocker() { return refusal }
+        let report: Object
+        do { report = try await claudeCommand(id, operation: "quiesce", fields: ["milliseconds": hibernation.holdMilliseconds], timeout: 15) }
+        catch { return HibernationBlocker(.busy, "Pi didn't answer: " + error.localizedDescription) }
+        // No suspension between checking the hold, saving and closing the process.
+        func stop() -> HibernationBlocker? {
+            if let refusal = blocker() ?? HibernationPolicy.piBlocker(report, leaf: leaf) { return refusal }
+            guard !Task.isCancelled, let i = state.sessions.firstIndex(where: { $0.id == id }),
+                  state.sessions[i].provider == .pi, state.sessions[i].threadID == before.threadID,
+                  state.sessions[i].reportedTurnID == before.reportedTurnID, state.sessions[i].piSessionFile == before.piSessionFile,
+                  claudePlugins[id] == binding, !stamp.changed else { return HibernationBlocker(.transcript, "Pi's conversation changed during hibernation.") }
+            state.sessions[i].hibernatedAt = Date()
+            do { try persist("session.hibernated") }
+            catch {
+                state.sessions[i].hibernatedAt = nil
+                return HibernationBlocker(.stopping, "ymux couldn't save that: " + error.localizedDescription)
+            }
+            hangUpHibernatingAgent(before)
+            return nil
+        }
+        let refusal = stop()
+        if refusal != nil, claudePlugins[id] == binding { try? await releaseClaudeQuiesce(id) }
+        return refusal
     }
     private func hangUpHibernatingAgent(_ current: Session) {
         let id = current.id
@@ -341,6 +472,7 @@ struct CannotWake: LocalizedError, NothingDelivered {
         }
         let left = stillRunning(id, hibernation.exiting.removeValue(forKey: id) ?? [])
         let seconds = String(format: "%.1f", Date().timeIntervalSince(stopped))
+        if view.session(id)?.provider == .codex { logHibernation(id, "hibernated; requested thread unload"); return }
         if left.isEmpty { logHibernation(id, "hibernated; its process exited after \(seconds) s"); await noteModeAtExit(id) }
         else {
             hibernation.lingering[id] = left
@@ -497,7 +629,9 @@ struct CannotWake: LocalizedError, NothingDelivered {
             guard s.provider != .claude || claudeNativeTranscript(s.threadID) != nil else { throw CannotWake(message: claudeConversationGoneMessage(s)) }
             // Its earlier start's process runs and never connected: waiting for it again can't help (#405).
             if claudeNotConnected.contains(id) { throw ClaudeNotConnected(message: claudeStartProblems[id] ?? Self.notConnectedMessage(s)) }
-            if s.provider == .agy {
+            if s.provider == .codex {
+                guard try await restoreIfNeeded(id, wakingCodex: true) else { throw YmuxError.message("Codex couldn't resume this conversation. Check its connection and try again.") }
+            } else if s.provider == .agy {
                 _ = try await ensureAgyACP(id)
             } else {
                 try await ensureTerminalCLI(id)
@@ -557,8 +691,10 @@ struct CannotWake: LocalizedError, NothingDelivered {
     /// it. Nothing is asked of the agent, which hibernates again later. One at a time.
     private func keepHibernatedConversations(now: Date) {
         guard hibernation.wakes.isEmpty else { return }
-        let old = state.sessions.filter { $0.provider == .claude && $0.isHibernated && !isOnFinishedGoal($0) && now.timeIntervalSince($0.hibernatedAt ?? now) > HibernationPolicy.keepAlive && movingMark(ofSession: $0.id) == nil }
-        if let next = old.first(where: { wakeProblem($0.id, now: now) == nil }) { requestWake(next.id, for: .keepAlive, now: now) }
+        if let next = state.sessions.first(where: {
+            $0.provider == .claude && $0.isHibernated && now.timeIntervalSince($0.hibernatedAt ?? now) > HibernationPolicy.keepAlive
+                && wakeProblem($0.id, now: now) == nil && !isOnFinishedGoal($0) && movingMark(ofSession: $0.id) == nil
+        }) { requestWake(next.id, for: .keepAlive, now: now) }
     }
 
     // MARK: Log
@@ -568,10 +704,10 @@ struct CannotWake: LocalizedError, NothingDelivered {
     func logHibernation(_ id: String, _ text: String) {
         HibernationLog.append("\(HostISO8601().string(from: Date())) \(id.prefix(8)) \(text)", to: directory.appendingPathComponent("hibernation.log"))
     }
-    private func logBlocked(_ id: String, _ blocker: HibernationBlocker) {
-        guard hibernation.loggedBlocker[id] != blocker.kind else { return }
+    private func changedBlocker(_ id: String, _ blocker: HibernationBlocker) -> String? {
+        guard hibernation.loggedBlocker[id] != blocker.kind else { return nil }
         hibernation.loggedBlocker[id] = blocker.kind
-        logHibernation(id, "kept awake: \(blocker.kind.rawValue)")
+        return "\(id.prefix(8)) kept awake: \(blocker.kind.rawValue)"
     }
 }
 
@@ -596,7 +732,8 @@ extension WorkspaceView {
 
 enum HibernationLog {
     static let limit = 256 * 1024
-    static func append(_ line: String, to url: URL) {
+    static func append(_ line: String, to url: URL) { append([line], to: url) }
+    static func append(_ lines: [String], to url: URL) {
         if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size > limit, let data = try? Data(contentsOf: url) {
             // The newer half, from a line's start.
             let half = data.suffix(limit / 2)
@@ -608,6 +745,7 @@ enum HibernationLog {
         guard let handle = try? FileHandle(forWritingTo: url) else { return }
         defer { try? handle.close() }
         _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: Data((line.replacingOccurrences(of: "\n", with: " ") + "\n").utf8))
+        let text = lines.map { $0.replacingOccurrences(of: "\n", with: " ") + "\n" }.joined()
+        try? handle.write(contentsOf: Data(text.utf8))
     }
 }

@@ -91,6 +91,7 @@ final class GoalCompletionAgentsTests: XCTestCase {
         XCTAssertEqual(f.c.state.goals?.first?.status, "done")
         for id in [f.busy, f.idle, f.background] { XCTAssertTrue(session(f, id).archived, "Idle workers retire at once") }
         XCTAssertFalse(f.c.embeddedAttachments.contains(f.lead), "The idle lead's terminal is parked")
+        XCTAssertTrue(session(f, f.lead).archived)
         let stopped = try await interrupts(f)
         XCTAssertEqual(stopped, [])
     }
@@ -131,7 +132,7 @@ final class GoalCompletionAgentsTests: XCTestCase {
         for id in [f.lead, f.busy, f.subWorker] { settle(f, id) }
         try f.c.reconcileGoals(); f.c.parkSettledTerminals()
         XCTAssertTrue(session(f, f.busy).archived)
-        XCTAssertFalse(f.c.embeddedAttachments.contains(f.lead)); XCTAssertFalse(session(f, f.lead).archived, "The lead is parked, not archived")
+        XCTAssertFalse(f.c.embeddedAttachments.contains(f.lead)); XCTAssertTrue(session(f, f.lead).archived, "The interrupted lead is archived after settling")
         XCTAssertFalse(f.c.embeddedAttachments.contains(f.subWorker), "The finished subgoal's worker is parked")
         XCTAssertEqual(f.c.goalAgentStops, [:])
         // The interrupted lead gets no new turn for the done goal: no review, no mail.

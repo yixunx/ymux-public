@@ -208,6 +208,7 @@ struct SettingsPage: Identifiable {
         .init("Dictation apps", "bundle id handy voice", anchor: "dictationApps"),
     ])
     private static let models = SettingsPage(tab: .models, title: "Models", symbol: "cpu.fill", tint: .purple, keywords: "providers codex claude pi antigravity", entries: [
+        .init("Show usage limits", "remaining quota reset weekly", anchor: "usageLimits"),
         .init("Default model and effort", "reasoning", anchor: "defaultModel"),
         .init("Allowed models and efforts", "enable disable reasoning providers codex claude pi antigravity", anchor: "allowedModels"),
         .init("Terminal or Chat UI for new agents", "open in default panel codex claude code pi", anchor: "agentInterface"),

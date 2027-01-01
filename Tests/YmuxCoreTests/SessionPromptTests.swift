@@ -137,7 +137,7 @@ final class SessionPromptTests: XCTestCase {
     /// pi gets exactly the text as a user message; while it works, it steers the run, as Return does in its editor.
     @MainActor func testPiGetsThePhonesTextExactlyAndSteersWithItWhileItWorks() throws {
         let pi = PiHarness()
-        XCTAssertEqual(pi.requests.first { $0.0 == "ready" }?.1["features"] as? [String], ["verbatim"])
+        XCTAssertEqual(pi.requests.first { $0.0 == "ready" }?.1["features"] as? [String], ["verbatim", "quiesce", "emptyPromptBox"])
         pi.context.setObject(Self.text, forKeyedSubscript: "phoneText" as NSString)
         pi.poll("{id: 'v1', operation: 'verbatim', text: phoneText, context: 'ymux context', human: true}")
         pi.context.evaluateScript("handlers.input({source: 'extension', text: phoneText}, ctx)")

@@ -75,6 +75,7 @@ struct AgentSessionFeedView: View {
         .onDisappear {
             scrollController.detachTimeline()
             activeStore.saveAnchorIfActive(sessionKey, activeKey: activeKey, scrollController: scrollController)
+            activeStore.retainRunningOverrides([], for: sessionKey)
             activeKey = nil
             VisibleFeedSessions.shared.hide(token: visibilityToken)
         }
@@ -260,6 +261,9 @@ private struct AgentSessionFeedContent: View {
             store.selectThread(session.threadID, for: sessionKey)
         }
         .onChange(of: inspection.activeVisit) { _, visit in reveal(visit) }
+        .onChange(of: snapshot?.result.runningRowIDs) { _, ids in
+            if let ids { store.retainRunningOverrides(ids, for: sessionKey) }
+        }
         .onChange(of: snapshot?.key) { _, _ in scrollController.noteContentMayChange() }
         .background(theme.backgroundColor)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
@@ -400,6 +404,7 @@ private struct AgentSessionFeedContent: View {
         // Wait for the unfiltered, widened window before revealing the row.
         let jump = snapshot.key.filterQuery.isEmpty && window == uiState.windowState ? destination : nil
         let expandedIDs = uiState.expandedIDs
+        let automaticRows = uiState.automaticRows(in: built)
         let isWaitingApproval = !pendingRequests.isEmpty
 
         return ZStack(alignment: .bottom) {
@@ -457,12 +462,13 @@ private struct AgentSessionFeedContent: View {
                                             highlightQuery: snapshot.key.filterQuery,
                                             expandedIDs: expandedIDs,
                                             autoExpandedGroupIDs: built.autoExpandedGroupIDs,
-                                            autoExpandedRowIDs: built.autoExpandedRowIDs,
+                                            autoExpandedRowIDs: automaticRows,
                                             isWaitingForApproval: isWaitingApproval && turn.isActiveTurn,
                                             reduceMotion: isReduceMotion,
                                             router: router,
                                             onToggle: { toggleID in
-                                                store.toggleExpanded(toggleID, for: sessionKey)
+                                                let running = renderer.snapshot(for: sessionKey)?.result.runningRowIDs.contains(toggleID) == true
+                                                store.toggleExpanded(toggleID, for: sessionKey, running: running)
                                                 scrollController.noteContentMayChange()
                                             },
                                             onRevealCollapsedHeader: { headerView in
@@ -1257,6 +1263,16 @@ struct FeedBlockView: View, Equatable {
     }
 }
 
+extension FeedWorkGroup {
+    func collapsedRows(expandedIDs: Set<String>) -> [FeedWorkRow] {
+        guard !expandedIDs.isEmpty else { return surfacedCollapsedRows }
+        let surfaced = Set(surfacedCollapsedRowIDs)
+        return rows.filter { row in
+            surfaced.contains(row.id) || (expandedIDs.contains(row.id) && expandedIDs.contains("keep:" + row.id))
+        }
+    }
+}
+
 private struct FeedWorkGroupView: View {
     let group: FeedWorkGroup
     let stamp: FeedStamp
@@ -1362,7 +1378,7 @@ private struct FeedWorkGroupView: View {
         let metrics = GroupMetrics(group.rows)
         let isGroupOpen = expandedIDs.contains(group.id) || autoExpandedGroupIDs.contains(group.id)
         let willCollapse = expandedIDs.contains(group.id) && !autoExpandedGroupIDs.contains(group.id)
-        let visibleRows = isGroupOpen ? group.rows : group.surfacedCollapsedRows
+        let visibleRows = isGroupOpen ? group.rows : group.collapsedRows(expandedIDs: expandedIDs)
 
         VStack(alignment: .leading, spacing: 1) {
             Button {
@@ -1776,6 +1792,13 @@ private struct ScrollMarker: NSViewRepresentable {
     }
 }
 
+extension ToolOutputPresentation.Preview {
+    func hiddenMatch(in output: String, query: String) -> Bool {
+        let hidden = tail ? output.dropLast(text.count) : output.dropFirst(text.count)
+        return hidden.range(of: query, options: .caseInsensitive) != nil
+    }
+}
+
 private struct FeedWorkRowView: View {
     let row: FeedWorkRow
     let stamp: FeedStamp
@@ -1956,7 +1979,9 @@ private struct FeedWorkRowView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 6) {
-                if row.argumentsLines.isEmpty, let full = row.fullTarget, !full.isEmpty {
+                let live = row.isInProgress || row.isPending
+                if let full = row.fullTarget, !full.isEmpty,
+                   row.argumentsLines.isEmpty || (live && row.item.arguments?.contains(full) != true) {
                     FeedHighlightText.text(full, query: highlightQuery, highlightColor: highlightColor)
                         .font(.system(size: monoFontSize, design: .monospaced))
                         .foregroundStyle(theme.mutedTextColor)
@@ -1969,10 +1994,10 @@ private struct FeedWorkRowView: View {
                     let argPreviewCap = 6
                     let argFoldThreshold = 8
                     let autoExpandArgs = foldedPortionMatchesQuery(row.argumentsLines, visiblePrefix: argPreviewCap)
-                    let needsArgFold = !showAllArgLines && !autoExpandArgs && row.argumentsLines.count > argFoldThreshold
+                    let needsArgFold = !live && !showAllArgLines && !autoExpandArgs && row.argumentsLines.count > argFoldThreshold
                     let visibleArgs = needsArgFold
                         ? row.argumentsLines.prefix(argPreviewCap).joined(separator: "\n")
-                        : row.argumentsLines.joined(separator: "\n")
+                        : row.item.arguments ?? ""
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
@@ -1999,7 +2024,7 @@ private struct FeedWorkRowView: View {
                             }
                         }
 
-                        Text(FeedHighlightText.attributed(visibleArgs, query: highlightQuery, highlightColor: highlightColor))
+                        FeedHighlightText.text(visibleArgs, query: highlightQuery, highlightColor: highlightColor)
                             .font(.system(size: monoFontSize, design: .monospaced))
                             .lineSpacing(max(2, monoFontSize * 0.25))
                             .foregroundStyle(theme.textColor)
@@ -2033,31 +2058,51 @@ private struct FeedWorkRowView: View {
                     )
                 }
 
-                if !row.outputLines.isEmpty {
-                    let autoExpandOutput = foldedPortionMatchesQuery(row.outputLines, visiblePrefix: 10)
-                    let needsFold = !showAllOutputLines && !autoExpandOutput && row.outputLines.count > 12
-                    let visibleText = needsFold
-                        ? row.outputLines.prefix(10).joined(separator: "\n")
-                        : row.outputLines.joined(separator: "\n")
+                if let preview = row.outputPresentation.preview, let output = row.outputPresentation.trimmedOutput {
+                    let folded = preview.hiddenLines > 0 || preview.clipped
+                    let revealMatch = folded && !highlightQuery.isEmpty && preview.hiddenMatch(in: output, query: highlightQuery)
+                    let showFull = showAllOutputLines || revealMatch
+                    let text = showFull ? output : preview.text
 
-                    FeedHighlightText.text(visibleText, query: highlightQuery, highlightColor: highlightColor)
-                        .font(.system(size: monoFontSize, design: .monospaced))
-                        .lineSpacing(max(2, monoFontSize * 0.25))
-                        .foregroundStyle(theme.textColor)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 9)
-                        .background(codeBackgroundColor, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderColor, lineWidth: 1))
+                    let outputText = FeedHighlightText.text(text, query: highlightQuery, highlightColor: highlightColor)
+                    Group {
+                        if preview.tail && !showFull {
+                            // Long lines must not wrap the latest progress out of the preview.
+                            ScrollView(.horizontal) {
+                                outputText.fixedSize()
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            outputText
+                        }
+                    }
+                    .font(.system(size: monoFontSize, design: .monospaced))
+                    .lineSpacing(max(2, monoFontSize * 0.25))
+                    .foregroundStyle(theme.textColor)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .background(codeBackgroundColor, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderColor, lineWidth: 1))
 
-                    if needsFold {
+                    if folded && !revealMatch {
                         Button {
                             onToggleAllLines()
                         } label: {
-                            Text("Show \(row.outputLines.count - 10) more lines")
-                                .font(.system(size: metaFontSize))
-                                .foregroundStyle(theme.linkColor)
+                            Group {
+                                if showAllOutputLines {
+                                    Text("Show less")
+                                } else if preview.clipped {
+                                    Text("Show full output")
+                                } else if preview.tail {
+                                    Text("Show \(preview.hiddenLines) earlier lines")
+                                } else {
+                                    Text("Show \(preview.hiddenLines) more lines")
+                                }
+                            }
+                            .font(.system(size: metaFontSize))
+                            .foregroundStyle(theme.linkColor)
                         }
                         .buttonStyle(.plain)
                     }

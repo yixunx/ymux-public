@@ -5,8 +5,8 @@ import Foundation
 /// operation or a lock behind. When the goal's lead or a worker (of the goal or its
 /// subgoals) is running, the Mac asks first: let them finish, which is what marking
 /// done always did, or stop them too. Stopping interrupts each one through the
-/// ordinary interrupt path; once it settles, the usual cleanup retires the worker and
-/// parks the lead's terminal (#82, #158). A finished goal starts no new turns for its
+/// ordinary interrupt path. Once it settles, cleanup parks the terminal and archives
+/// the worker or lead (#82, #158, #551). A finished goal starts no new turns for its
 /// agents, so an interrupted lead gets no review of it.
 extension WorkspaceView {
     /// Whether an agent is doing something you'd call running: a turn in progress

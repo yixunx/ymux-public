@@ -91,7 +91,9 @@ extension HostAPI {
         /// All Pi choices, including disabled ones, for the Mac’s existing Models settings.
         public var piCatalog: [Model]?
         public var agyCatalog: [Model]?
-        public init(revision: Int, host: HostStatus, settings: WorkspaceSettings, goals: [WorkspaceGoal], sessions: [WorkspaceSession], goalOrder: [String], pinnedSessions: [String: String], projects: [WorkspaceProject], projectIcons: [String: String], attention: [WorkspaceAttention], models: [Model], piCatalog: [Model]? = nil, agyCatalog: [Model]? = nil) {
+        public var usageLimits: UsageLimits?
+        public init(revision: Int, host: HostStatus, settings: WorkspaceSettings, goals: [WorkspaceGoal], sessions: [WorkspaceSession], goalOrder: [String], pinnedSessions: [String: String], projects: [WorkspaceProject], projectIcons: [String: String], attention: [WorkspaceAttention], models: [Model], piCatalog: [Model]? = nil, agyCatalog: [Model]? = nil, usageLimits: UsageLimits? = nil) {
+            self.usageLimits = usageLimits
             self.revision = revision; self.host = host; self.settings = settings; self.goals = goals; self.sessions = sessions; self.goalOrder = goalOrder
             self.pinnedSessions = pinnedSessions; self.projects = projects; self.projectIcons = projectIcons; self.attention = attention; self.models = models; self.piCatalog = piCatalog; self.agyCatalog = agyCatalog
         }
@@ -294,6 +296,9 @@ extension HostAPI {
         public var lastModelUsed: String?
         public var manager: Bool
         public var standalone: Bool
+        /// The same summary as quickChat.list, including before the first message.
+        /// Older v2 hosts only send the session flag and optional discussion fields.
+        public var quickChatState: ManagerState?
         public var quickChatEntries: [Entry]?
         public var quickChatName: String?
         public var quickChatUnseenAt: Date?
@@ -368,14 +373,17 @@ extension HostAPI {
         public var models: [Model]?
         public var piCatalog: [Model]?
         public var agyCatalog: [Model]?
-        public init(revision: Int, goals: [WorkspaceGoal] = [], removedGoals: [String] = [], sessions: [WorkspaceSession] = [], removedSessions: [String] = [], host: HostStatus? = nil, settings: WorkspaceSettings? = nil, goalOrder: [String]? = nil, pinnedSessions: [String: String]? = nil, projects: [WorkspaceProject]? = nil, projectIcons: [String: String]? = nil, attention: [WorkspaceAttention]? = nil, models: [Model]? = nil, piCatalog: [Model]? = nil, agyCatalog: [Model]? = nil) {
+        public var usageLimits: UsageLimits?
+        public var usageLimitsCleared: Bool?
+        public init(revision: Int, goals: [WorkspaceGoal] = [], removedGoals: [String] = [], sessions: [WorkspaceSession] = [], removedSessions: [String] = [], host: HostStatus? = nil, settings: WorkspaceSettings? = nil, goalOrder: [String]? = nil, pinnedSessions: [String: String]? = nil, projects: [WorkspaceProject]? = nil, projectIcons: [String: String]? = nil, attention: [WorkspaceAttention]? = nil, models: [Model]? = nil, piCatalog: [Model]? = nil, agyCatalog: [Model]? = nil, usageLimits: UsageLimits? = nil) {
+            self.usageLimits = usageLimits
             self.revision = revision; self.goals = goals; self.removedGoals = removedGoals; self.sessions = sessions; self.removedSessions = removedSessions
             self.host = host; self.settings = settings; self.goalOrder = goalOrder; self.pinnedSessions = pinnedSessions; self.projects = projects
             self.projectIcons = projectIcons; self.attention = attention; self.models = models; self.piCatalog = piCatalog; self.agyCatalog = agyCatalog
         }
         public var isEmpty: Bool {
             goals.isEmpty && removedGoals.isEmpty && sessions.isEmpty && removedSessions.isEmpty && host == nil && settings == nil && goalOrder == nil
-                && pinnedSessions == nil && projects == nil && projectIcons == nil && attention == nil && models == nil && piCatalog == nil && agyCatalog == nil
+                && pinnedSessions == nil && projects == nil && projectIcons == nil && attention == nil && models == nil && piCatalog == nil && agyCatalog == nil && usageLimits == nil && usageLimitsCleared == nil
         }
     }
 
@@ -467,6 +475,8 @@ extension HostAPI.Workspace {
         if let v = change.attention { attention = v }
         if let v = change.models { models = v }
         if let v = change.piCatalog { piCatalog = v }
+        if change.usageLimitsCleared == true { usageLimits = nil }
+        else if let v = change.usageLimits { usageLimits = v }
         if let v = change.agyCatalog { agyCatalog = v }
     }
     /// New entries (oldest first) for a goal's recent entries.
