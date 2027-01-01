@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.397.0
+
+- **Keep discussion text motionless when opening and closing Find (`⌘F`).**
+  - Generalizes `LedgerStack`'s top-edge viewport stabilization in goal and session discussions (Goal Discussion, Goal Manager, Quick Chat, and Past Sessions) so inserting or dismissing the full-width `DiscussionFindPane` find bar (or other top panels without an appended entry) holds the previous WebKit paint at its window position until the resized frame is presented.
+  - Eliminates the ~28–30 pt downward-then-upward bounce when opening `⌘F` while pinned to the bottom, preserves reading position and text selection when toggling `⌘F` in history or pressing `Escape` right after jumping to a search match, handles rapid open/close toggles cleanly, and leaves short discussions, composer resizes, split/window resizes, and goal switches unaffected.
+
 ## 0.396.0
 
 - **Replace the focused-pane top line with a subtle focused header tint, tone down the Chat UI composer focus border, and move focused-pane settings under Appearance** (follow-up to [#544](https://github.com/yixunx/ymux/issues/544)).

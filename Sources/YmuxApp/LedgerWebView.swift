@@ -332,7 +332,7 @@ struct LedgerWebView: NSViewRepresentable {
         private var navigation: WKNavigation?
         /// Loads `html`, with what its goal mentions are now.
         func load(_ view: WKWebView) {
-            replyViewport = nil
+            resetPlacement(view)
             mentions.show(html, on: mentionHost, in: view)
             navigation = view.loadHTMLString(mentions.fill(html), baseURL: nil)
         }
@@ -349,8 +349,11 @@ struct LedgerWebView: NSViewRepresentable {
         var find: LedgerFind?, findIndex = LedgerFindScript.firstMatch, revealFind = false
         var onChoice: ((String, Int, [String]) -> Void)?
         var replyViewport: (top: CGFloat, windowSize: CGSize)?
-        var replyPlacement = 0
-        weak var replyClip: CALayer?
+        func resetPlacement(_ view: WKWebView) {
+            replyViewport = nil
+            guard let stack = view.superview as? LedgerStack, view === stack.current else { return }
+            stack.resetViewport()
+        }
         var onAction: ((String, String, String) -> Void)?
         var onFindEdge: ((Int) -> Void)?
         var fetchAsset: (@MainActor (String) async -> Bool)?
@@ -412,7 +415,7 @@ struct LedgerWebView: NSViewRepresentable {
                            anchor: String?, bottom: Bool, waitForViewport: Bool = false, presented: (() -> Void)? = nil) -> Bool {
             guard !loading, self.blocks != nil, self.head == head else { return false }
             let expected = blocks.map(\.id)
-            replyViewport = nil
+            resetPlacement(view)
             self.identity = identity; self.entryCount = entryCount; self.html = html; self.blocks = blocks
             self.anchor = nil; pendingExpand = nil; revealFind = false; incomingStart = nil
             mentions.show(html, on: mentionHost, in: view)
@@ -641,47 +644,135 @@ final class LedgerStack: NSView {
         currentBridge.onChoice?(fields[1], index, Array(fields.dropFirst(3)))
     }
 
-    /// When Needs You opens or closes, size WebKit immediately but keep the
-    /// previous frame at its window position until the new frame is presented.
-    /// Changes at the composer edge alone need no offset.
+    private var previousViewport: (top: CGFloat, windowSize: CGSize)?
+    private var placement = 0
+    private weak var viewportClip: CALayer?
+
+    // A header can change without any change to the representable's inputs.
+    // Remember the actual layout, including the first one after a page switch.
+    override func layout() {
+        super.layout()
+        rememberViewport()
+    }
+
+    private func rememberViewport() {
+        previousViewport = window.map { (convert(bounds, to: nil).maxY, $0.frame.size) }
+    }
+
+    /// When a panel opens above the discussion, keep the previous paint at its
+    /// window position until WebKit presents the new one. A composer resize
+    /// doesn't move the top, and a new window size or width can reflow the text.
     override func resizeSubviews(withOldSize oldSize: NSSize) {
-        super.resizeSubviews(withOldSize: oldSize)
-        let bridge = currentBridge
-        guard let previous = bridge.replyViewport, previous.windowSize == window?.frame.size,
-              bounds.width == oldSize.width, bounds.height != oldSize.height else { return }
-        let offset = previous.top - convert(bounds, to: nil).maxY
-        guard offset != 0 else { return }
-        if offset > 0 {
+        let reply = currentBridge.replyViewport
+        let previous = reply ?? previousViewport
+        rememberViewport()
+        guard let previous, let next = previousViewport, previous.windowSize == next.windowSize,
+              !currentBridge.loading, currentBridge.blocks != nil, oldSize.width == bounds.width,
+              oldSize.height != bounds.height, previous.top != next.top,
+              reply != nil || previous.top - next.top == oldSize.height - bounds.height else {
+            super.resizeSubviews(withOldSize: oldSize)
+            if current.frame != bounds { finishPlacement() }
+            return
+        }
+        if reply != nil {
+            super.resizeSubviews(withOldSize: oldSize)
+            let offset = previous.top - next.top
+            // A followed post (including a tall one opened at its start) needs
+            // no adjustment. A new post still below the viewport means history.
+            if offset > 0 {
+                current.evaluateJavaScript("""
+                    if (document.querySelector('#thread > :last-child')?.getBoundingClientRect().top >= innerHeight) {
+                        if (window.__ymuxPin) window.__ymuxPin.end = false;
+                        window.scrollBy(0,\(offset - current.frame.minY));
+                    }
+                    """, completionHandler: nil)
+            }
+            holdFrame(at: offset)
+            return
+        }
+
+        // Find, notices and panel changes without an append. The bottom edge is
+        // fixed. Measure from the actual web frame: a rapid toggle may reverse
+        // a grow that hasn't been applied yet, or a shrink that's still held.
+        spare?.frame = bounds
+        let delta = current.bounds.height - bounds.height
+        if delta < 0 {
+            grow(by: -delta)
+        } else {
+            if delta > 0 {
+                current.setFrameSize(bounds.size)
+                current.evaluateJavaScript("""
+                    if (window.__ymuxPin?.end) window.scrollTo(0,document.documentElement.scrollHeight);
+                    else if (scrollY > 0) window.scrollBy(0,\(delta));
+                    """, completionHandler: nil)
+            }
+            holdFrame(at: current.frame.minY + delta)
+        }
+    }
+
+    private func grow(by height: CGFloat) {
+        // WebKit clamps the old paint to the new end immediately on grow.
+        // Keep the bottom-aligned frame until we know how much of the move
+        // that clamp will cover. At the end it covers the entire change.
+        // Escape can beat the scroll event from a match's scrollIntoView.
+        // Read the actual gap before resizing, using pinScript's end tolerance.
+        let ticket = beginPlacement()
+        current.evaluateJavaScript("""
+            (() => {
+                const gap = document.documentElement.scrollHeight - innerHeight - scrollY;
+                if (gap <= 2) return 0;
+                if (window.__ymuxPin) window.__ymuxPin.end = false;
+                return scrollY > 0 ? gap : 0;
+            })()
+            """) { [weak self] value, _ in
+            guard let self, self.placement == ticket else { return }
+            guard let gap = value as? Double, gap > 0 else {
+                self.finishPlacement()
+                return
+            }
+            let shift = min(height, gap)
+            self.current.setFrameSize(self.bounds.size)
+            self.current.evaluateJavaScript("window.scrollBy(0,-\(shift))", completionHandler: nil)
+            self.holdFrame(at: self.current.frame.minY - shift)
+        }
+    }
+
+    private func holdFrame(at offset: CGFloat) {
+        if offset > 0, viewportClip == nil {
             // The stack clips the top under the new panel. WebKit's viewport layer
             // already has the smaller size and would also cut off the old bottom.
-            if bridge.replyClip == nil {
-                bridge.replyClip = current.layer?.sublayers?.first { $0.frame == current.bounds && $0.masksToBounds }
-                bridge.replyClip?.masksToBounds = false
-            }
-            // After the patch, a new post still below the viewport means the reader
-            // stayed in history. Keep that text at its window position. A followed
-            // post (including a tall one opened at its start) needs no adjustment.
-            let delta = offset - current.frame.minY
-            current.evaluateJavaScript("""
-                if (document.querySelector('#thread > :last-child')?.getBoundingClientRect().top >= innerHeight) {
-                    if (window.__ymuxPin) window.__ymuxPin.end = false;
-                    window.scrollBy(0,\(delta));
-                }
-                """, completionHandler: nil)
+            viewportClip = current.layer?.sublayers?.first { $0.frame == current.bounds && $0.masksToBounds }
+            viewportClip?.masksToBounds = false
         }
         current.setFrameOrigin(NSPoint(x: 0, y: offset))
-        bridge.replyPlacement += 1
-        let ticket = bridge.replyPlacement
-        let finish = { [weak bridge, weak current] in
-            guard let bridge, bridge.replyPlacement == ticket else { return }
-            bridge.replyPlacement += 1
-            bridge.replyClip?.masksToBounds = true
-            bridge.replyClip = nil
-            current?.setFrameOrigin(.zero)
+        let ticket = beginPlacement()
+        Self.afterPresentation(current) { [weak self] in
+            guard let self, self.placement == ticket else { return }
+            self.finishPlacement()
         }
-        Self.afterPresentation(current, then: finish)
+    }
+
+    private func beginPlacement() -> Int {
+        placement += 1
         // Covered windows may not present a frame. Use the same fallback as a goal switch.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: finish)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, placement] in
+            guard let self, self.placement == placement else { return }
+            self.finishPlacement()
+        }
+        return placement
+    }
+
+    fileprivate func resetViewport() {
+        previousViewport = nil
+        finishPlacement()
+        needsLayout = true
+    }
+
+    private func finishPlacement() {
+        placement += 1
+        viewportClip?.masksToBounds = true
+        viewportClip = nil
+        if current.frame != bounds { current.frame = bounds }
     }
 
     #if DEBUG || YMUX_PROBE
@@ -727,6 +818,7 @@ final class LedgerStack: NSView {
     }
 
     private func pageLoaded() {
+        rememberViewport()
         if panel?.source === self { markApp(panel?.mode.app?.ref.key) }
         refreshSpare()
     }
@@ -803,6 +895,7 @@ final class LedgerStack: NSView {
     func flip(now: Bool = false) {
         guard let spare, let bridge = spareBridge else { return }
         let old = current, oldBridge = currentBridge
+        oldBridge.resetPlacement(old)
         let focused = window?.firstResponder === old
         current = spare; currentBridge = bridge
         self.spare = old; spareBridge = oldBridge
