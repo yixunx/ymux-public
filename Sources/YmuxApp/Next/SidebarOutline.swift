@@ -70,7 +70,7 @@ struct SidebarSectionState: Equatable {
 enum SidebarRow: Equatable {
     /// The top buttons, in one row of their own (#489).
     case navigation(SidebarNavSpec)
-    case manager, managerConversation(String), quickChat
+    case manager, managerConversation(String), quickChat, chat(String?, String?)
     /// A question from an agent outside any goal.
     case question(Session.Ref)
     case header(SidebarHeader)
@@ -85,6 +85,7 @@ enum SidebarRow: Equatable {
         case .manager: return .manager
         case .managerConversation(let id): return .managerConversation(id)
         case .quickChat: return .quickChat
+        case .chat(let host, let id): return .chat(host, id)
         case .goal(let goal): return .goal(goal.id)
         case .review(let review): return .review(goal: review.goalID, guide: review.review.id)
         // Its buttons select their pages themselves; the row itself never is.
@@ -216,6 +217,17 @@ struct SidebarSpec {
             specs.append(SidebarSpec(id: "nav:manager:" + id, row: index == 0 ? .manager : .managerConversation(id)))
         }
         specs.append(SidebarSpec(id: "nav:quickChat", row: .quickChat))
+        for id in projection.quickChatIDs.dropFirst() {
+            specs.append(SidebarSpec(id: "nav:quickChat:" + id, row: .chat(nil, id)))
+        }
+        for remote in remotes where remote.hello?.supports(.quickChat) == true {
+            let key = "nav:quickChat:" + remote.config.id
+            let ids = remote.projection.quickChatIDs
+            if ids.isEmpty { specs.append(SidebarSpec(id: key, row: .chat(remote.config.id, nil))) }
+            for id in ids {
+                specs.append(SidebarSpec(id: key + ":" + id, row: .chat(remote.config.id, id)))
+            }
+        }
         if !projection.unfiledInputSessions.isEmpty {
             specs.append(header(.questions, nil, .collapsible("questions"),
                                 children: projection.unfiledInputSessions.map { SidebarSpec(id: "q:" + $0.id, row: .question($0)) }))
@@ -761,7 +773,7 @@ struct SidebarSpec {
         guard let item = item as? SidebarOutlineItem else { return Self.minimumRowHeight }
         switch item.row {
         case .header: return Self.headerHeight
-        case .manager, .managerConversation, .quickChat: return 30
+        case .manager, .managerConversation, .quickChat, .chat: return 30
         case .review, .emptyGroup, .showMore: return Self.minimumRowHeight
         case .goal, .question, .navigation: return measure(item)
         }
@@ -878,8 +890,10 @@ struct SidebarSpec {
         case .manager, .managerConversation:
             let id = item.row.destination?.managerID ?? inputs.model.view.topManager?.id
             body = AnyView(ManagerNavRow(model: inputs.model, id: id, action: inputs.managerAction).sidebarCaptureID("dest:manager"))
-        case .quickChat:
-            body = AnyView(QuickChatNavRow(model: inputs.model).sidebarCaptureID("dest:quickChat")
+        case .quickChat, .chat:
+            let page = item.row.destination
+            let host: any WorkspaceHost = page?.chatHost.flatMap { id in inputs.remotes.first { $0.config.id == id } } ?? inputs.model
+            body = AnyView(QuickChatNavRow(model: host, id: page?.chatID, action: inputs.managerAction).sidebarCaptureID("dest:quickChat")
                 .help("A goal-free agent for quick questions"))
         case .question(let session):
             let model = inputs.model

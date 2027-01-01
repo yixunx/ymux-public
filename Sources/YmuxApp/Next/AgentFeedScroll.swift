@@ -216,6 +216,29 @@ struct AgentFeedScrollState: Equatable {
         }
     }
 
+    /// Computes the scroll origin Y needed to bring a collapsed work-group header back near the top
+    /// of the viewport (`topPadding` below the visible top edge). Returns `nil` when the header's
+    /// top edge is already visible inside the viewport or the document fits without scrolling.
+    static func collapsedHeaderRevealOriginY(
+        headerMinYInClip: CGFloat,
+        headerMaxYInClip: CGFloat,
+        metrics: FeedScrollMetrics,
+        topPadding: CGFloat = 8
+    ) -> CGFloat? {
+        guard metrics.scrollableHeight > geometryEpsilon else { return nil }
+        if metrics.isFlipped {
+            let visibleTop = metrics.scrollOriginY + metrics.topInset
+            guard headerMinYInClip < visibleTop - geometryEpsilon else { return nil }
+            let desired = headerMinYInClip - topPadding - metrics.topInset
+            return min(max(desired, metrics.topOriginY), metrics.bottomOriginY)
+        } else {
+            let visibleTop = metrics.scrollOriginY + metrics.viewportHeight - metrics.topInset
+            guard headerMaxYInClip > visibleTop + geometryEpsilon else { return nil }
+            let desired = headerMaxYInClip + topPadding + metrics.topInset - metrics.viewportHeight
+            return min(max(desired, metrics.bottomOriginY), metrics.topOriginY)
+        }
+    }
+
     /// Called when the user explicitly requests jumping to the bottom (clicking Latest or sending).
     mutating func requestPinToBottom(current metrics: FeedScrollMetrics?) -> Action {
         isPinnedToBottom = true
@@ -363,11 +386,20 @@ struct AgentFeedScrollState: Equatable {
     private var scrollWheelMonitor: Any?
     private var suppressBoundsObservation = 0
     fileprivate(set) var timelineGeneration = 0
+    private struct CollapsedHeaderReveal {
+        weak var headerView: NSView?
+        var topPadding: CGFloat
+        var baselineDocHeight: CGFloat
+        var generation: Int
+    }
+
     private var animationGeneration = 0
     private var prependGeneration = 0
+    private var headerRevealGeneration = 0
     private var pendingPostLayoutPin = false
     private var pendingRestoreAnchor: FeedScrollAnchor?
     private var prependBaseline: AgentFeedScrollState.PrependBaseline?
+    private var pendingCollapsedHeaderReveal: CollapsedHeaderReveal?
     private var nearTopLoadInFlight = false
     private var upwardWheelAccumulator: CGFloat = 0
     private static let nearTopThreshold: CGFloat = 120
@@ -454,16 +486,59 @@ struct AgentFeedScrollState: Equatable {
         if let scrollView {
             attach(to: scrollView)
         }
-        guard state.isPinnedToBottom, prependBaseline == nil else { return }
+        guard state.isPinnedToBottom, prependBaseline == nil, pendingCollapsedHeaderReveal == nil else { return }
         onLayoutChanged()
         schedulePostLayoutPin()
+    }
+
+    /// Arms a one-shot scroll adjustment before collapsing an expanded work group via its guide rail.
+    /// If the group header is scrolled above the visible viewport, collapsing brings the header back
+    /// near the top of the viewport once layout settles instead of leaving the user in unrelated rows.
+    func prepareRevealCollapsedHeader(_ headerView: NSView, topPadding: CGFloat = 8) {
+        if let sv = headerView.enclosingScrollView {
+            attach(to: sv)
+        }
+        guard let scrollView, let metrics = currentMetrics() else { return }
+        let clip = scrollView.contentView
+        let rectInClip = headerView.convert(headerView.bounds, to: clip)
+        guard AgentFeedScrollState.collapsedHeaderRevealOriginY(
+            headerMinYInClip: rectInClip.minY,
+            headerMaxYInClip: rectInClip.maxY,
+            metrics: metrics,
+            topPadding: topPadding
+        ) != nil else {
+            return
+        }
+
+        headerRevealGeneration += 1
+        let gen = headerRevealGeneration
+        animationGeneration += 1
+        state.isAnimatingToBottom = false
+        pendingCollapsedHeaderReveal = CollapsedHeaderReveal(
+            headerView: headerView,
+            topPadding: topPadding,
+            baselineDocHeight: metrics.documentHeight,
+            generation: gen
+        )
+
+        // Fallback when collapsing does not shrink document height (e.g. every row remains surfaced)
+        // or layout settles without a subsequent document-frame change.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, self.pendingCollapsedHeaderReveal?.generation == gen else { return }
+            if let scrollView = self.scrollView {
+                scrollView.layoutSubtreeIfNeeded()
+            }
+            self.resolveCollapsedHeaderReveal()
+        }
     }
 
     func resetForNewSession() {
         animationGeneration += 1
         prependGeneration += 1
+        headerRevealGeneration += 1
         pendingRestoreAnchor = nil
         prependBaseline = nil
+        pendingCollapsedHeaderReveal = nil
         nearTopLoadInFlight = false
         upwardWheelAccumulator = 0
         state.resetForSession()
@@ -476,6 +551,8 @@ struct AgentFeedScrollState: Equatable {
     /// consume the incoming anchor on a scroll view that's being torn down.
     func detachTimeline() {
         timelineGeneration += 1
+        headerRevealGeneration += 1
+        pendingCollapsedHeaderReveal = nil
         if let metrics = currentMetrics() { state.lastMetrics = metrics }
         detachObservers()
         scrollView = nil
@@ -506,7 +583,9 @@ struct AgentFeedScrollState: Equatable {
     func restoreAnchor(_ anchor: FeedScrollAnchor?) {
         animationGeneration += 1
         prependGeneration += 1
+        headerRevealGeneration += 1
         prependBaseline = nil
+        pendingCollapsedHeaderReveal = nil
         nearTopLoadInFlight = false
         upwardWheelAccumulator = 0
         guard let anchor, !anchor.isPinnedToBottom else {
@@ -530,6 +609,8 @@ struct AgentFeedScrollState: Equatable {
         let wasPinned = state.isPinnedToBottom
         prependGeneration += 1
         let gen = prependGeneration
+        headerRevealGeneration += 1
+        pendingCollapsedHeaderReveal = nil
         animationGeneration += 1
         state.isAnimatingToBottom = false
         // Pause auto-pinning immediately so any queued post-layout pin cannot yank back to bottom
@@ -627,7 +708,9 @@ struct AgentFeedScrollState: Equatable {
             attach(to: scrollView)
         }
         prependGeneration += 1
+        headerRevealGeneration += 1
         prependBaseline = nil
+        pendingCollapsedHeaderReveal = nil
         nearTopLoadInFlight = false
         upwardWheelAccumulator = 0
         let metrics = currentMetrics()
@@ -681,6 +764,8 @@ struct AgentFeedScrollState: Equatable {
 
     private func onWillStartLiveScroll() {
         animationGeneration += 1
+        headerRevealGeneration += 1
+        pendingCollapsedHeaderReveal = nil
         guard let metrics = currentMetrics() else { return }
         state.beginLiveScroll(metrics: metrics)
         publishPinnedState()
@@ -733,6 +818,13 @@ struct AgentFeedScrollState: Equatable {
             return
         }
 
+        if let reveal = pendingCollapsedHeaderReveal {
+            if metrics.documentHeight < reveal.baselineDocHeight - 0.5 {
+                resolveCollapsedHeaderReveal()
+            }
+            return
+        }
+
         if let anchor = pendingRestoreAnchor {
             pendingRestoreAnchor = nil
             let clampedY: CGFloat
@@ -757,6 +849,10 @@ struct AgentFeedScrollState: Equatable {
         guard suppressBoundsObservation == 0 else { return }
         guard let metrics = currentMetrics() else { return }
         if prependBaseline != nil && nearTopLoadInFlight {
+            state.lastMetrics = metrics
+            return
+        }
+        if pendingCollapsedHeaderReveal != nil {
             state.lastMetrics = metrics
             return
         }
@@ -838,13 +934,44 @@ struct AgentFeedScrollState: Equatable {
         }
     }
 
+    private func resolveCollapsedHeaderReveal() {
+        guard let reveal = pendingCollapsedHeaderReveal else { return }
+        pendingCollapsedHeaderReveal = nil
+        guard let scrollView, let headerView = reveal.headerView,
+              headerView.enclosingScrollView === scrollView,
+              let metrics = currentMetrics() else {
+            return
+        }
+        let clip = scrollView.contentView
+        let rectInClip = headerView.convert(headerView.bounds, to: clip)
+        if let targetY = AgentFeedScrollState.collapsedHeaderRevealOriginY(
+            headerMinYInClip: rectInClip.minY,
+            headerMaxYInClip: rectInClip.maxY,
+            metrics: metrics,
+            topPadding: reveal.topPadding
+        ) {
+            applyScroll(toY: targetY)
+            if let refreshed = currentMetrics() {
+                state.isPinnedToBottom = refreshed.scrollableHeight <= 0.5 || refreshed.distanceFromBottom <= 0.5
+                publishPinnedState()
+            }
+        } else {
+            let action = state.handleLayoutChange(metrics: metrics)
+            publishPinnedState()
+            if case .pinToBottom(let y) = action {
+                applyScroll(toY: y)
+            }
+        }
+    }
+
     private func schedulePostLayoutPin() {
         guard !pendingPostLayoutPin else { return }
         pendingPostLayoutPin = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.pendingPostLayoutPin = false
-            guard self.state.isPinnedToBottom, !self.state.isLiveScrolling, self.prependBaseline == nil else { return }
+            guard self.state.isPinnedToBottom, !self.state.isLiveScrolling,
+                  self.prependBaseline == nil, self.pendingCollapsedHeaderReveal == nil else { return }
             if let scrollView = self.scrollView {
                 self.attach(to: scrollView)
                 scrollView.layoutSubtreeIfNeeded()

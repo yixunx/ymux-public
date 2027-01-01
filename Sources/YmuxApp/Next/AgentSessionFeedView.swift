@@ -21,6 +21,7 @@ typealias ToolOutputPresentation = YmuxProtocol.ToolOutputPresentation
 struct AgentSessionFeedView: View {
     @LiveModel var model: any WorkspaceHost
     let session: Session
+    let showsComposer: Bool
 
     @Environment(\.workspaceWindow) private var workspace
     @StateObject private var fallbackStore = AgentFeedSessionStore()
@@ -29,9 +30,10 @@ struct AgentSessionFeedView: View {
     @State private var activeKey: String?
     @State private var visibilityToken = UUID()
 
-    init(model: any WorkspaceHost, session: Session) {
+    init(model: any WorkspaceHost, session: Session, showsComposer: Bool = true) {
         _model = LiveModel(wrappedValue: model)
         self.session = session
+        self.showsComposer = showsComposer
     }
 
     private var store: AgentFeedSessionStore {
@@ -48,6 +50,7 @@ struct AgentSessionFeedView: View {
         AgentSessionFeedContent(
             model: model,
             session: session,
+            showsComposer: showsComposer,
             sessionKey: sessionKey,
             channel: channel,
             store: activeStore,
@@ -83,6 +86,7 @@ struct AgentSessionFeedView: View {
 private struct AgentSessionFeedContent: View {
     @LiveModel var model: any WorkspaceHost
     let session: Session
+    let showsComposer: Bool
     let sessionKey: String
     @ObservedObject var channel: SessionFeedChannel
     @ObservedObject var store: AgentFeedSessionStore
@@ -463,6 +467,9 @@ private struct AgentSessionFeedContent: View {
                                             onToggle: { toggleID in
                                                 store.toggleExpanded(toggleID, for: sessionKey)
                                                 scrollController.noteContentMayChange()
+                                            },
+                                            onRevealCollapsedHeader: { headerView in
+                                                scrollController.prepareRevealCollapsedHeader(headerView)
                                             }
                                         )
                                         .equatable()
@@ -484,6 +491,7 @@ private struct AgentSessionFeedContent: View {
                                 .foregroundStyle(theme.textColor)
                         }
                         .padding(.leading, 16)
+                        .padding(.trailing, 18)
                         .padding(.top, 12)
                         .id("feed-working-tail")
                     }
@@ -523,23 +531,30 @@ private struct AgentSessionFeedContent: View {
     @ViewBuilder
     private var emptyPlaceholder: some View {
         let latest = session.latestOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasGutter = !isFiltering && (model.view.claudeStartProblems[session.id] != nil || (latest.isEmpty && (isLoading || session.activeTurn != nil)))
         VStack(alignment: .leading, spacing: 6) {
             if isFiltering {
                 Text("No timeline items match “\(activeFilterQuery)”.")
                     .font(.system(size: fontSize))
                     .foregroundStyle(theme.secondaryTextColor)
             } else if let problem = model.view.claudeStartProblems[session.id] {
-                Label(problem, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: fontSize))
-                    .foregroundStyle(theme.attentionColor)
-                    .textSelection(.enabled)
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: max(10, fontSize - 1)))
+                        .frame(width: 11)
+                        .foregroundStyle(theme.attentionColor)
+                    Text(problem)
+                        .font(.system(size: fontSize))
+                        .foregroundStyle(theme.attentionColor)
+                        .textSelection(.enabled)
+                }
             } else if !latest.isEmpty {
                 Text(latest)
                     .font(.system(size: fontSize))
                     .foregroundStyle(theme.textColor)
                     .textSelection(.enabled)
             } else if isLoading || session.activeTurn != nil {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     FeedActivityIndicator(reduceMotion: isReduceMotion, color: theme.secondaryTextColor)
                     Text(session.activeTurn != nil ? "Connecting to \(session.provider.title)…" : "Loading session…")
                         .font(.system(size: fontSize))
@@ -552,7 +567,11 @@ private struct AgentSessionFeedContent: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, hasGutter ? 16 : 34)
+        .padding(.trailing, 18)
         .padding(.vertical, 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("feed-empty-placeholder")
     }
 
     // MARK: - Unified Bottom Dock (Approval + Steps + Composer)
@@ -573,7 +592,18 @@ private struct AgentSessionFeedContent: View {
                 )
                 Divider()
             }
-            composerBox
+            if showsComposer {
+                composerBox
+            } else {
+                HStack(spacing: 12) {
+                    utilityControls
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("feed-utility-bar")
+            }
         }
         .background(theme.backgroundColor)
     }
@@ -690,28 +720,7 @@ private struct AgentSessionFeedContent: View {
                 }
 
                 HStack(spacing: 12) {
-                    if session.readOnly || session.provider == .agy {
-                        Text(session.readOnly ? "Read-only" : "Auto")
-                            .font(.system(size: metaFontSize))
-                            .foregroundStyle(session.readOnly ? theme.attentionColor : theme.mutedTextColor)
-                    }
-
-                    FeedMeter(channel: model.liveOutput.meterChannel(for: session.id), fallback: fallbackMeter, fresh: freshThreshold) {
-                        if inspection.isOpen { dismissInspection() } else { inspection.isOpen = true }
-                    }
-                    .font(.system(size: metaFontSize))
-
-                    Button {
-                        toggleFind()
-                    } label: {
-                        Text("Filter")
-                            .font(.system(size: metaFontSize))
-                            .foregroundStyle(uiState.showFind ? theme.linkColor : theme.mutedTextColor)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Filter timeline (⌘F)")
-                    .accessibilityLabel("Filter timeline")
-                    .accessibilityIdentifier("feed-filter-button")
+                    utilityControls
 
                     Spacer(minLength: 4)
 
@@ -786,6 +795,32 @@ private struct AgentSessionFeedContent: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 12)
         }
+    }
+
+    @ViewBuilder
+    private var utilityControls: some View {
+        if session.readOnly || session.provider == .agy {
+            Text(session.readOnly ? "Read-only" : "Auto")
+                .font(.system(size: metaFontSize))
+                .foregroundStyle(session.readOnly ? theme.attentionColor : theme.mutedTextColor)
+        }
+
+        FeedMeter(channel: model.liveOutput.meterChannel(for: session.id), fallback: fallbackMeter, fresh: freshThreshold) {
+            if inspection.isOpen { dismissInspection() } else { inspection.isOpen = true }
+        }
+        .font(.system(size: metaFontSize))
+
+        Button {
+            toggleFind()
+        } label: {
+            Text("Filter")
+                .font(.system(size: metaFontSize))
+                .foregroundStyle(uiState.showFind ? theme.linkColor : theme.mutedTextColor)
+        }
+        .buttonStyle(.plain)
+        .help("Filter timeline (⌘F)")
+        .accessibilityLabel("Filter timeline")
+        .accessibilityIdentifier("feed-filter-button")
     }
 
     private func submitComposer() {
@@ -1002,6 +1037,7 @@ struct FeedBlockView: View, Equatable {
     let reduceMotion: Bool
     let router: AgentFeedActionRouter
     let onToggle: (String) -> Void
+    var onRevealCollapsedHeader: (NSView) -> Void = { _ in }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         // Work rows retain the entire AgentFeedItem (including all diagnostics).
@@ -1117,10 +1153,26 @@ struct FeedBlockView: View, Equatable {
             )
 
         case .workGroup(let group):
-            workGroupView(group)
-                .onChange(of: destination, initial: true) { _, id in
-                    if let id, !id.didScroll, !expandedIDs.contains(group.id) { onToggle(group.id) }
-                }
+            FeedWorkGroupView(
+                group: group,
+                stamp: stamp,
+                narrow: narrow,
+                destination: destination,
+                fontSize: fontSize,
+                theme: theme,
+                highlightQuery: highlightQuery,
+                expandedIDs: expandedIDs,
+                autoExpandedGroupIDs: autoExpandedGroupIDs,
+                autoExpandedRowIDs: autoExpandedRowIDs,
+                isWaitingForApproval: isWaitingForApproval,
+                reduceMotion: reduceMotion,
+                router: router,
+                onToggle: onToggle,
+                onRevealCollapsedHeader: onRevealCollapsedHeader
+            )
+            .onChange(of: destination, initial: true) { _, id in
+                if let id, !id.didScroll, !expandedIDs.contains(group.id) { onToggle(group.id) }
+            }
 
         case .background(_, let title, let subtitle, let status, _):
             HStack(spacing: 7) {
@@ -1205,13 +1257,41 @@ struct FeedBlockView: View, Equatable {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+}
 
-    private func groupLabel(_ group: FeedWorkGroup, open: Bool, metric: String?) -> some View {
+private struct FeedWorkGroupView: View {
+    let group: FeedWorkGroup
+    let stamp: FeedStamp
+    let narrow: Bool
+    let destination: FeedToolJump?
+    let fontSize: CGFloat
+    let theme: WorkspaceTheme
+    let highlightQuery: String
+    let expandedIDs: Set<String>
+    let autoExpandedGroupIDs: Set<String>
+    let autoExpandedRowIDs: Set<String>
+    let isWaitingForApproval: Bool
+    let reduceMotion: Bool
+    let router: AgentFeedActionRouter
+    let onToggle: (String) -> Void
+    let onRevealCollapsedHeader: (NSView) -> Void
+
+    @State private var railHovering = false
+    @State private var headerAnchor = FeedGroupHeaderAnchorBox()
+
+    private var workFontSize: CGFloat { max(10, fontSize - 1.5) }
+    private var metaFontSize: CGFloat { max(10, fontSize - 2.5) }
+    private var indent: CGFloat { narrow ? 12 : 18 }
+    private var railTop: CGFloat { max(20, (workFontSize * 1.6).rounded()) }
+
+    private func groupLabel(open: Bool, metric: String?) -> some View {
         let title = open || group.collapsedSummary.isEmpty ? group.expandedSummary : group.collapsedSummary
         let summary = Text(verbatim: title)
-            .font(.system(size: workFontSize))
-            .foregroundStyle(theme.secondaryTextColor)
+            .font(.system(size: workFontSize, weight: open ? .medium : .regular))
+            .foregroundStyle(open ? theme.textColor : theme.secondaryTextColor)
             .lineLimit(1)
+        let hasMetrics = group.failureCount > 0 || metric != nil
+        let hasFacts = hasMetrics || stamp.arrow != nil
         let metrics = HStack(spacing: 7) {
             if group.failureCount > 0 {
                 Text(verbatim: "\(group.failureCount) failed")
@@ -1233,77 +1313,273 @@ struct FeedBlockView: View, Equatable {
                     .help(stamp.arrowHelp ?? "")
             }
         }
+        let factsRow = ViewThatFits(in: .horizontal) {
+            HStack(spacing: 7) {
+                if hasMetrics { metrics }
+                arrow
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                if hasMetrics { metrics }
+                arrow
+            }
+        }
 
         return HStack(alignment: .firstTextBaseline, spacing: 7) {
             Image(systemName: open ? "chevron.down" : "chevron.right")
                 .font(.system(size: max(8, workFontSize - 3.5), weight: .semibold))
-                .foregroundStyle(theme.mutedTextColor)
+                .foregroundStyle(railHovering ? theme.textColor : theme.mutedTextColor)
                 .frame(width: 11)
-            // At the minimum panel width keep at least a few words of the summary.
-            // Move the facts below it before letting either clock or a metric clip.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 7) {
-                    summary.frame(minWidth: workFontSize * 6, idealWidth: workFontSize * 6, alignment: .leading)
-                    metrics
-                    arrow
-                }
-                VStack(alignment: .leading, spacing: 3) {
+            if narrow && open {
+                if hasFacts {
+                    VStack(alignment: .leading, spacing: 3) {
+                        summary
+                        factsRow
+                    }
+                } else {
                     summary
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 7) { metrics; arrow }
-                        VStack(alignment: .leading, spacing: 3) { metrics; arrow }
+                }
+            } else {
+                // At the minimum panel width keep at least a few words of the summary.
+                // Move the facts below it before letting either clock or a metric clip.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 7) {
+                        summary.frame(minWidth: workFontSize * 6, idealWidth: workFontSize * 6, alignment: .leading)
+                        if hasMetrics { metrics }
+                        arrow
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        summary
+                        if hasFacts { factsRow }
                     }
                 }
             }
             Spacer(minLength: 0)
-            column
+            FeedTimestampColumn(stamp: stamp, fontSize: fontSize, theme: theme)
         }
         .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    @ViewBuilder
-    private func workGroupView(_ group: FeedWorkGroup) -> some View {
+    var body: some View {
         let metrics = GroupMetrics(group.rows)
         let isGroupOpen = expandedIDs.contains(group.id) || autoExpandedGroupIDs.contains(group.id)
+        let willCollapse = expandedIDs.contains(group.id) && !autoExpandedGroupIDs.contains(group.id)
+        let visibleRows = isGroupOpen ? group.rows : group.surfacedCollapsedRows
 
         VStack(alignment: .leading, spacing: 1) {
             Button {
                 onToggle(group.id)
             } label: {
-                groupLabel(group, open: isGroupOpen, metric: metrics.label)
+                groupLabel(open: isGroupOpen, metric: metrics.label)
             }
             .buttonStyle(.plain)
+            .background(FeedGroupHeaderAnchor(groupID: group.id, box: headerAnchor))
             .accessibilityIdentifier("feed-group-\(group.id)")
 
-            let visibleRows = isGroupOpen ? group.rows : group.surfacedCollapsedRows
-            ForEach(visibleRows) { row in
-                if let header = stamp.rows[row.id]?.header {
-                    Text(verbatim: header)
-                        .font(.system(size: max(10, fontSize - 3)).monospacedDigit())
-                        .foregroundStyle(theme.secondaryTextColor)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
+            if !visibleRows.isEmpty {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(visibleRows) { row in
+                        if let header = stamp.rows[row.id]?.header {
+                            Text(verbatim: header)
+                                .font(.system(size: max(10, fontSize - 3)).monospacedDigit())
+                                .foregroundStyle(theme.secondaryTextColor)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                        }
+                        FeedWorkRowView(
+                            row: row, stamp: stamp.rows[row.id] ?? FeedStamp(),
+                            split: isGroupOpen ? metrics.split[row.id] : nil,
+                            jump: destination?.id == row.id ? destination : nil,
+                            fontSize: fontSize,
+                            theme: theme,
+                            highlightQuery: highlightQuery,
+                            isExpanded: expandedIDs.contains(row.id) || autoExpandedRowIDs.contains(row.id),
+                            showAllOutputLines: expandedIDs.contains("all:" + row.id),
+                            showAllArgLines: expandedIDs.contains("args:" + row.id),
+                            isWaitingForApproval: isWaitingForApproval,
+                            reduceMotion: reduceMotion,
+                            router: router,
+                            onToggleRow: { onToggle(row.id) },
+                            onToggleAllLines: { onToggle("all:" + row.id) },
+                            onToggleAllArgLines: { onToggle("args:" + row.id) }
+                        )
+                    }
                 }
-                FeedWorkRowView(
-                    row: row, stamp: stamp.rows[row.id] ?? FeedStamp(),
-                    split: isGroupOpen ? metrics.split[row.id] : nil,
-                    jump: destination?.id == row.id ? destination : nil,
-                    fontSize: fontSize,
-                    theme: theme,
-                    highlightQuery: highlightQuery,
-                    isExpanded: expandedIDs.contains(row.id) || autoExpandedRowIDs.contains(row.id),
-                    showAllOutputLines: expandedIDs.contains("all:" + row.id),
-                    showAllArgLines: expandedIDs.contains("args:" + row.id),
-                    isWaitingForApproval: isWaitingForApproval,
-                    reduceMotion: reduceMotion,
-                    router: router,
-                    onToggleRow: { onToggle(row.id) },
-                    onToggleAllLines: { onToggle("all:" + row.id) },
-                    onToggleAllArgLines: { onToggle("args:" + row.id) }
-                )
+                .padding(.leading, indent)
+                .padding(.bottom, 6)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .topLeading) {
+            if !visibleRows.isEmpty {
+                FeedGroupRail(
+                    groupID: group.id,
+                    partial: !isGroupOpen,
+                    rowCount: group.rows.count,
+                    hitWidth: indent - 1,
+                    ink: theme.mutedTextColor,
+                    hoverInk: theme.secondaryTextColor,
+                    hovering: $railHovering
+                ) {
+                    if willCollapse, let headerView = headerAnchor.view {
+                        onRevealCollapsedHeader(headerView)
+                    }
+                    onToggle(group.id)
+                }
+                .padding(.top, railTop)
+                .padding(.bottom, 11)
+            }
+        }
+        .onChange(of: visibleRows.isEmpty) { _, empty in
+            if empty { railHovering = false }
+        }
+    }
+}
+
+@MainActor private final class FeedGroupHeaderAnchorBox {
+    weak var view: NSView?
+}
+
+final class FeedGroupHeaderAnchorView: NSView {
+    var groupID: String = ""
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private struct FeedGroupHeaderAnchor: NSViewRepresentable {
+    let groupID: String
+    let box: FeedGroupHeaderAnchorBox
+
+    func makeNSView(context: Context) -> FeedGroupHeaderAnchorView {
+        let view = FeedGroupHeaderAnchorView()
+        view.groupID = groupID
+        box.view = view
+        return view
+    }
+
+    func updateNSView(_ view: FeedGroupHeaderAnchorView, context: Context) {
+        view.groupID = groupID
+        box.view = view
+    }
+}
+
+final class FeedGroupRailHitView: NSView {
+    var groupID: String = ""
+    var onHoverChange: ((Bool) -> Void)?
+    var onClick: (() -> Void)?
+    private var tracking: NSTrackingArea?
+    private var isPressed = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func isAccessibilityElement() -> Bool { false }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            isPressed = false
+            onHoverChange?(false)
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHoverChange?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isPressed = false
+        onHoverChange?(false)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isPressed else { return }
+        isPressed = false
+        let point = convert(event.locationInWindow, from: nil)
+        if bounds.contains(point) {
+            onHoverChange?(false)
+            onClick?()
+        }
+    }
+}
+
+private struct FeedGroupRailHitTarget: NSViewRepresentable {
+    let groupID: String
+    let tooltip: String
+    let onHoverChange: (Bool) -> Void
+    let onClick: () -> Void
+
+    func makeNSView(context: Context) -> FeedGroupRailHitView {
+        let view = FeedGroupRailHitView()
+        update(view)
+        return view
+    }
+
+    func updateNSView(_ view: FeedGroupRailHitView, context: Context) {
+        update(view)
+    }
+
+    private func update(_ view: FeedGroupRailHitView) {
+        view.groupID = groupID
+        if view.toolTip != tooltip { view.toolTip = tooltip }
+        view.onHoverChange = onHoverChange
+        view.onClick = onClick
+    }
+}
+
+private struct FeedGroupRail: View {
+    let groupID: String
+    let partial: Bool
+    let rowCount: Int
+    let hitWidth: CGFloat
+    let ink: Color
+    let hoverInk: Color
+    @Binding var hovering: Bool
+    let toggle: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let tooltip = partial ? "Show all \(rowCount) steps" : "Collapse group"
+        ZStack(alignment: .topLeading) {
+            FeedGroupRailLine()
+                .stroke(
+                    hovering ? hoverInk : ink.opacity(contrast == .increased ? 1 : 0.55),
+                    style: StrokeStyle(lineWidth: hovering ? 2 : 1, dash: partial ? [2, 3] : [])
+                )
+                .allowsHitTesting(false)
+            FeedGroupRailHitTarget(
+                groupID: groupID,
+                tooltip: tooltip,
+                onHoverChange: { hovering = $0 },
+                onClick: toggle
+            )
+        }
+        .frame(width: hitWidth)
+        .frame(maxHeight: .infinity)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct FeedGroupRailLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        guard rect.height > 0 else { return Path() }
+        return Path { path in
+            path.move(to: CGPoint(x: 5.5, y: rect.minY))
+            path.addLine(to: CGPoint(x: 5.5, y: rect.maxY))
+        }
     }
 }
 

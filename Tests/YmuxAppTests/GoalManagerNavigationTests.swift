@@ -186,4 +186,87 @@ final class GoalManagerNavigationTests: XCTestCase {
         }
         XCTAssertEqual(previous, [false, true])
     }
+
+    @MainActor func testGoalManagerPanelHidesDuplicateChatUIComposerAndKeepsUtilityBar() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = try Coordinator(directory: directory)
+        var manager = Session(projectID: directory.path, title: "Goal manager", workspace: directory.path, manager: true)
+        manager.modelChoice = ModelChoice(provider: .agy, model: "gemini-4-neon", effort: "high")
+        manager.threadID = "agy-manager-thread"
+        model.state.sessions = [manager]
+        model.projection.applyIfStale()
+
+        let workspace = WorkspaceWindow(primary: false)
+        let terminals = TerminalPool(model: model)
+        let about = GoalManagerAbout(goalID: "G1", goalTitle: "Review task", hostName: nil, request: "Check it")
+
+        // Side-panel GoalManagerPanel keeps only DiscussionComposer's editor (no stacked Chat UI composer)
+        // while keeping the feed's Filter / Context utility bar accessible.
+        let panelView = GoalManagerPanel(model: model, terminals: terminals, conversationID: manager.id,
+                                         select: { _ in }, about: about, clear: {})
+            .modifier(AgentPanelAppearance(model: model, mode: .goalManager, managerID: manager.id, theme: .solarizedDark))
+            .environment(\.workspaceWindow, workspace)
+            .environment(\.accessibilityEnabled, true)
+        let panelHost = NSHostingView(rootView: panelView)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 700),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = panelHost
+        defer { window.contentView = nil }
+        for _ in 0..<40 {
+            panelHost.layoutSubtreeIfNeeded()
+            if !WorkspaceKeyboard.descendants(panelHost).compactMap({ $0 as? AttachmentTextView }).isEmpty { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        var panelIDs = Set<String>()
+        var aboutElement: AnyObject?
+        var utilityBarElement: AnyObject?
+        func visit(_ node: Any) {
+            let object = node as AnyObject
+            if let id = (object.accessibilityIdentifier?() ?? nil), !id.isEmpty {
+                panelIDs.insert(id)
+                if id == "goal-manager-about" { aboutElement = object }
+                if id == "feed-utility-bar" { utilityBarElement = object }
+            }
+            for child in (object.accessibilityChildren?() ?? nil) ?? [] { visit(child) }
+        }
+        visit(panelHost)
+        let panelViews = WorkspaceKeyboard.descendants(panelHost)
+        let attachmentViews = panelViews.compactMap { $0 as? AttachmentTextView }
+        XCTAssertEqual(attachmentViews.count, 1)
+        XCTAssertEqual(panelViews.compactMap { $0 as? FeedComposerTextView }.count, 0)
+        XCTAssertTrue(panelIDs.contains("feed-utility-bar"), "Expected utility bar, saw: \(panelIDs)")
+        XCTAssertTrue(panelIDs.contains("feed-filter-button"), "Expected Filter button in utility bar, saw: \(panelIDs)")
+        XCTAssertTrue(panelIDs.contains("goal-manager-about"), "Expected Inbox About chip, saw: \(panelIDs)")
+
+        // GoalManagerPanel must not stack extra padding around DiscussionComposer: the composer box
+        // and leading chip must align horizontally with the 14 pt utility/context bar above.
+        let editorScroll = try XCTUnwrap(attachmentViews[0].enclosingScrollView)
+        let editorRect = editorScroll.convert(editorScroll.bounds, to: panelHost)
+        // DiscussionComposer uses 14 pt horizontal padding + 4 pt inner box padding around ComposerEditor.
+        XCTAssertEqual(editorRect.minX, 18, accuracy: 1.5, "Composer leading inset should match utility bar (14 + 4)")
+        XCTAssertEqual(panelHost.bounds.maxX - editorRect.maxX, 18, accuracy: 1.5, "Composer trailing inset should match utility bar (14 + 4)")
+        if let aboutFrame = aboutElement?.accessibilityFrame?(),
+           let barChildren = (utilityBarElement?.accessibilityChildren?() ?? nil),
+           let firstControlFrame = (barChildren.first as AnyObject?)?.accessibilityFrame?(),
+           aboutFrame.width > 0, firstControlFrame.width > 0 {
+            XCTAssertEqual(aboutFrame.minX, firstControlFrame.minX, accuracy: 1.5,
+                           "About chip leading edge should align with the utility/context bar above")
+        }
+
+        // Standalone NextAgentInspector (e.g. beside the Goal manager page) keeps the Chat UI composer.
+        let standalone = NextAgentInspector(model: model, terminals: terminals, sessionID: manager.id)
+            .environment(\.workspaceWindow, workspace)
+        let standaloneHost = NSHostingView(rootView: standalone)
+        window.contentView = standaloneHost
+        for _ in 0..<40 {
+            standaloneHost.layoutSubtreeIfNeeded()
+            if !WorkspaceKeyboard.descendants(standaloneHost).compactMap({ $0 as? FeedComposerTextView }).isEmpty { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let standaloneViews = WorkspaceKeyboard.descendants(standaloneHost)
+        XCTAssertEqual(standaloneViews.compactMap { $0 as? FeedComposerTextView }.count, 1)
+    }
 }

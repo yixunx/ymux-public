@@ -312,7 +312,7 @@ public struct InlineAppError: Error, LocalizedError, Equatable, Sendable {
 
 extension HostAPI {
     /// One app, for `app.state`: the goal (empty for the goal manager), `surface` ("goal" or
-    /// "manager"; quick chat isn't on the host API), the entry and the app's place in it.
+    /// "manager" or "quickChat"), the entry and the app's place in it.
     public struct AppRef: Codable, Sendable, Equatable {
         public var goalID: String; public var surface: String?; public var entryID: String; public var index: Int
         public init(goalID: String, surface: String? = nil, entryID: String, index: Int) { self.goalID = goalID; self.surface = surface; self.entryID = entryID; self.index = index }

@@ -265,6 +265,31 @@ import YmuxProtocol
         XCTAssertTrue(c.newGoalDraft().isEmpty, "nothing to detach is fine")
     }
 
+    func testSideGoalDraftStructuralChangesNotifyHostObservers() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let c = try fixture(root); defer { try? FileManager.default.removeItem(at: root) }
+        let (source, _, _) = try origin(c)
+        var notifications = 0
+        let sub = c.objectWillChange.sink { _ in notifications += 1 }
+        defer { sub.cancel() }
+
+        try c.ui.startNewSideGoal(from: source.id, projectIDs: c.goalProjectIDs(source))
+        XCTAssertEqual(notifications, 1, "starting a side-goal draft should notify .host observers")
+
+        var draft = c.newGoalDraft()
+        draft.title = "Draft typing"
+        c.stageNewGoalDraft(draft)
+        XCTAssertEqual(notifications, 1, "typing in the draft must not spam workspace observers")
+
+        try c.ui.detachNewSideGoal()
+        XCTAssertEqual(notifications, 2, "detaching a side-goal draft should notify .host observers")
+        XCTAssertNil(c.newGoalDraft().spunOffFrom)
+
+        try c.discardNewGoalDraft()
+        XCTAssertEqual(notifications, 3, "discarding a draft should notify .host observers")
+        XCTAssertTrue(c.newGoalDraft().isEmpty)
+    }
+
     /// #398: an Inbox item's goal on a remote host. This Mac owns the draft; the remote host makes
     /// the side goal on its own host, next to its source, and both discussions link to each other.
     /// A host whose ymux can't make side goals gets an ordinary draft, and the user is told why.

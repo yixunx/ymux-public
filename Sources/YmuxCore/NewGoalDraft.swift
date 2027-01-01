@@ -59,6 +59,7 @@ public struct NewGoalDraft: Codable, Equatable {
         storedNewGoalDraft = draft
         do { try persist() }
         catch { storedNewGoalDraft = previous; state.recoveredNewGoalDrafts = recovered; throw error }
+        objectWillChange.send()
     }
     /// The draft stops being a side goal (#398): what was written, and its projects, stay.
     func detachSideGoalDraft() throws {
@@ -66,12 +67,14 @@ public struct NewGoalDraft: Codable, Equatable {
         var draft = before; draft.spunOffFrom = nil
         storedNewGoalDraft = draft
         do { try persist() } catch { storedNewGoalDraft = before; throw error }
+        objectWillChange.send()
     }
     public func discardNewGoalDraft() throws {
         let before = storedNewGoalDraft; storedNewGoalDraft = nil
         do { try persist() } catch { storedNewGoalDraft = before; throw error }
         // Only remove this app-owned abandoned draft after its removal is durable.
         if let before, state.recoveredNewGoalDrafts?[before.id] == nil { try? FileManager.default.removeItem(at: newGoalDraftDirectory(before)) }
+        if before != nil { objectWillChange.send() }
     }
     public func newGoalDraftDirectory(_ draft: NewGoalDraft) -> URL {
         // A decoded invalid ID cannot escape app-owned storage.
@@ -159,6 +162,7 @@ public struct RecoveredNewGoalDraft: Codable, Equatable {
         let previous = storedNewGoalDraft
         storedNewGoalDraft = copy
         do { try persist() } catch { storedNewGoalDraft = previous; throw error }
+        objectWillChange.send()
     }
     /// Clear only the exact draft accepted by the remote. A newer edit belongs to the user.
     func consumeNewGoalDraft(_ draft: NewGoalDraft) throws {
@@ -168,6 +172,7 @@ public struct RecoveredNewGoalDraft: Codable, Equatable {
         consumedNewGoalDraftIDs.insert(draft.id)
         // Imported originals are recovery backups as well as migration markers.
         if state.recoveredNewGoalDrafts?[draft.id] == nil { try? FileManager.default.removeItem(at: newGoalDraftDirectory(draft)) }
+        objectWillChange.send()
     }
     private func copyDraftFiles(from source: URL, to target: URL) throws {
         guard FileManager.default.fileExists(atPath: source.path) else { return }

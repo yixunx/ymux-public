@@ -302,6 +302,7 @@ public struct Snapshot: Codable {
     var closedManagerMessageIDs: [String]?
     /// Quick chat's discussion (#303), the same record for the current quick chat session.
     public var quickChatDiscussion: ManagerDiscussion?
+    public var additionalQuickChatDiscussions: [String: ManagerDiscussion]?
     /// Whether the two discussions' earlier entries were checked for Claude Code's own messages
     /// saved as the user's (#381, PromptAuthor.swift). Checked once.
     public var discussionAuthorsChecked: Bool?

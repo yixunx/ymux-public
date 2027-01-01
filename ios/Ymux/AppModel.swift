@@ -18,9 +18,19 @@ import YmuxProtocol
     private(set) var goalMentions = GoalMentionIndex()
     /// A goal link opened from outside the app: the Goals tab shows the goal.
     var goalRequest: String?
+    private(set) var quickChatRequest: UUID?
+    private(set) var quickChats: [HostAPI.ManagerState] = []
+    private(set) var quickChatThread: HostClient.ManagerThread?
+    var quickChat: HostAPI.ManagerState? { quickChats.first { $0.sessionID == quickChatThread?.sessionID } }
     private(set) var managerRequest: UUID?
 
     func openManager(_ id: String) async throws {
+        if quickChats.contains(where: { $0.sessionID == id }) {
+            try await changeConversation(.open(id), quick: true)
+            guard quickChat?.sessionID == id else { throw HostAPI.Failure(.notFound, "That quick chat is closed.") }
+            quickChatRequest = UUID()
+            return
+        }
         if manager?.sessionID != id { try await changeConversation(.open(id)) }
         guard manager?.sessionID == id else { throw HostAPI.Failure(.notFound, "That conversation is closed.") }
         managerRequest = UUID()
@@ -168,6 +178,8 @@ import YmuxProtocol
         if s.hello != nil, !knowsFeatures { knowsFeatures = true }
         if s.scheduledGoals != scheduledGoals { scheduledGoals = s.scheduledGoals }
         let conversations = s.managers ?? s.manager.map { [$0] } ?? []
+        if quickChats != s.quickChats { quickChats = s.quickChats ?? [] }
+        if quickChatThread != s.quickChatThread { quickChatThread = s.quickChatThread }
         if managers != conversations { managers = conversations }
         if s.manager != manager { manager = s.manager }
         if s.managerThread != managerThread { managerThread = s.managerThread }
@@ -203,7 +215,7 @@ import YmuxProtocol
             let old = client; Task { await old.disconnect() }
             client = HostClient(); watchClient(); images.clear()
             goals = []; goalMentions = GoalMentionIndex(); groups = nil; details = [:]; discussions = [:]; queue = []; outcomes = [:]; sent = [:]; updatedAt = nil; hostName = new.name
-            scheduledGoals = nil; scheduleRuns = [:]; features = []; knowsFeatures = false; managers = []; manager = nil; managerThread = nil
+            scheduledGoals = nil; scheduleRuns = [:]; features = []; knowsFeatures = false; managers = []; manager = nil; managerThread = nil; quickChats = []; quickChatThread = nil
             restart = nil; macVersion = nil; inlineAppWrites = [:]; triggers = nil; triggerMarks = nil
         }
         connection = .offline(nil)
@@ -214,7 +226,7 @@ import YmuxProtocol
         keychain.delete(); store.delete(); images.clear()
         pairing = nil; client = HostClient(); watchClient()
         goals = []; goalMentions = GoalMentionIndex(); groups = nil; details = [:]; discussions = [:]; queue = []; outcomes = [:]; sent = [:]; updatedAt = nil; hostName = nil
-        scheduledGoals = nil; scheduleRuns = [:]; features = []; knowsFeatures = false; managers = []; manager = nil; managerThread = nil
+        scheduledGoals = nil; scheduleRuns = [:]; features = []; knowsFeatures = false; managers = []; manager = nil; managerThread = nil; quickChats = []; quickChatThread = nil
         restart = nil; macVersion = nil; restartWatch?.cancel(); inlineAppWrites = [:]; triggers = nil; triggerMarks = nil
         connection = .unpaired
     }
@@ -354,10 +366,14 @@ import YmuxProtocol
     }
     /// Whether the Mac sends `goalID`'s discussion images.
     func showsImages(goalID: String) -> Bool {
-        goalID == AttachmentImages.manager ? supports(.managerAttachments) : supports(.goalAttachment)
+        goalID == AttachmentImages.quickChat ? supports(.quickChat) : goalID == AttachmentImages.manager ? supports(.managerAttachments) : supports(.goalAttachment)
     }
     private func fetch(goalID: String, path: String) -> @Sendable () async throws -> Data {
         let client = self.client
+        if goalID == AttachmentImages.quickChat {
+            let id = quickChat?.sessionID
+            return { try await client.managerAttachment(path: path, conversationID: id, quick: true) }
+        }
         if goalID == AttachmentImages.manager {
             let id = managerConversationID
             return { try await client.managerAttachment(path: path, conversationID: id) }
@@ -576,14 +592,30 @@ import YmuxProtocol
     // MARK: Goal manager (#280)
 
     /// Reads the goal manager and its newest posts again (the Manager tab appearing).
-    func loadManager() async {
-        if connection == .connected { try? await client.loadManager(conversationID: managerConversationID) }
+    func loadManager(quick: Bool = false) async {
+        if connection == .connected { try? await client.loadManager(conversationID: quick ? quickChat?.sessionID : managerConversationID, quick: quick) }
         await pull()
     }
     enum ConversationAction { case open(String), new, close(String) }
 
-    func changeConversation(_ action: ConversationAction) async throws {
+    func seeQuickChat(_ id: String) async {
+        guard quickChat?.sessionID == id, quickChat?.unseenAt != nil else { return }
+        try? await client.editQuickChat(.init(id, action: .seen))
+    }
+
+    func changeConversation(_ action: ConversationAction, quick: Bool = false, projectID: String? = nil) async throws {
         guard connection == .connected else { throw HostAPI.Failure(.rejected, "Connect to your Mac to change conversations.") }
+        if quick {
+            let target: String
+            switch action {
+            case .new: target = try await client.mutateQuickChat(projectID: projectID)
+            case .open(let id): target = id
+            case .close(let id): target = try await client.mutateQuickChat(close: id)
+            }
+            try await client.loadManager(conversationID: target, quick: true)
+            await pull()
+            return
+        }
         switch action {
         case .new: try await client.newManagerConversation()
         case .open(let id): try await client.loadManager(conversationID: id)
@@ -591,8 +623,8 @@ import YmuxProtocol
         }
         await pull()
     }
-    func loadOlderManagerEntries() async {
-        _ = try? await client.loadOlderManagerEntries()
+    func loadOlderManagerEntries(quick: Bool = false) async {
+        _ = try? await client.loadOlderManagerEntries(quick: quick)
         await pull()
     }
     // MARK: Inline apps (#356)
@@ -605,6 +637,7 @@ import YmuxProtocol
     struct ComposerInsert: Equatable { let target: String; let text: String; let id = UUID() }
     func inlineAppSnapshot(_ ref: InlineApp.Ref, snapshot: String) async throws -> Data {
         let client = self.client
+        if ref.surface == .quickChat { return try await client.managerAttachment(path: snapshot, conversationID: quickChat?.sessionID, quick: true) }
         if ref.surface == .manager { return try await client.managerAttachment(path: snapshot, conversationID: managerConversationID) }
         return try await client.attachment(goalID: ref.surface.goalID, path: snapshot)
     }
@@ -645,53 +678,59 @@ import YmuxProtocol
     /// A message to the goal manager: a new turn, or steering while it works. Queued offline.
     /// `images` are PNG bytes (feature `manager.attachments`, #325); the Mac stores them in the
     /// goal manager's folder and links them under the text, as for a goal reply.
-    func messageManager(_ text: String, images: [Data] = [], conversationID: String? = nil) async {
-        await send(.messageManager(HostAPI.ManagerMessage(text: text, requestID: UUID().uuidString, attachments: Self.attachments(images), conversationID: conversationID ?? managerConversationID)))
+    func messageManager(_ text: String, images: [Data] = [], conversationID: String? = nil, quick: Bool = false) async {
+        var message = HostAPI.ManagerMessage(text: text, requestID: UUID().uuidString, attachments: Self.attachments(images), conversationID: quick ? conversationID : conversationID ?? managerConversationID)
+        if quick { message.quickChat = true }
+        await send(.messageManager(message))
     }
     private var startingManagerClears: Set<String> = []
-    func showsManagerCommand(_ command: HostClient.Command) -> Bool {
+    func showsManagerCommand(_ command: HostClient.Command, quick: Bool = false) -> Bool {
+        let managers = quick ? quickChats : self.managers
+        let manager = quick ? quickChat : self.manager
         let id: String?
         switch command {
-        case .messageManager(let p): id = p.conversationID
-        case .clearManager(let p): id = p.conversationID
+        case .messageManager(let p) where (p.quickChat == true) == quick: id = p.conversationID
+        case .clearManager(let p) where (p.quickChat == true) == quick: id = p.conversationID
         default: return false
         }
         // Keep a refused message visible after its conversation was closed on the Mac.
         if let id, managers.contains(where: { $0.sessionID == id }) { return id == manager?.sessionID }
         return manager?.sessionID == managers.first?.sessionID
     }
-    var managerClearPending: Bool {
-        startingManagerClears.contains(managerConversationID ?? "") || queue.contains { command in
-            if case .clearManager = command { return showsManagerCommand(command) }
+    func managerClearPending(quick: Bool) -> Bool {
+        startingManagerClears.contains((quick ? quickChat?.sessionID : managerConversationID) ?? "") || queue.contains { command in
+            if case .clearManager = command { return showsManagerCommand(command, quick: quick) }
             return false
         }
     }
 
-    var managerClearBlocker: String? {
+    func managerClearBlocker(quick: Bool) -> String? {
         guard connection == .connected else { return "Clear needs your Mac to be reachable." }
-        if managerClearPending { return "The conversation is being cleared." }
-        guard let manager else { return "There's no goal manager to clear." }
+        if managerClearPending(quick: quick) { return "The conversation is being cleared." }
+        guard let manager = quick ? quickChat : self.manager else { return "There is no conversation to clear." }
         return manager.clearBlocker
     }
 
     /// The Mac's Clear: a new conversation and an empty discussion. The Mac keeps the old one
     /// in Past Sessions (#479). Starts while connected.
     @discardableResult
-    func clearManager() throws -> String {
-        if let blocker = managerClearBlocker { throw HostAPI.Failure(.rejected, blocker) }
+    func clearManager(quick: Bool = false) throws -> String {
+        if let blocker = managerClearBlocker(quick: quick) { throw HostAPI.Failure(.rejected, blocker) }
         let id = UUID().uuidString
-        let target = managerConversationID
+        let target = quick ? quickChat?.sessionID : managerConversationID
         startingManagerClears.insert(target ?? "")
         Task {
             defer { startingManagerClears.remove(target ?? "") }
-            await send(.clearManager(HostAPI.ManagerClear(requestID: id, conversationID: target)))
+            var clear = HostAPI.ManagerClear(requestID: id, conversationID: target)
+            if quick { clear.quickChat = true }
+            await send(.clearManager(clear))
         }
         return id
     }
     /// Goal manager commands the Mac refused, so their text isn't lost.
-    var refusedManagerCommands: [(HostClient.Command, String)] {
+    func refusedManagerCommands(quick: Bool) -> [(HostClient.Command, String)] {
         sent.values.compactMap { command in
-            guard showsManagerCommand(command), case .failed(let failure)? = outcomes[command.requestID] else { return nil }
+            guard showsManagerCommand(command, quick: quick), case .failed(let failure)? = outcomes[command.requestID] else { return nil }
             return (command, failure.message)
         }
     }

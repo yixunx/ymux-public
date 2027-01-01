@@ -202,10 +202,26 @@ struct ManagerNavRow: View {
 }
 
 struct QuickChatNavRow: View {
-    let model: any WorkspaceHost
+    @LiveModel var model: any WorkspaceHost
+    let id: String?
+    let action: (WorkspaceAction) -> Void
     var body: some View {
-        DiscussionNavRow(title: "Quick chat", symbol: "bubble.left.and.text.bubble.right",
-                         running: model.projection.quickChatRunning, unseen: model.projection.quickChatUnseen)
+        let view = model.view
+        let chat = view.quickChat(id)
+        let description = chat.flatMap { view.quickChats.count > 1 ? view.quickChatDescription($0.id) : nil }
+        let remote = (model as? RemoteHost)?.config.name
+        let label = [remote, description].compactMap { $0 }.joined(separator: " · ")
+        let waiting = chat.map { view.isHeldUp($0.id) } ?? false
+        DiscussionNavRow(title: "Quick chat", symbol: waiting ? "hand.raised.fill" : "bubble.left.and.text.bubble.right",
+                         running: chat.map { $0.activeTurn != nil || view.hasBackgroundWork($0) } ?? false,
+                         unseen: chat.flatMap { view.discussionForQuickChat($0.id)?.unseenAt } != nil,
+                         description: label.isEmpty ? nil : label)
+            .contentShape(Rectangle())
+            .contextMenu {
+                QuickChatMenu(model: model, chat: chat, clearBlocker: model.quickChatClearBlocker(conversationID: id), clear: {
+                    model.ui.perform { try await model.clearQuickChat(conversationID: chat?.id) }
+                }, action: action)
+            }
     }
 }
 

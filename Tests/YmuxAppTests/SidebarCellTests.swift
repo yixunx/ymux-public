@@ -168,15 +168,17 @@ final class SidebarCellTests: XCTestCase {
         }
         XCTAssertNotNil(try menu(cell.midX, rect.minY + 1, control: true)?.item(withTitle: "Rename…"))
         XCTAssertNotNil(try menu(cell.midX, outline.rect(ofRow: row + 1).midY)?.item(withTitle: "Show Goal"))
-        // Only the goal manager discussion row gets its own menu.
+        // Goal manager and Quick chat discussion rows each get their own conversation menu.
         let managerMenu = try XCTUnwrap(menu(cell.midX, outline.rect(ofRow: 1).midY))
         XCTAssertNotNil(managerMenu.item(withTitle: "New Conversation"))
         XCTAssertNotNil(managerMenu.item(withTitle: "Clear Conversation"))
         XCTAssertNil(managerMenu.item(withTitle: "Close Conversation"))
         XCTAssertNil(managerMenu.item(withTitle: "Move to Background"))
-        for index in [0, 2] {
-            XCTAssertNil(try menu(cell.midX, outline.rect(ofRow: index).midY))
-        }
+        let quickChatMenu = try XCTUnwrap(menu(cell.midX, outline.rect(ofRow: 2).midY))
+        XCTAssertNotNil(quickChatMenu.item(withTitle: "New Conversation"))
+        XCTAssertNil(quickChatMenu.item(withTitle: "Close Conversation"))
+        XCTAssertNil(quickChatMenu.item(withTitle: "Move to Background"))
+        XCTAssertNil(try menu(cell.midX, outline.rect(ofRow: 0).midY))
         // The menu from the margin must still act on this goal, even when
         // another goal, which has the same menu, is the selected one.
         let edge = try XCTUnwrap(menu(rect.maxX - 11, rect.midY))

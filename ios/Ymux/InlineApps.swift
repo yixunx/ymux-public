@@ -17,7 +17,7 @@ struct EntryBody: View {
                 ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                     switch segment {
                     case .markdown(let text): DiscussionText(markdown: text, goalID: goalID, model: model)
-                    case .app(let index, let block): InlineAppCard(ref: InlineApp.Ref(surface: goalID == AttachmentImages.manager ? .manager : .goal(goalID), entryID: entry.id, index: index), block: block, model: model)
+                    case .app(let index, let block): InlineAppCard(ref: InlineApp.Ref(surface: goalID == AttachmentImages.manager ? .manager : goalID == AttachmentImages.quickChat ? .quickChat : .goal(goalID), entryID: entry.id, index: index), block: block, model: model)
                     }
                 }
             }
@@ -50,7 +50,9 @@ struct EntryBody: View {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
 
+    private let quickChatID: String?
     init(ref: InlineApp.Ref, snapshot: String, title: String, request: String? = nil, model: AppModel) {
+        quickChatID = model.quickChat?.sessionID
         self.ref = ref
         self.snapshot = snapshot
         self.title = title
@@ -151,13 +153,18 @@ struct EntryBody: View {
             }
         }
         guard self.generation == generation else { return "cancelled" }
+        if ref.surface == .quickChat, quickChatID == nil || quickChatID != model.quickChat?.sessionID {
+            sendRequest = nil
+            return "cancelled"
+        }
         switch choice {
         case "sent":
-            if ref.surface == .manager { await model.messageManager(message) }
+            if ref.surface == .quickChat { await model.messageManager(message, conversationID: quickChatID, quick: true) }
+            else if ref.surface == .manager { await model.messageManager(message) }
             else if let request = openRequest { await model.reply(ref.surface.goalID, action: request, message) }
             else { await model.reply(ref.surface.goalID, message) }
         case "composer":
-            model.composerInsert = AppModel.ComposerInsert(target: ref.surface == .manager ? AttachmentImages.manager : ref.surface.goalID, text: message)
+            model.composerInsert = AppModel.ComposerInsert(target: ref.surface == .manager ? AttachmentImages.manager : ref.surface == .quickChat ? AttachmentImages.quickChat : ref.surface.goalID, text: message)
         default: break
         }
         if self.generation == generation {

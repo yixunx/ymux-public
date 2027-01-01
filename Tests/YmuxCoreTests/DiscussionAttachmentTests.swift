@@ -3,6 +3,7 @@ import AppKit
 import YmuxMac
 #endif
 import XCTest
+import YmuxProtocol
 @testable import YmuxCore
 
 /// #325: files pasted or attached to the goal manager, quick chat, an agent messaged directly
@@ -68,6 +69,51 @@ final class DiscussionAttachmentTests: XCTestCase {
         return (picture, link)
     }
     @MainActor private func intent(_ c: Coordinator, _ id: String) -> String { c.state.sessions.first { $0.id == id }?.intent ?? "" }
+
+    @MainActor func testQuickChatAttachmentAndRequestsAreScopedToTheirSession() async throws {
+        let s = try fixture(); defer { s.cleanup() }
+        let c = s.c
+        var other = Session(projectID: s.chat.projectID, title: "Quick chat", workspace: s.chat.workspace)
+        other.quickChat = true; other.standalone = true; other.threadID = "other-thread"; other.activity = "Idle"
+        c.state.sessions.append(other)
+        let directory = try XCTUnwrap(c.discussionAttachmentDirectory(.quickChat))
+        let link = try LedgerAttachments.image(png(), directory: directory, namespace: UUID().uuidString)
+        let file = target(link)
+        c.recordDiscussionUserMessage(s.chat.id, text: link)
+        for index in 0..<60 { c.recordDiscussionUserMessage(other.id, text: "Message \(index)") }
+        let service = HostService(model: c, hostName: "fixture", ymuxVersion: "1")
+        let client = HostClient(timeout: 5), pipe = MemoryPipe()
+        service.serve(pipe.host, caller: .human(via: "test"))
+        try await client.connect(pipe.client)
+        try await client.loadManager(conversationID: other.id, quick: true)
+        let page = try await client.quickChatDiscussion(other.id)
+        let previous = try await client.quickChatDiscussion(other.id, before: XCTUnwrap(page.before))
+        XCTAssertEqual(previous.entries.last?.markdown, "Message 0")
+        let data = try await client.managerAttachment(path: file, conversationID: s.chat.id, quick: true)
+        XCTAssertEqual(data, try Data(contentsOf: directory.appendingPathComponent(file)))
+        do {
+            _ = try await client.managerAttachment(path: file, conversationID: other.id, quick: true)
+            XCTFail("a sibling chat read an unlinked file")
+        } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "not_found") }
+        let question: Object = ["id": "q", "question": "Use this?", "options": [["label": "OK"]]]
+        c.attention.append(Attention(id: "a", wireID: 1, method: "claude/requestUserInput",
+                                     params: ["toolTitle": "Question", "questions": [question]], sessionID: other.id, generation: 0))
+        for _ in 0..<100 {
+            if await client.snapshot().quickChats?.last?.pendingRequests?.first?.id == "a" { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let snapshot = await client.snapshot()
+        XCTAssertEqual(snapshot.quickChats?.last?.pendingRequests?.first?.id, "a")
+        XCTAssertNil(snapshot.quickChats?.first?.pendingRequests)
+        XCTAssertNil(snapshot.manager?.pendingRequests)
+        XCTAssertEqual(snapshot.quickChatThread?.sessionID, other.id)
+        try c.archive(s.chat.id)
+        XCTAssertEqual(c.quickChat?.id, other.id)
+        XCTAssertEqual(c.quickChatDiscussion.count, 60)
+        let saved = try await c.pastSessions(.quickChat)
+        XCTAssertEqual(saved.first?.sessionID, s.chat.id)
+        await client.disconnect()
+    }
 
     @MainActor func testTheGoalManagerGetsItsFilesPathsAndDeletingItsConversationRemovesThem() async throws {
         let s = try fixture(); defer { s.cleanup() }

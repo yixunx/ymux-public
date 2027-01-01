@@ -83,6 +83,27 @@ import YmuxMac
         else { XCTAssertEqual(closed, closesWindow, line: line) }
     }
 
+    func testCommandWClosesSelectedQuickChatOnlyWhenAnotherRemains() async throws {
+        try await withMenu { menu in
+            let window = try XCTUnwrap(menu.spaces[0].window)
+            let c = menu.model
+            for index in 0...1 {
+                var chat = Session(projectID: "test", title: "Quick chat", workspace: "/tmp")
+                chat.standalone = true; chat.quickChat = true; chat.activity = "Idle"; chat.threadID = "chat-\(index)"
+                c.state.sessions.append(chat)
+            }
+            let chats = c.view.quickChats
+            menu.spaces[0].commands.destination = .chat(nil, chats[1].id)
+            menu.select(window)
+            try self.pressW(window, closesWindow: false)
+            for _ in 0..<100 where c.view.quickChats.count > 1 { try await Task.sleep(nanoseconds: 10_000_000) }
+            XCTAssertEqual(c.view.quickChats.map(\.id), [chats[0].id])
+            XCTAssertEqual(c.view.goalManagers.count, 3)
+            menu.spaces[0].commands.destination = .quickChat
+            try self.pressW(window, closesWindow: true)
+        }
+    }
+
     func testCommandWClosesConversationInKeyWindowThenWindow() async throws {
         try await withMenu { menu in
             let model = menu.model, spaces = menu.spaces

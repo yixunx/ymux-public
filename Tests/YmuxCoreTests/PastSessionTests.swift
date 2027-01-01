@@ -259,7 +259,7 @@ final class PastSessionTests: XCTestCase {
 
     // MARK: Codex
 
-    @MainActor func testCodexResumesTheThreadAndLetsTheOtherGo() async throws {
+    @MainActor func testCodexResumesTheThreadAlongsideTheOther() async throws {
         let s = try Stage(.codex); defer { s.close() }
         try await s.connect()
         let id = s.chat.id, thread = s.chat.threadID
@@ -268,16 +268,18 @@ final class PastSessionTests: XCTestCase {
         XCTAssertTrue(s.c.quickChatDiscussion.isEmpty)
         try s.say(id, "Something else", "Sure")
         try await s.restore("The word is juniper", .quickChat)
-        XCTAssertEqual(s.chat.threadID, thread); XCTAssertEqual(s.chat.id, id, "the same quick chat")
-        XCTAssertEqual(s.c.quickChatDiscussion.map(\.body), ["The word is juniper", "Noted"])
-        let titles = try await s.titles(.quickChat); XCTAssertEqual(titles, ["Something else"])
+        let restored = try XCTUnwrap(s.c.view.quickChats.last)
+        XCTAssertEqual(restored.threadID, thread); XCTAssertNotEqual(restored.id, id)
+        XCTAssertEqual(s.c.view.discussionForQuickChat(restored.id)?.entries.map(\.body), ["The word is juniper", "Noted"])
+        XCTAssertEqual(s.c.quickChatDiscussion.map(\.body), ["Something else", "Sure"])
+        let titles = try await s.titles(.quickChat); XCTAssertTrue(titles.isEmpty)
         // A turn on the restored thread reaches the discussion.
         s.c.client.onNotification?("turn/started", ["threadId": thread, "turn": ["id": "a2"]])
         s.c.client.onNotification?("turn/completed", ["threadId": thread, "turn": ["id": "a2", "status": "completed", "items": [["type": "agentMessage", "text": "Juniper"]]]])
-        XCTAssertEqual(s.c.quickChatDiscussion.last?.body, "Juniper")
-        for _ in 0..<100 where !((try? String(contentsOf: s.methods, encoding: .utf8)) ?? "").contains("thread/unsubscribe replacement-thread") { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(s.c.view.discussionForQuickChat(restored.id)?.entries.last?.body, "Juniper")
         let log = try String(contentsOf: s.methods, encoding: .utf8)
-        XCTAssertTrue(log.contains("thread/resume " + thread) && log.contains("thread/unsubscribe replacement-thread"), log)
+        XCTAssertTrue(log.contains("thread/resume " + thread), log)
+        XCTAssertFalse(log.contains("thread/unsubscribe replacement-thread"), log)
     }
 
     @MainActor func testCodexRefusingTheThreadChangesNothing() async throws {
@@ -422,9 +424,9 @@ final class PastSessionTests: XCTestCase {
         XCTAssertEqual(s.c.state.sessions, sessions); XCTAssertEqual(s.c.state.settings.quickChatProjectID, other.id); XCTAssertTrue(s.c.isProjectArchived(misc.id))
         s.launchFails = false
         try await s.restore("In misc", .quickChat)
-        XCTAssertEqual(s.chat.id, first); XCTAssertFalse(s.c.isProjectArchived(misc.id))
-        let retired = try XCTUnwrap(s.c.state.sessions.first { $0.id == second })
-        XCTAssertTrue(retired.archived && retired.title == "Earlier quick chat")
+        XCTAssertEqual(s.c.view.quickChats.map(\.projectID), [other.id, misc.id])
+        XCTAssertFalse(s.c.isProjectArchived(misc.id))
+        try await s.c.closeQuickChatConversation(second)
         let titles = try await s.titles(.quickChat); XCTAssertEqual(titles, ["In other"])
         // Its project is gone: it can be read only.
         try FileManager.default.removeItem(atPath: other.path); s.c.discoverProjects()

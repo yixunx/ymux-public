@@ -49,6 +49,16 @@ extension Probe {
         c.state.quickChatDiscussion = ManagerDiscussion(sessionID: chat.id)
         c.state.quickChatDiscussion?.entries = talk(chat, [
             ("How do I list the five largest files under a folder?", "```sh\nfind . -type f -exec du -h {} + | sort -rh | head -5\n```\n\n`du -h` prints each file's size and `sort -rh` puts the largest first.")], ended: now.addingTimeInterval(-900))
+        if arguments.contains("--multiple-chats") {
+            var second = Session(projectID: trip.id, title: "Quick chat", workspace: trip.path)
+            second.standalone = true; second.quickChat = true; second.threadID = "fixture-chat-trip"; second.modelChoice = opus
+            c.state.sessions.append(second)
+            var record = ManagerDiscussion(sessionID: second.id)
+            record.name = "Kyoto transit"
+            record.entries = talk(second, [("How do I get from Kyoto Station to Arashiyama?", "Take the **JR Sagano Line** to Saga-Arashiyama. The ride takes about 15 minutes. From the station it’s a short walk to the bamboo grove.")], ended: now)
+            record.unseenAt = now
+            c.state.additionalQuickChatDiscussions = [second.id: record]
+        }
         if !arguments.contains("--no-past") { try addPastSessions(c, manager: manager, chat: chat, projects: [misc, meta, trip], talk: talk, now: now) }
         if let m = arguments.firstIndex(of: "--many"), arguments.indices.contains(m + 1), let count = Int(arguments[m + 1]) { try addGenerated(c, chat: chat, project: misc, count: count, now: now) }
         let ui = WorkspaceUIState(model: c); ui.selectedID = manager.id

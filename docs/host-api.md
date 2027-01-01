@@ -253,6 +253,25 @@ Events, in the revision order of the others:
 
 `HostClient` reads the state and newest page on every (re)connect and refresh (`loadManager`), pages back with `loadOlderManagerEntries`, keeps the list and selected discussion in its snapshot (`managers`, `manager`, `managerThread`) and queues `messageManager` and `clearManager` commands like the others. The phone sends Clear only while connected, so a queued clear never runs later by surprise.
 
+## Quick chat (feature `quickChat.conversations`)
+
+Quick chat uses the manager payload types under separate method names. Only show the tab or remote rows when the host advertises the feature. The `conversationID` here is the **open session ID** returned by `quickChat.list`. Every targeted method requires it. A stale target never redirects a message to another chat.
+
+| Method | Input | Result |
+| --- | --- | --- |
+| `quickChat.list` | none | `ManagerList` in creation order. States include projectID, description, running, pendingRequests, clearBlocker, clears, total, lastEntryID and unseenAt when applicable. |
+| `quickChat.new` | requestID, optional projectID | `ManagerResult` for the created or reused empty conversation |
+| `quickChat.close` | requestID, conversationID | `ManagerResult` for a surviving conversation. Keeps at least one open. |
+| `quickChat.edit` | conversationID, action (`rename` with name, `model` with ModelRef, or `seen`) | `CommandResult` |
+| `quickChat.discussion` | conversationID, optional before and limit | `ManagerDiscussion`, newest first |
+| `quickChat.message` | conversationID, requestID, text, optional attachments | `CommandResult` for a message or steer |
+| `quickChat.clear` | conversationID, requestID | `CommandResult`. Saves history and keeps the row. |
+| `quickChat.attachment` | conversationID, path, optional offset and length | `AttachmentChunk` for a file or app snapshot referenced in that discussion |
+
+`quickChat.list.changed` gives the updated list. Clients retain their selected ID when present and reload the selected discussion when its last entry, count or clear generation changes. The phone queues text, photos and clears with their original target. The normal approval methods resolve the selected session's pending cards.
+
+On protocol 2, workspace sessions include a window of up to 20 entries, the chat name, history ID, clears and unread time. `quickChat.history` accepts an operation (`list`, `search`, `read`, `attachment`, `problem`, `restore`, `delete`, `importEarlier`), an array of history IDs, and optional query or attachment fields. These IDs identify saved conversations independently of live sessions. History access checks the discussion kind. The host retains provider bindings and resumes the conversation itself.
+
 ## Restarting the Mac app (feature `host.restart`)
 
 The phone restarts ymux on the Mac with one command (#289), for example to start a version an install just put in place: an install never relaunches a running app (docs/development.md), and the phone only reaches the running app. `YmuxProtocol/HostRestart.swift` has the types; the host side is `HostServiceRestart.swift`, and the app's restart `AppRestart` (YmuxApp) with `AppRelauncher` (YmuxMac).
@@ -488,7 +507,7 @@ An agent's `ymux-app` blocks (#356; docs/inline-apps.md). The host that owns the
 | Method | Params | Result |
 |---|---|---|
 | `goal.attachment`, `manager.attachment` | as above | Also read a snapshot named by a live agent entry's block (`LedgerMarkdown.readableTargets`), with the same checks. A user's entry or a deleted one doesn't make it readable |
-| `app.state` | `AppRef` `{goalID, surface?, entryID, index}` | `{revision, snapshot, state}`: the snapshot's path and the app's saved state, JSON text or null. `surface` is `goal` (default) or `manager` with `goalID` ""; quick chat isn't on the host API |
+| `app.state` | `AppRef` `{goalID, surface?, entryID, index}` | `{revision, snapshot, state}`: the snapshot's path and the app's saved state, JSON text or null. `surface` is `goal` (default) or `manager` or `quickChat` with empty `goalID` |
 | `app.setState` | `{app: AppRef, state, requestID}` | `saved`. `state` is JSON text up to 256 KiB, or null to clear; the last write wins. `bad_request` for anything else |
 | `app.reload` | `{app: AppRef, requestID}` | `{revision, entry}`: the block's file copied again into a new snapshot, the old copy and its state removed. `rejected` with the reason when the file is gone or no longer allowed |
 
@@ -517,7 +536,7 @@ What a goal's check can wait on (docs/architecture.md, Triggers): the built-in `
 
 ### Approval cards and questions
 
-A goal summary carries its own lead, worker and side chat requests. Subgoals have their own summaries. Each open conversation's `ManagerState.pendingRequests?` contains all of that manager's cards, including plain approvals. Read them from `manager.list` or `manager.get`. Changes arrive through the existing `manager.changed` and `manager.list.changed` events, even if the phase stays the same.
+A goal summary carries its own lead, worker and side chat requests. Subgoals have their own summaries. Each open manager or Quick chat conversation’s `ManagerState.pendingRequests?` contains that session’s cards, including plain approvals. Read them from `quickChat.list`, `manager.list` or `manager.get`. Changes arrive through the existing `manager.changed` and `manager.list.changed` events, even if the phase stays the same.
 
 A `PendingApproval` can include `target` for a separate network or MCP line. The target remains in `detail` for older clients. A question choice can include a text `preview` to show when selected. These fields and the manager's list are optional.
 

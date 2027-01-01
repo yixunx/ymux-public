@@ -146,6 +146,7 @@ extension HostAPI {
     public struct WorkspaceSettings: Codable, Sendable, Equatable {
         public var metaProject: String
         public var quickChatProjectID: String?
+        public var quickChatModel: ModelRef?
         /// What new work runs on when no model is chosen.
         public var defaultModel: ModelRef?
         public init(metaProject: String, quickChatProjectID: String?, defaultModel: ModelRef?) { self.metaProject = metaProject; self.quickChatProjectID = quickChatProjectID; self.defaultModel = defaultModel }
@@ -293,6 +294,11 @@ extension HostAPI {
         public var lastModelUsed: String?
         public var manager: Bool
         public var standalone: Bool
+        public var quickChatEntries: [Entry]?
+        public var quickChatName: String?
+        public var quickChatUnseenAt: Date?
+        public var quickChatClears: Int?
+        public var quickChatConversationID: String?
         public var quickChat: Bool
         public var sideChatGoalID: String?
         public var goalID: String?

@@ -62,6 +62,21 @@ enum HostWorkspaceMapping {
         return goal
     }
 
+    @MainActor static func sessions(_ model: Coordinator) -> [HostAPI.WorkspaceSession] {
+        let view = model.view
+        return model.state.sessions.map { source in
+            var wire = session(source)
+            if source.isQuickChat, !source.archived, let chat = view.discussionForQuickChat(source.id) {
+                wire.quickChatEntries = chat.entries.suffix(HostAPI.recentEntryLimit).map(HostService.wireEntry)
+                wire.quickChatName = view.quickChatDescription(source.id)
+                wire.quickChatConversationID = chat.conversation
+                wire.quickChatUnseenAt = chat.unseenAt
+                wire.quickChatClears = chat.clears
+            }
+            return wire
+        }
+    }
+
     static func session(_ s: Session) -> HostAPI.WorkspaceSession {
         var session = HostAPI.WorkspaceSession(
             id: s.id, projectID: s.projectID, title: s.title, threadID: s.threadID, model: ref(s.modelChoice), lastModelUsed: s.lastModelUsed,
@@ -87,7 +102,9 @@ enum HostWorkspaceMapping {
                            claudeStartProblems: c.claudeStartProblems, claudeBackgroundTasks: c.claudeBackgroundTasks, restorationStatus: c.sessionRestoration?.status, piInstalled: c.piInstalled(), agyInstalled: c.agyInstallationProblem() == nil, claudeStartingTurns: c.claudeStartingTurns.isEmpty ? nil : c.claudeStartingTurns.sorted())
     }
     @MainActor static func settings(_ c: Coordinator) -> HostAPI.WorkspaceSettings {
-        HostAPI.WorkspaceSettings(metaProject: c.state.settings.metaProject, quickChatProjectID: c.state.settings.quickChatProjectID, defaultModel: ref(c.view.defaultModelChoice))
+        var settings = HostAPI.WorkspaceSettings(metaProject: c.state.settings.metaProject, quickChatProjectID: c.state.settings.quickChatProjectID, defaultModel: ref(c.view.defaultModelChoice))
+        settings.quickChatModel = ref(c.state.settings.quickChatModel)
+        return settings
     }
     @MainActor static func projects(_ c: Coordinator) -> [HostAPI.WorkspaceProject] {
         c.projects.map { HostAPI.WorkspaceProject(id: $0.id, name: $0.name, suggestedIconID: $0.suggestedIconID, archived: c.isProjectArchived($0.id) ? true : nil) }
@@ -196,11 +213,24 @@ enum HostWorkspaceMapping {
         var settings = base
         settings.metaProject = w.settings.metaProject
         settings.quickChatProjectID = w.settings.quickChatProjectID
+        settings.quickChatModel = choice(w.settings.quickChatModel)
         settings.defaultModel = choice(w.settings.defaultModel)
         settings.projectRoot = ""
         var snapshot = Snapshot()
         snapshot.settings = settings
         snapshot.sessions = w.sessions.map(session)
+        let firstChat = snapshot.sessions.first { $0.isQuickChat && !$0.archived && !$0.isHistoryOnly }?.id
+        for wire in w.sessions where wire.quickChat && !wire.archived {
+            guard let entries = wire.quickChatEntries else { continue }
+            var record = ManagerDiscussion(sessionID: wire.id)
+            record.entries = entries.map(ledgerEntry)
+            record.conversationID = wire.quickChatConversationID
+            record.name = wire.quickChatName
+            record.unseenAt = wire.quickChatUnseenAt
+            record.clears = wire.quickChatClears
+            if wire.id == firstChat { snapshot.quickChatDiscussion = record }
+            else { snapshot[additionalChat: wire.id] = record }
+        }
         snapshot.goals = w.goals.map { goal($0, entries: discussions[$0.id] ?? $0.recentEntries) }
         snapshot.goalOrder = w.goalOrder
         snapshot.goalPinnedSessionIDs = w.pinnedSessions

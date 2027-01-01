@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.393.0
+
+- **Support multiple concurrent Quick Chat conversations on Mac, remote hosts, and iPhone** ([#541](https://github.com/yixunx/ymux/issues/541)).
+  - Allows opening multiple concurrent Quick Chat conversations on Mac and remote hosts alongside Goal Manager, with per-conversation discussions, independent drafts, renaming, model/project selection, `⌘W` closing, unread/working/attention indicators, Past Sessions archiving and restore, and backwards-compatible persistence for existing single-conversation state.
+  - Adds a `Quick chat` tab on iPhone sharing the conversation interface with Manager, supporting switching, creating, closing, and clearing conversations, text and image attachments, inline apps, and jumping directly from `Needs you` approval cards.
+- **Restore horizontal padding on empty Chat UI feed placeholder.**
+  - Aligns empty-state placeholder messages in `AgentSessionFeedView` with the `34 pt` feed text column (`16 pt` leading for gutter icons/indicators) and `18 pt` trailing margin so default text no longer sits flush against the left divider.
+
+## 0.392.0
+
+- **Add visual hierarchy and a collapsible guide rail for expanded work groups in the Chat UI feed.**
+  - Indents child rows inside expanded or surfaced work groups (`18 pt`, or `12 pt` in panels narrower than `560 pt`) while leaving standalone work rows at the outer `16 / 34 pt` column, adds `6 pt` of trailing space after visible group rows, emphasizes expanded group summaries in `textColor` (`.medium`), and wraps open group headers onto two lines in narrow panels so summaries stay legible.
+  - Draws a continuous `1 pt` vertical guide rail (`mutedTextColor` at 55% opacity, 100% under Increased Contrast; dashed `[2, 3]` when collapsed with surfaced rows) beneath the group chevron down to the last visible row. Hovering the rail thickens it to `2 pt` in `secondaryTextColor` and highlights the group chevron; clicking the rail expands a partial group or collapses an open group and scrolls the group header back near the top of the viewport if it had scrolled out of view.
+
+## 0.391.0
+
+- **Allow detaching side-goal drafts on the main New Goal page and refresh the header immediately.**
+  - Always shows the `×` (`Not a side goal`) button beside `Side goal from …` in `NewGoalHostChooser` on both the main New Goal page and the Inbox side panel (even if the origin goal is no longer available), detaching the draft into an ordinary goal while keeping typed text and chosen projects.
+  - Emits `objectWillChange` on structural draft changes (`startSideGoalDraft`, `detachSideGoalDraft`, `discardNewGoalDraft`, `recoverNewGoalDraft`, and `consumeNewGoalDraft`) without publishing per-keystroke edits, so clicking `×` or `⋯ → Discard draft…` removes the side-goal banner right away.
+
+## 0.390.0
+
+- **Align the Goal Manager side-panel composer horizontally with the utility/context bar above.**
+  - Removes the redundant outer padding on `GoalManagerPanel`'s `DiscussionComposer` (which previously stacked `12 pt` horizontal and `10 pt` vertical padding on top of the composer's own `16 pt` / `10 pt` insets) and matches its horizontal padding to the `14 pt` margins of the `Auto · Context · Filter` bar and panel header above.
+
+## 0.389.0
+
+- **Remove duplicate stacked composer in the Goal Manager side panel under Chat UI mode.**
+  - Hides the redundant inner Chat UI text box when `NextAgentInspector` is hosted inside `GoalManagerPanel` (which already provides `DiscussionComposer` with the Inbox `About …` link chip, attachments, Markdown preview, `/clear`, and shared Goal Manager draft), replacing it with a compact single-line `Auto · Context · Filter` utility strip while keeping the standalone right-panel Chat UI composer unchanged.
+
 ## 0.388.0
 
 - **Use 24-hour `HH:mm:ss` timestamps consistently across the Chat UI right panel.**

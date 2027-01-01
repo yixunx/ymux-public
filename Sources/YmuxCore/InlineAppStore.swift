@@ -239,7 +239,7 @@ extension LedgerMarkdown {
         switch ref.surface {
         case .goal(let id): entries = goalLedger(id)
         case .manager: entries = view.goalManagers.lazy.compactMap { self.view.discussionForManager($0.id)?.entries }.first { list in list.contains { $0.id == ref.entryID } } ?? []
-        case .quickChat: entries = quickChatDiscussion
+        case .quickChat: entries = view.quickChats.lazy.compactMap { self.view.discussionForQuickChat($0.id)?.entries }.first { list in list.contains { $0.id == ref.entryID } } ?? []
         }
         // The past conversation being read (#479) shows its apps too.
         let past = ref.surface == .manager || ref.surface == .quickChat ? readPastEntries : []
@@ -299,7 +299,8 @@ extension LedgerMarkdown {
             ledgerEntryChanged?(goalID, entry.id)
         case .manager, .quickChat:
             let managerID = view.goalManagers.first { view.discussionForManager($0.id)?.entries.contains { $0.id == entry.id } == true }?.id
-            let path: WritableKeyPath<Snapshot, ManagerDiscussion?> = ref.surface == .manager ? (managerID.flatMap(discussionPath) ?? \.managerDiscussion) : \.quickChatDiscussion
+            let chatID = view.quickChats.first { view.discussionForQuickChat($0.id)?.entries.contains { $0.id == entry.id } == true }?.id
+            guard let path = (ref.surface == .manager ? managerID : chatID).flatMap(discussionPath) else { throw InlineAppError("This app is no longer in the discussion") }
             guard var discussion = state[keyPath: path], let j = discussion.entries.firstIndex(where: { $0.id == entry.id }) else { throw InlineAppError("This app is no longer in the discussion") }
             entry.revision = (entry.revision ?? 0) + 1
             discussion.entries[j] = entry

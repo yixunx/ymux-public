@@ -597,14 +597,16 @@ struct NewGoalHostChooser: View {
                     .padding(.horizontal, 20).padding(.top, 20).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
                     .accessibilityIdentifier("new-goal-note")
             }
-            if let originID, let origin = GoalActions.goal(host, originID) {
+            if let originID {
+                let originTitle = GoalActions.goal(host, originID)?.title
+                let suffix = remote.map { " on " + $0.config.name } ?? ""
                 HStack(spacing: 6) {
-                    Label("Side goal from " + origin.title + (remote.map { " on " + $0.config.name } ?? ""), systemImage: "arrow.turn.down.right").lineLimit(1)
-                    if let detach {
-                        Button(action: detach) { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
-                            .buttonStyle(.borderless).help("Make it an ordinary goal, not linked to " + origin.title)
-                            .accessibilityLabel("Not a side goal").accessibilityIdentifier("new-goal-detach")
-                    }
+                    Label(originTitle.map { "Side goal from \($0)\(suffix)" } ?? "Side goal\(suffix)", systemImage: "arrow.turn.down.right").lineLimit(1)
+                    Button(action: detachOrigin) { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(theme.secondaryTextColor)
+                        .help(originTitle.map { "Make it an ordinary goal, not linked to \($0)" } ?? "Make it an ordinary goal")
+                        .accessibilityLabel("Not a side goal").accessibilityIdentifier("new-goal-detach")
                     Spacer(minLength: 0)
                 }
                     .font(.callout).foregroundStyle(theme.secondaryTextColor)
@@ -646,6 +648,11 @@ struct NewGoalHostChooser: View {
                             topPadding: canChooseHost || originID != nil ? 8 : 20, opensGoal: opensGoal)
                 .id((remote?.config.id ?? "local") + ":" + (originID ?? ""))
         }
+    }
+    private func detachOrigin() {
+        if let detach { detach(); return }
+        do { try local.ui.detachNewSideGoal() }
+        catch { draftUI.errorMessage = error.localizedDescription }
     }
     /// Keys on the focused host chip. ⇧Tab leaves the page for the sidebar, as it did from the title.
     private func hostKey(_ press: KeyPress) -> KeyPress.Result {

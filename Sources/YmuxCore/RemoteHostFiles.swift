@@ -94,16 +94,17 @@ extension RemoteHost {
 
     /// Upload newly imported attachments; already-published host links remain references.
     /// Validate before queueing, so a refusal leaves the editor and draft intact.
-    func replyAttachments(_ goalID: String, text: String) throws -> (text: String, attachments: [HostAPI.Attachment]?) {
+    func replyAttachments(_ goalID: String, text: String, quick: Bool = false) throws -> (text: String, attachments: [HostAPI.Attachment]?) {
         let goal = view.state.goals?.first { $0.id == goalID }
-        let known = Set(([goal?.detail ?? ""] + (goal?.ledgerEntries ?? []).map(\.body)).flatMap(LedgerMarkdown.attachmentTargets))
-        let targets = LedgerMarkdown.attachmentTargets(in: text).filter { $0.hasPrefix("assets/\(goalID)/") && !known.contains($0) }
+        let entries = quick ? view.discussionForQuickChat(goalID)?.entries : goal?.ledgerEntries
+        let known = Set(([goal?.detail ?? ""] + (entries ?? []).map(\.body)).flatMap(LedgerMarkdown.attachmentTargets))
+        let targets = LedgerMarkdown.attachmentTargets(in: text).filter { (quick || $0.hasPrefix("assets/\(goalID)/")) && !known.contains($0) }
         guard !targets.isEmpty else { return (text, nil) }
         guard hello?.supports(.attachments) == true else { throw YmuxError.message("\(config.name) doesn't support attachments. Update ymuxd or remove the attachment links. Your reply hasn't been sent.") }
         guard targets.count <= HostAPI.Attachment.maximumCount else { throw YmuxError.message("A reply can carry up to \(HostAPI.Attachment.maximumCount) files") }
         var remaining = text, attachments: [HostAPI.Attachment] = [], total = 0
         for target in targets {
-            guard let directory = filesDirectory, let url = LedgerMarkdown.attachmentURL(target), let file = LedgerMarkdown.attachmentFile(url, directory: directory),
+            guard let directory = quick ? discussionAttachmentDirectory(.quickChat) : filesDirectory, let url = LedgerMarkdown.attachmentURL(target), let file = LedgerMarkdown.attachmentFile(url, directory: directory),
                   let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw YmuxError.message("An attached file is missing or unreadable. Reattach it or remove its link. Your reply hasn't been sent.") }
             // PNG imports have three path components; named file imports have four (#325).
             let isImage = target.split(separator: "/").count == 3 && file.pathExtension.lowercased() == "png"

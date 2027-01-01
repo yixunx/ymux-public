@@ -20,6 +20,7 @@ enum WorkspaceAction {
     case needsYou(forward: Bool)
     case toggleSidebar, toggleInspector
     case askAside
+    case newQuickChat(host: String?, project: String?), renameQuickChat(host: String?, id: String)
     case goalManagerPage, newManagerConversation, managerInPanel(String), renameManager(String)
     /// Shows the goal manager in the agent panel, beside the page (#398).
     case goalManagerPanel
@@ -444,6 +445,7 @@ struct NavigationPlace: Equatable {
         case .overview: return "page:" + NavigationTarget.overviewPage
         case .manager, .managerConversation: return "page:" + NavigationTarget.managerPage
         case .quickChat: return "page:" + NavigationTarget.quickChatPage
+        case .chat(_, let id): return id.map { "session:" + $0 }
         case .scheduledGoals: return "page:" + NavigationTarget.scheduledGoalsPage
         case .newGoal, .review, nil: return nil
         }

@@ -34,6 +34,10 @@ public enum HostAPI {
         /// Scheduled goals and their Run Now (feature `scheduledGoals`, HostScheduledGoals.swift).
         case scheduledGoalsList = "scheduledGoals.list", scheduledGoalRunNow = "scheduledGoal.runNow"
         /// The goal manager's discussion (feature `managerDiscussion`, HostManager.swift).
+        case quickChatHistory = "quickChat.history"
+        case quickChatList = "quickChat.list", quickChatNew = "quickChat.new", quickChatClose = "quickChat.close"
+        case quickChatDiscussion = "quickChat.discussion", quickChatMessage = "quickChat.message", quickChatClear = "quickChat.clear"
+        case quickChatAttachment = "quickChat.attachment", quickChatEdit = "quickChat.edit"
         case managerList = "manager.list", managerNew = "manager.new", managerClose = "manager.close"
         case managerGet = "manager.get", managerDiscussion = "manager.discussion", managerMessage = "manager.message", managerClear = "manager.clear"
         /// Reads an image or file the goal manager's discussion links (feature `manager.attachments`, #325).
@@ -86,7 +90,7 @@ public enum HostAPI {
         /// The protocol version a connection needs to call this method.
         public var version: Int {
             switch self {
-            case .workspaceGet, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach, .sessionFeed, .sessionInspect, .sessionInterrupt, .sessionSetPanel: 2
+            case .quickChatHistory, .workspaceGet, .goalSetStarred, .terminalAttach, .terminalInput, .terminalResize, .terminalDetach, .sessionFeed, .sessionInspect, .sessionInterrupt, .sessionSetPanel: 2
             case .reviewSource, .reviewPullRequest, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit, .reviewReorder: 2
             case .reviewPostPlan, .reviewPost, .reviewProofread, .reviewPresence: 2
             case .settingsSetModels, .settingsSetFreshLeadThreshold, .terminalSetAppearance: 2
@@ -164,6 +168,7 @@ public enum HostAPI {
         case goalBackgroundDismiss = "goal.background.dismiss"
         /// `manager.*` (#280): the goal manager's discussion, messages and Clear (HostManager.swift).
         case managerDiscussion
+        case quickChat = "quickChat.conversations"
         case managerConversations = "manager.conversations"
         /// Protocol 2: `review.edit` and `review.set` `deleted` (#285, #286): editing a comment
         /// waiting to be posted, and deleting the reviewer's own comment kept to post.
@@ -261,6 +266,7 @@ public enum HostAPI {
         case workspaceChanged = "workspace.changed"
         /// The goal manager (feature `managerDiscussion`; version 1 subscribers).
         // Separate names keep older clients' single discussion on the default manager.
+        case quickChatListChanged = "quickChat.list.changed"
         case managerListChanged = "manager.list.changed"
         case managerConversationAppended = "manager.conversation.appended", managerConversationCleared = "manager.conversation.cleared"
         case managerChanged = "manager.changed", managerDiscussionAppended = "manager.discussion.appended", managerDiscussionCleared = "manager.discussion.cleared"

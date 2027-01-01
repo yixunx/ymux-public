@@ -20,10 +20,10 @@ public enum SessionDiscussionKind: String, Codable, Sendable, CaseIterable {
     public func discussionAttachmentDirectory(_ kind: SessionDiscussionKind) -> URL? {
         directory.resolvingSymlinksInPath().appendingPathComponent("discussion-attachments").appendingPathComponent(kind.rawValue)
     }
-    /// The kind of `sessionID`'s discussion: the top goal manager's or the current quick chat's.
+    /// The discussion owned by this open goal manager or quick chat.
     func discussionKind(_ sessionID: String) -> SessionDiscussionKind? {
         if view.goalManager(sessionID) != nil { return .goalManager }
-        if view.quickChat?.id == sessionID { return .quickChat }
+        if view.quickChat(sessionID) != nil { return .quickChat }
         return nil
     }
     /// What the session's agent gets for the user's message: the text, and when it links

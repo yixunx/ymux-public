@@ -1306,6 +1306,10 @@ import Combine
         guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { return }
         try checkArchive(state.sessions[i], beforeDetaching: false)
         let restoring = state.sessions[i].archived
+        if !restoring, state.sessions[i].isQuickChat {
+            try keepCurrentConversation(id)
+            retireQuickChat(id)
+        }
         if !restoring, restoreStopped(id) {
             // Archived without being restored: what its last turn did is unknown (#445).
             state.sessions[i].activeTurn = nil; state.sessions[i].activity = "Unknown"

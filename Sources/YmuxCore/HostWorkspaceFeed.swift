@@ -55,7 +55,7 @@ import Combine
 
     func workspace() -> HostAPI.Workspace {
         HostAPI.Workspace(revision: revision, host: HostWorkspaceMapping.hostStatus(model), settings: HostWorkspaceMapping.settings(model),
-                          goals: (model.state.goals ?? []).map(HostWorkspaceMapping.goal), sessions: model.state.sessions.map(HostWorkspaceMapping.session),
+                          goals: (model.state.goals ?? []).map(HostWorkspaceMapping.goal), sessions: HostWorkspaceMapping.sessions(model),
                           goalOrder: SidebarOrder.localIDs(model.state.goalOrder ?? []), pinnedSessions: model.state.goalPinnedSessionIDs ?? [:], projects: HostWorkspaceMapping.projects(model),
                           projectIcons: model.state.projectIcons ?? [:], attention: model.attention.map(HostWorkspaceMapping.attention),
                           models: enabledModels().map(HostWorkspaceMapping.model), piCatalog: allPi(), agyCatalog: allAgy())
@@ -157,7 +157,7 @@ import Combine
         var attention: [HostAPI.WorkspaceAttention]; var models: [HostAPI.Model]; var piCatalog: [HostAPI.Model]; var agyCatalog: [HostAPI.Model]
     }
     private func current() -> Current {
-        Current(goals: model.state.goals ?? [], sessions: model.state.sessions.map(HostWorkspaceMapping.session), host: HostWorkspaceMapping.hostStatus(model),
+        Current(goals: model.state.goals ?? [], sessions: HostWorkspaceMapping.sessions(model), host: HostWorkspaceMapping.hostStatus(model),
                 settings: HostWorkspaceMapping.settings(model), goalOrder: SidebarOrder.localIDs(model.state.goalOrder ?? []), pinned: model.state.goalPinnedSessionIDs ?? [:],
                 projects: HostWorkspaceMapping.projects(model), icons: model.state.projectIcons ?? [:], attention: model.attention.map(HostWorkspaceMapping.attention),
                 models: enabledModels().map(HostWorkspaceMapping.model), piCatalog: allPi(), agyCatalog: allAgy())

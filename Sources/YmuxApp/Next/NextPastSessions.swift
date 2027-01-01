@@ -24,6 +24,7 @@ import YmuxMac
     @Published var selected: String?
     @Published var reading: Reading?
     @Published var deleting: Deletion?
+    private(set) var restoredID: String?
     @Published private(set) var restoring: String?
     @Published private(set) var importing = false
     @Published private(set) var error: String?
@@ -85,13 +86,22 @@ import YmuxMac
         guard restoring == nil else { return }
         restoring = id; defer { restoring = nil }
         try await model.restorePastSession(id)
+        restoredID = model.view.quickChats.first { model.view.discussionForQuickChat($0.id)?.conversationID == id }?.id
         reading = nil; selected = nil; query = ""
     }
 }
 
-/// A window's two lists of past conversations.
-@MainActor struct PastSessionsBrowsers {
-    let goalManager = PastSessionsBrowser(.goalManager), quickChat = PastSessionsBrowser(.quickChat)
+/// Each host has its own search, selection and past-session reader.
+@MainActor final class PastSessionsBrowsers {
+    let goalManager = PastSessionsBrowser(.goalManager)
+    private var chats: [String: PastSessionsBrowser] = [:]
+    func quickChat(on host: String?) -> PastSessionsBrowser {
+        let key = host ?? ""
+        if let browser = chats[key] { return browser }
+        let browser = PastSessionsBrowser(.quickChat)
+        chats[key] = browser
+        return browser
+    }
 }
 
 /// The goal manager's and quick chat's Past Sessions tab (#479): the conversations that Clear
@@ -342,7 +352,7 @@ private struct PastSessionReader: View {
                                   entries: entries, identity: "past-" + session.id, brief: brief, showsModel: session.kind == .goalManager,
                                   attachments: session.kind, shown: $shown, focus: $focus, opening: reading.find,
                                   apps: InlineAppPage.session(model, surface: session.kind == .goalManager ? .manager : .quickChat, entries: entries,
-                                                              draftKey: session.kind == .goalManager ? managerDraftKey(managerID ?? session.sessionID) : "quickChatComposerDraft",
+                                                              draftKey: session.kind == .goalManager ? managerDraftKey(managerID ?? session.sessionID) : quickChatDraftKey(managerID, host: (model as? RemoteHost)?.config.id),
                                                               send: { _ in throw YmuxError.message("Restore this conversation to send to it.") }))
             } else if let error {
                 ContentUnavailableView { Label("Can't read this conversation", systemImage: "exclamationmark.triangle") } description: { Text(error) }

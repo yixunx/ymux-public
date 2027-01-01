@@ -201,8 +201,12 @@ import Combine
         selectGoal(id); selectedProjectPath = projectID
     }
     /// Opens the current quick chat, creating it in the configured project when needed.
-    public func openQuickChat() async throws -> String {
-        let id = try await model.quickChatSession()
+    public func openQuickChat(conversationID: String? = nil) async throws -> String {
+        let id: String
+        if let conversationID {
+            guard model.view.quickChat(conversationID) != nil else { throw YmuxError.message("That quick chat is closed.") }
+            id = conversationID
+        } else { id = try await model.quickChatSession() }
         openConversation(id)
         return id
     }

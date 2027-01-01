@@ -65,6 +65,56 @@ import Combine
                    baseSettings: settings, connector: link.connector(s.service))
     }
 
+    func testQuickChatRoundTripOnRemoteAndPhone() async throws {
+        let s = try fixture(), link = Link()
+        let c = s.c, host = remote(s, link, cache: s.root)
+        c.state.settings.modelCatalog = [ModelCapability(provider: .codex, model: "small", name: "Small", efforts: ["low"], defaultEffort: "low", isDefault: true)]
+        try await c.connectFixtureCodex(delay: 0.2) { "Reply " + $0 }
+        let pipe = MemoryPipe(), phone = HostClient()
+        pipes.append(pipe)
+        s.service.serve(pipe.host, caller: .human(via: "phone"))
+        try await phone.connect(pipe.client)
+        host.start()
+        defer { host.stop(); c.client.disconnect() }
+        await eventually("connected") { host.link == .connected }
+        let project = try XCTUnwrap(c.projects.first)
+        let first = try await host.newQuickChatConversation(projectID: project.id)
+        try await host.messageQuickChat("First", conversationID: first)
+        await eventually("first answer") { host.view.quickChatDiscussion.last?.body == "Reply First" }
+        let second = try await phone.mutateQuickChat()
+        XCTAssertNotEqual(second, first)
+        try await phone.loadManager(conversationID: second, quick: true)
+        let message = HostAPI.ManagerMessage(text: "Second", requestID: UUID().uuidString, conversationID: second)
+        let sent = try await phone.sendQuickChat(message)
+        let duplicate = try await phone.sendQuickChat(message)
+        XCTAssertFalse(sent.duplicate); XCTAssertTrue(duplicate.duplicate)
+        await eventually("remote answer") { host.view.discussionForQuickChat(second)?.entries.last?.body == "Reply Second" }
+        await eventually("phone answer") { await phone.snapshot().quickChatThread?.entries.first?.markdown == "Reply Second" }
+        XCTAssertEqual(host.view.quickChatDiscussion.map(\.body), ["First", "Reply First"])
+        XCTAssertTrue(c.managerDiscussion.isEmpty)
+        try await host.renameQuickChatConversation(second, name: "Second chat")
+        await eventually("renamed") { host.view.quickChatDescription(second) == "Second chat" }
+        let clear = HostAPI.ManagerClear(requestID: UUID().uuidString, conversationID: second)
+        let once = try await phone.clearQuickChat(clear)
+        let twice = try await phone.clearQuickChat(clear)
+        XCTAssertFalse(once.duplicate); XCTAssertTrue(twice.duplicate)
+        let past = try await host.pastSessions(.quickChat)
+        let saved = try XCTUnwrap(past.first)
+        XCTAssertEqual(saved.title, "Second chat")
+        let entries = try await host.pastSessionEntries(saved.id)
+        XCTAssertEqual(entries.map(\.body), ["Second", "Reply Second"])
+        try await host.closeQuickChatConversation(second)
+        await eventually("closed") { host.view.quickChats.count == 1 }
+        do {
+            _ = try await phone.sendQuickChat(.init(text: "lost", requestID: UUID().uuidString, conversationID: second))
+            XCTFail("closed target accepted")
+        } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "not_found") }
+        try await host.restorePastSession(saved.id)
+        XCTAssertEqual(host.view.quickChats.count, 2)
+        XCTAssertEqual(host.view.quickChatDiscussion.map(\.body), ["First", "Reply First"])
+        await phone.disconnect()
+    }
+
     /// #380: Inbox mode goes on by itself when the user marks a remote goal done, and not when
     /// its lead closes one, told apart by what the host recorded.
     func testInboxModeTellsWhoClosedARemoteGoal() async throws {

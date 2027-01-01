@@ -26,6 +26,9 @@ extension HostAPI {
         public var total: Int
         /// Actionable inbox messages (#349); absent on older hosts. No automatic manager turn.
         public var inboxCount: Int?
+        public var projectID: String?
+        public var unseenAt: Date?
+        public var lastEntryID: String?
         public var pendingRequests: [PendingApproval]?
         public init(sessionID: String, title: String, provider: String, model: String? = nil, phase: String, phaseTitle: String, running: Bool, clearBlocker: String? = nil, clears: Int, total: Int, inboxCount: Int? = nil, description: String? = nil, pendingRequests: [PendingApproval]? = nil) {
             self.sessionID = sessionID; self.title = title; self.provider = provider; self.model = model; self.phase = phase; self.phaseTitle = phaseTitle
@@ -46,7 +49,18 @@ extension HostAPI {
             self.revision = revision; self.conversations = conversations
         }
     }
+    public struct QuickChatEdit: Codable, Sendable {
+        public enum Action: String, Codable, Sendable { case rename, seen, model }
+        public var conversationID: String
+        public var action: Action
+        public var name: String?
+        public var model: ModelRef?
+        public init(_ id: String, action: Action, name: String? = nil, model: ModelRef? = nil) {
+            conversationID = id; self.action = action; self.name = name; self.model = model
+        }
+    }
     public struct ManagerMutation: Codable, Sendable, Equatable {
+        public var projectID: String?
         public var requestID: String
         public var conversationID: String?
         public init(requestID: String, conversationID: String? = nil) {
@@ -82,6 +96,7 @@ extension HostAPI {
     /// `attachments` (feature `manager.attachments`, #325): images as on `goal.reply`, stored in
     /// the goal manager's attachment folder and linked under the text; the text may be empty.
     public struct ManagerMessage: Codable, Sendable, Equatable {
+        public var quickChat: Bool?
         public var conversationID: String?
         public var text: String; public var requestID: String
         public var attachments: [Attachment]?
@@ -98,6 +113,7 @@ extension HostAPI {
     /// `manager.clear`: starts the goal manager a new conversation and empties its
     /// discussion, as the Mac's Clear does; the host keeps the old one in Past Sessions (#479). Outcome `cleared`; a repeat is a duplicate.
     public struct ManagerClear: Codable, Sendable, Equatable {
+        public var quickChat: Bool?
         public var conversationID: String?
         public var requestID: String
         public init(requestID: String, conversationID: String? = nil) { self.conversationID = conversationID; self.requestID = requestID }

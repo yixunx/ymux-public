@@ -27,6 +27,48 @@ final class QuickChatDiscussionTests: XCTestCase {
         c.state.sessions = [chat, manager]
         return (c, dir, chat)
     }
+    @MainActor func testQuickChatMigrationParallelDeliveryAndPromotion() async throws {
+        let (c, dir, original) = try fixture()
+        defer { c.client.disconnect(); try? FileManager.default.removeItem(at: dir) }
+        // Start with the pre-541 shape, including a discussion without a frozen title.
+        var legacy = ManagerDiscussion(sessionID: original.id)
+        legacy.entries = [GoalLedgerEntry(author: "You", authorID: "human", kind: "reply", body: "First")]
+        c.state.quickChatDiscussion = legacy
+        try c.persist()
+        let old = try StoreReadback.snapshot(dir.appendingPathComponent("data/ymux.sqlite"))
+        XCTAssertNil(old.additionalQuickChatDiscussions)
+        try await c.connectFixtureCodex(delay: 0.15) { "Answer " + $0 }
+        let other = try XCTUnwrap(c.projects.first { $0.name == "other" })
+        let second = try await c.newQuickChatConversation(projectID: other.id)
+        let again = try await c.newQuickChatConversation()
+        XCTAssertEqual(second, again)
+        XCTAssertEqual(c.view.quickChats.map(\.projectID), [original.projectID, other.id])
+        XCTAssertEqual(c.view.quickChatDescription(original.id), "First")
+        try await c.messageQuickChat("A", conversationID: original.id)
+        try await c.messageQuickChat("B", conversationID: second)
+        try await c.renameQuickChatConversation(second, name: "Notes")
+        for _ in 0..<200 where c.view.quickChats.contains(where: { $0.activeTurn != nil }) { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(c.quickChatDiscussion.map(\.body), ["First", "A", "Answer A"])
+        XCTAssertEqual(c.view.discussionForQuickChat(second)?.entries.map(\.body), ["B", "Answer B"])
+        c.markQuickChatDiscussionSeen(conversationID: second)
+        XCTAssertTrue(c.view.quickChatDiscussionUnseen)
+        XCTAssertNil(c.view.discussionForQuickChat(second)?.unseenAt)
+        try c.persist()
+        let snapshot = try StoreReadback.snapshot(dir.appendingPathComponent("data/ymux.sqlite"))
+        XCTAssertEqual(snapshot.additionalQuickChatDiscussions?[second]?.name, "Notes")
+        XCTAssertEqual(snapshot.quickChatDiscussion?.sessionID, original.id)
+        let next = try await c.closeQuickChatConversation(original.id)
+        XCTAssertEqual(next, second)
+        XCTAssertEqual(c.state.quickChatDiscussion?.name, "Notes")
+        XCTAssertNil(c.state.additionalQuickChatDiscussions)
+        XCTAssertEqual(c.quickChatDiscussion.map(\.body), ["B", "Answer B"])
+        do { try await c.messageQuickChat("stale", conversationID: original.id); XCTFail("must refuse closed target") } catch {}
+        XCTAssertEqual(c.quickChatDiscussion.count, 2)
+        let past = try await c.pastSessions(.quickChat)
+        XCTAssertEqual(past.count, 1)
+        XCTAssertEqual(past.first?.sessionID, original.id)
+    }
+
     @MainActor private func complete(_ c: Coordinator, thread: String, turn: String, text: String) {
         c.client.onNotification?("turn/started", ["threadId": thread, "turn": ["id": turn]])
         c.client.onNotification?("turn/completed", ["threadId": thread, "turn": ["id": turn, "status": "completed", "items": [["type": "agentMessage", "text": text]]]])

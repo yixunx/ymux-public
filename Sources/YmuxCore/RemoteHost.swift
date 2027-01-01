@@ -941,19 +941,49 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
     public func clearGoalManager(requestID: String?) async throws -> Bool { throw Self.unavailable("The goal manager") }
     public func goalManagerClearBlocker() -> String? { "The goal manager of another Mac can't be cleared from here." }
     public func markManagerDiscussionSeen() {}
-    public func messageQuickChat(_ text: String) async throws -> String { throw Self.unavailable("Quick chat") }
-    public func clearQuickChat() async throws { throw Self.unavailable("Quick chat") }
-    public func quickChatClearBlocker() -> String? { "Quick chat of another Mac can't be cleared from here." }
-    public func setQuickChatModel(_ choice: ModelChoice) async throws { throw Self.unavailable("Quick chat") }
-    public func markQuickChatDiscussionSeen() {}
-    public func pastSessions(_ kind: SessionDiscussionKind) async throws -> [PastSession] { throw Self.unavailable("Past sessions") }
-    public func searchPastSessions(_ kind: SessionDiscussionKind, query: String) async throws -> [PastSessionMatch] { throw Self.unavailable("Past sessions") }
-    public func pastSessionEntries(_ id: String) async throws -> [GoalLedgerEntry] { throw Self.unavailable("Past sessions") }
-    public func importEarlierSessions(_ kind: SessionDiscussionKind) async {}
-    public func restoreBlocker(_ kind: SessionDiscussionKind) -> String? { "Past sessions of another Mac can't be restored from here." }
-    public func restoreProblem(_ past: PastSession) async -> String? { restoreBlocker(past.kind) }
-    public func restorePastSession(_ id: String) async throws { throw Self.unavailable("Past sessions") }
-    public func deletePastSessions(_ ids: [String], kind: SessionDiscussionKind) async throws { throw Self.unavailable("Past sessions") }
+    private func requireQuickChat() throws {
+        guard hello?.supports(.quickChat) == true else { throw Self.unavailable("Quick chat") }
+        guard link == .connected else { throw YmuxError.message("\(config.name) is offline") }
+    }
+    public func newQuickChatConversation(projectID: String? = nil) async throws -> String {
+        try requireQuickChat()
+        let id = try await client.mutateQuickChat(projectID: projectID)
+        try await waitForChat { $0.quickChat(id) != nil }
+        return id
+    }
+    public func renameQuickChatConversation(_ id: String, name: String) async throws {
+        try requireQuickChat()
+        try await client.editQuickChat(.init(id, action: .rename, name: name))
+    }
+    @discardableResult public func closeQuickChatConversation(_ id: String) async throws -> String {
+        try requireQuickChat()
+        return try await client.mutateQuickChat(close: id)
+    }
+    @discardableResult public func messageQuickChat(_ text: String, conversationID: String?, entryID: String?) async throws -> String {
+        try requireQuickChat()
+        let id: String
+        if let conversationID { id = conversationID } else { id = try await quickChatSession() }
+        let upload = try replyAttachments(id, text: text, quick: true)
+        let message = HostAPI.ManagerMessage(text: upload.text, requestID: entryID ?? UUID().uuidString, attachments: upload.attachments, conversationID: id)
+        return try await client.sendQuickChat(message).outcome
+    }
+    @discardableResult public func clearQuickChat(conversationID: String?, requestID: String?) async throws -> Bool {
+        try requireQuickChat()
+        guard let id = view.quickChat(conversationID)?.id else { throw YmuxError.message("That quick chat is closed.") }
+        return try await !client.clearQuickChat(.init(requestID: requestID ?? UUID().uuidString, conversationID: id)).duplicate
+    }
+    public func quickChatClearBlocker(conversationID: String?) -> String? {
+        view.clearBlocker(.quickChat, busy: false, conversationID: conversationID)
+    }
+    public func setQuickChatModel(_ choice: ModelChoice, conversationID: String?) async throws {
+        try requireQuickChat()
+        guard let id = view.quickChat(conversationID)?.id else { throw YmuxError.message("Choose a project first.") }
+        try await client.editQuickChat(.init(id, action: .model, model: HostWorkspaceMapping.ref(choice)))
+    }
+    public func markQuickChatDiscussionSeen(conversationID: String?) {
+        guard let chat = view.quickChat(conversationID), view.discussionForQuickChat(chat.id)?.unseenAt != nil else { return }
+        Task { try? await client.editQuickChat(.init(chat.id, action: .seen)) }
+    }
     public func setProjectIcon(_ id: String, iconID: String?) throws { throw Self.unavailable("Project icons") }
     @discardableResult public func createHomeProject() throws -> Project { throw Self.unavailable("Creating projects") }
 
@@ -1081,7 +1111,6 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
     public func createSession(projectID: String, title: String, workspace: String, manager: Bool, readOnly: Bool, parentID: String?, select: Bool, coordinatorGoalID: String?, coordinatorGeneration: Int?, standalone: Bool, modelChoice: ModelChoice?, quickChat: Bool, sideChatGoalID: String?) async throws -> String { throw Self.unavailable("Starting an agent") }
     public func postSideChatDraft(_ sessionID: String, text: String, now: Date) throws { throw Self.unavailable("Side chats") }
     public func acknowledge(_ id: String) {}
-    public func setQuickChatProject(_ id: String) throws { throw Self.unavailable("Quick chat") }
     public func setProjectArchived(_ id: String, archived: Bool) throws { throw Self.unavailable("Archiving projects") }
     public func connect() async throws { reconnectNow() }
     public func refreshModelCatalog() async { try? await refreshModelCapabilitiesAfterUpdate() }
@@ -1119,7 +1148,7 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
     // The Mac app's shared New goal draft; reply drafts remain in this host's cache.
     public func newGoalDraft() -> NewGoalDraft { tracking.access(.host); return newGoalDraftOwner?.newGoalDraft() ?? newDraft }
     public func stageNewGoalDraft(_ draft: NewGoalDraft) { if let owner = newGoalDraftOwner { owner.stageNewGoalDraft(draft) } else { newDraft = draft; scheduleSave() } }
-    public func discardNewGoalDraft() throws { if let owner = newGoalDraftOwner { try owner.discardNewGoalDraft() } else { newDraft = NewGoalDraft(); scheduleSave() } }
+    public func discardNewGoalDraft() throws { if let owner = newGoalDraftOwner { try owner.discardNewGoalDraft() } else { newDraft = NewGoalDraft(); scheduleSave(); changes.send() } }
     public func goalLedgerDraft(_ id: String) -> GoalLedgerDraft { tracking.access(.host); return ledgerDrafts[id] ?? GoalLedgerDraft() }
     public func stageGoalLedgerDraft(_ id: String, draft: GoalLedgerDraft) { ledgerDrafts[id] = draft; scheduleSave() }
     public func saveGoalLedgerDraft(_ id: String, draft: GoalLedgerDraft) throws { ledgerDrafts[id] = draft; scheduleSave() }
@@ -1127,7 +1156,10 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
     public func discardSideChatDraft(_ sessionID: String) {}
 
     // Chats.
-    public func quickChatSession() async throws -> String { throw Self.unavailable("Quick chat") }
+    public func quickChatSession() async throws -> String {
+        if let id = view.quickChat?.id { return id }
+        return try await newQuickChatConversation()
+    }
     public func sideChatSession(_ goalID: String, fresh: Bool) async throws -> String { throw Self.unavailable("Side chats") }
 
     // Local files: none on this Mac.
@@ -1144,8 +1176,7 @@ extension RemoteHost: WorkspaceClientHints, WorkspaceFeedback, WorkspaceGoalActi
     }
     public func ensureGoalLedger(_ id: String) throws {}
     public func newGoalDraftDirectory(_ draft: NewGoalDraft) -> URL { newGoalDraftOwner?.newGoalDraftDirectory(draft) ?? FileManager.default.temporaryDirectory.appendingPathComponent("ymux-remote-draft-\(draft.id)") }
-    /// A remote host's goal manager and quick chat aren't reachable from the Mac.
-    public func discussionAttachmentDirectory(_ kind: SessionDiscussionKind) -> URL? { nil }
+    public func discussionAttachmentDirectory(_ kind: SessionDiscussionKind) -> URL? { kind == .quickChat ? filesDirectory?.appendingPathComponent("quick-chat") : nil }
 
     // Preferences: the client's, saved with the local host.
     public func saveUI() {}

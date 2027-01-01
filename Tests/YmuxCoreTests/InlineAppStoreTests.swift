@@ -368,7 +368,7 @@ import YmuxProtocol
         XCTAssertEqual(saved.state, #"{"keep":["x"]}"#)
         do { try await client.setAppState(ref, snapshot: snapshot, state: "{oops"); XCTFail() } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "bad_request") }
         do { _ = try await client.appState(HostAPI.AppRef(goalID: s.goalID, entryID: entry.id, index: 3)); XCTFail() } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "not_found") }
-        do { _ = try await client.appState(HostAPI.AppRef(goalID: "", surface: "quickChat", entryID: entry.id, index: 0)); XCTFail() } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "bad_request") }
+        do { _ = try await client.appState(HostAPI.AppRef(goalID: "", surface: "quickChat", entryID: entry.id, index: 0)); XCTFail() } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "not_found") }
         let reloaded = try await client.reloadApp(ref)
         XCTAssertNotEqual(InlineApp.snapshots(in: reloaded.markdown).first, snapshot)
         let state = try await client.appState(ref).state

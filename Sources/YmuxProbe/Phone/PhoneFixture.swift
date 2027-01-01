@@ -42,7 +42,11 @@ extension Probe {
         // --host binds another address (a Tailscale IP, to test a real phone or the network path);
         // --dns puts a name in the link that the app tries first, as a real pairing does.
         let host = PhoneFixtureHost(world: try await PhoneFixtureWorld.make(perf: perf, hostID: nil), port: port, token: token, hosts: hosts)
-        guard await host.serve(), var pairing = host.phone.pairing else { print("FAIL phone listener: \(host.phone.status)"); return }
+        guard await host.serve(), var pairing = host.phone.pairing else {
+            print("FAIL phone listener: \(host.phone.status)")
+            await host.removeData()
+            return
+        }
         if let dns = option("--dns") { pairing.dnsName = dns }
         host.prepareSpare(perf: perf)
         print("NATIVE_DATA " + host.world.c.directory.path)
@@ -111,6 +115,13 @@ extension Probe {
                 case "/goal-model":
                     guard let goal = c.state.goals?.first(where: { $0.title == query["title"] }) else { return "missing" }
                     return goal.ownerModelChoice?.id ?? "default"
+                case "/quick-chat-approval":
+                    guard let chat = c.view.quickChats.last else { return "missing" }
+                    return (try? c.askFixtureCommand(chat.id, name: "quick-chat", command: "git log -5 --oneline")) != nil ? "added" : "failed"
+                case "/quick-chat":
+                    let chats = c.view.quickChats
+                    let entries = chats.flatMap { c.view.discussionForQuickChat($0.id)?.entries ?? [] }
+                    return "\(entries.filter { $0.body == query["text"] }.count) chats=\(chats.count) entries=\(entries.count)"
                 case "/manager":
                     // The goal manager's discussion: how many entries have that text, and how often it was cleared.
                     let text = query["text"] ?? ""
@@ -237,6 +248,12 @@ extension Probe {
             try addPhoneScheduledGoals(c, project: project)
             try addPhoneRunningAgentsGoal(c, frontID: lead.id, project: project)
             try await addPhoneManagerDiscussion(c, managerID: lead.id)
+            try c.setQuickChatProject(project.resolvingSymlinksInPath().path)
+            let chat = try await c.newQuickChatConversation()
+            var discussion = ManagerDiscussion(sessionID: chat)
+            discussion.entries = [GoalLedgerEntry(author: "You", authorID: "human", kind: "reply", body: "When should I plant basil?"),
+                                  GoalLedgerEntry(author: "Quick chat", authorID: chat, kind: "message", body: "After the last frost, in a sunny spot.")]
+            c.state.quickChatDiscussion = discussion
         }
         try c.persist()
         return PhoneFixtureWorld(c: c, first: first, project: project, root: root)

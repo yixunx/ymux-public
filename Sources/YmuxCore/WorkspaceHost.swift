@@ -117,11 +117,14 @@ import Combine
     func markManagerDiscussionSeen()
     /// Quick chat's page (#303): a message (sent, or steering it while it works), Clear, its
     /// model and its unread mark.
-    @discardableResult func messageQuickChat(_ text: String) async throws -> String
-    func clearQuickChat() async throws
-    func quickChatClearBlocker() -> String?
-    func setQuickChatModel(_ choice: ModelChoice) async throws
-    func markQuickChatDiscussionSeen()
+    @discardableResult func messageQuickChat(_ text: String, conversationID: String?, entryID: String?) async throws -> String
+    func newQuickChatConversation(projectID: String?) async throws -> String
+    func renameQuickChatConversation(_ id: String, name: String) async throws
+    @discardableResult func closeQuickChatConversation(_ id: String) async throws -> String
+    @discardableResult func clearQuickChat(conversationID: String?, requestID: String?) async throws -> Bool
+    func setQuickChatModel(_ choice: ModelChoice, conversationID: String?) async throws
+    func quickChatClearBlocker(conversationID: String?) -> String?
+    func markQuickChatDiscussionSeen(conversationID: String?)
     /// The goal manager's and quick chat's earlier conversations (#479, PastSessions.swift).
     func pastSessions(_ kind: SessionDiscussionKind) async throws -> [PastSession]
     func searchPastSessions(_ kind: SessionDiscussionKind, query: String) async throws -> [PastSessionMatch]
@@ -141,6 +144,13 @@ import Combine
 }
 /// What the coordinator's own functions default, filled in.
 public extension WorkspaceGoalActions {
+    @discardableResult func messageQuickChat(_ text: String, conversationID: String? = nil) async throws -> String {
+        try await messageQuickChat(text, conversationID: conversationID, entryID: nil)
+    }
+    func clearQuickChat(conversationID: String? = nil) async throws { try await clearQuickChat(conversationID: conversationID, requestID: nil) }
+    func setQuickChatModel(_ choice: ModelChoice) async throws { try await setQuickChatModel(choice, conversationID: nil) }
+    func quickChatClearBlocker() -> String? { quickChatClearBlocker(conversationID: nil) }
+    func markQuickChatDiscussionSeen() { markQuickChatDiscussionSeen(conversationID: nil) }
     func setGoalStatus(_ id: String, status: String, until: Date? = nil) throws { try setGoalStatus(id, status: status, until: until, now: Date()) }
     @discardableResult func markGoalDone(_ id: String, stopAgents: Bool) throws -> [String] { try markGoalDone(id, stopAgents: stopAgents, now: Date()) }
     func delegateGoal(_ id: String, expectedRevision: Int, caller: String = "human") async throws -> String { try await delegateGoal(id, expectedRevision: expectedRevision, caller: caller, modelChoice: nil) }
@@ -211,7 +221,6 @@ public extension WorkspaceDiscussionActions {
     func createSession(projectID: String, title: String, workspace: String, manager: Bool, readOnly: Bool, parentID: String?, select: Bool, coordinatorGoalID: String?, coordinatorGeneration: Int?, standalone: Bool, modelChoice: ModelChoice?, quickChat: Bool, sideChatGoalID: String?) async throws -> String
     func postSideChatDraft(_ sessionID: String, text: String, now: Date) throws
     func acknowledge(_ id: String)
-    func setQuickChatProject(_ id: String) throws
     /// Archives or unarchives a project in ymux (#298); a remote host's are changed on that host.
     func setProjectArchived(_ id: String, archived: Bool) throws
     func answer(_ request: Attention, response: Object) async throws

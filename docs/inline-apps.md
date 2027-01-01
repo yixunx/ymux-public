@@ -2,7 +2,7 @@
 
 An agent can show a small interactive app in its reply ([#356](https://github.com/yixunx/ymux/issues/356)). For example, you can compare mockups side by side, explore a chart or timeline, adjust parameters in a simulation or decide which of 70 projects to archive. On the Mac, click **Open in Panel** in the discussion to run the app beside it ([#530](https://github.com/yixunx/ymux/issues/530)). On iPhone, tap its card in the discussion to open a full-screen pane ([#357](https://github.com/yixunx/ymux/issues/357)). On both devices the app runs in a sandbox with no network and talks to ymux only through `window.ymux`.
 
-Where: a goal's discussion (the lead's `ledger_message`), the goal manager's answers and quick chat's answers (on the Mac; the phone has no quick chat). Review threads don't show apps yet.
+Where: a goal's discussion (the lead's `ledger_message`), the goal manager's answers and quick chat's answers (Mac and iPhone). Review threads don't show apps yet.
 
 ## For agents
 

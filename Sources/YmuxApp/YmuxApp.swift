@@ -93,7 +93,7 @@ enum AppVersion {
         didSet { updateInboxMenu?(commands.inbox.active) }
     }
     /// Moves ⌘W to its current owner and returns the conversation it would close.
-    var updateCloseMenu: (() -> String?)?
+    var updateCloseMenu: (() -> (host: any WorkspaceHost, id: String, quick: Bool)?)?
     /// Gives the menu bar its keys again when the user changes a shortcut (#519).
     var shortcutObserver: NSObjectProtocol? {
         didSet { if let oldValue { NotificationCenter.default.removeObserver(oldValue) } }
@@ -181,6 +181,11 @@ enum AppVersion {
             let key = managerDraftKey(id)
             if UserDefaults.standard.string(forKey: key) == nil { UserDefaults.standard.set(legacy, forKey: key) }
             UserDefaults.standard.removeObject(forKey: "managerComposerDraft")
+        }
+        if let id = model?.view.quickChat?.id, let legacy = UserDefaults.standard.string(forKey: "quickChatComposerDraft") {
+            let key = quickChatDraftKey(id)
+            if UserDefaults.standard.string(forKey: key) == nil { UserDefaults.standard.set(legacy, forKey: key) }
+            UserDefaults.standard.removeObject(forKey: "quickChatComposerDraft")
         }
         model?.managerComposerHasDraft = { id in !(UserDefaults.standard.string(forKey: managerDraftKey(id)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         model?.openLauncher = { NSWorkspace.shared.open($0) }
@@ -601,4 +606,7 @@ enum AppData {
     static var channelDirectory: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support").appendingPathComponent(Bundle.main.object(forInfoDictionaryKey: "YmuxDataDirectory") as? String ?? "ymux") }
 }
 
+func quickChatDraftKey(_ id: String?, host: String? = nil) -> String {
+    "quickChatComposerDraft" + (host.map { "." + $0 } ?? "") + (id.map { "." + $0 } ?? "")
+}
 func managerDraftKey(_ id: String) -> String { "managerComposerDraft." + id }

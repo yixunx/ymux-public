@@ -32,11 +32,11 @@ extension InlineAppPage {
                              },
                              request: { model.inlineAppRequest(goalID, block: $0) })
     }
-    /// The goal manager's or quick chat's discussion, on this Mac.
+    /// The goal manager's or quick chat's discussion, including quick chats on a remote host.
     static func session(_ model: any WorkspaceHost, surface: InlineApp.Surface, entries: [GoalLedgerEntry], draftKey: String, send: @escaping (String) async throws -> Void) -> InlineAppPage? {
         let apps = InlineAppMarkup.apps(entries, surface: surface)
         guard !apps.isEmpty else { return nil }
-        return InlineAppPage(host: model as? InlineAppHost, hostName: nil, apps: apps, theme: theme(model), send: { text, _ in try await send(text) }, compose: { text in
+        return InlineAppPage(host: model as? InlineAppHost, hostName: (model as? RemoteHost)?.config.name, apps: apps, theme: theme(model), send: { text, _ in try await send(text) }, compose: { text in
             let draft = UserDefaults.standard.string(forKey: draftKey) ?? ""
             UserDefaults.standard.set(draft + (draft.isEmpty ? "" : "\n\n") + text, forKey: draftKey)
             NotificationCenter.default.post(name: .composerReload, object: draftKey)

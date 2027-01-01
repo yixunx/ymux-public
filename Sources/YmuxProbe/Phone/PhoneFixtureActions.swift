@@ -219,7 +219,7 @@ extension Probe {
             if text.contains("archive app") { return appPost }
             if text.contains("Kyoto") { return "Created **Plan the Kyoto trip** in *Reading list* with a GPT-6 lead. It starts with flights and a shortlist of ryokans; I'll tell you here when it needs you." }
             if text.contains("reconciliation") { return "**Plan the spring beds** is waiting for you: bed 2's crop and the watering schedule. Nothing else changed." }
-            return "Got it: “\(text.prefix(80))”. (The fixture's goal manager answers every message like this.)"
+            return "Got it: “\(text.prefix(80))”. (The fixture answers every message like this.)"
         }
         func settled() async throws { for _ in 0..<100 where c.topManager?.activeTurn != nil { try await Task.sleep(nanoseconds: 50_000_000) } }
         _ = try await c.messageGoalManager("Plan a weekend trip to Kyoto in April and track it as a goal.")

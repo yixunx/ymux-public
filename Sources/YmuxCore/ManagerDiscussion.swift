@@ -111,13 +111,14 @@ extension WorkspaceView {
         if topManager?.id == sessionID { return \.managerDiscussion }
         if view.goalManager(sessionID) != nil { return \.[additionalManager: sessionID] }
         if view.quickChat?.id == sessionID { return \.quickChatDiscussion }
+        if view.quickChat(sessionID) != nil { return \.[additionalChat: sessionID] }
         return nil
     }
     func hasDiscussion(_ sessionID: String) -> Bool { discussionPath(sessionID) != nil }
     /// The discussion of `sessionID`. One that belonged to another session goes to Past Sessions.
     private func discussionState(_ sessionID: String, _ path: WritableKeyPath<Snapshot, ManagerDiscussion?>) -> ManagerDiscussion {
         if let current = state[keyPath: path], current.sessionID == sessionID { return current }
-        return takeOverDiscussion(sessionID, path != \.quickChatDiscussion ? .goalManager : .quickChat)
+        return takeOverDiscussion(sessionID, isTopManager(sessionID) ? .goalManager : .quickChat)
     }
     private func isTopManager(_ sessionID: String) -> Bool { view.goalManager(sessionID) != nil }
 
@@ -131,7 +132,7 @@ extension WorkspaceView {
         var discussion = discussionState(sessionID, path)
         guard !discussion.entries.contains(where: { $0.id == entry.id }) else { return false }
         discussion.entries.append(entry)
-        if path != \.quickChatDiscussion, entry.authorID == "human", discussion.name == nil {
+        if entry.authorID == "human", discussion.name == nil {
             discussion.name = PastSession.title(discussion.entries)
         }
         if discussion.conversationID == nil { discussion.conversationID = discussion.entries.first?.id }
@@ -181,10 +182,11 @@ extension WorkspaceView {
         saveUI()
     }
     /// The user looked at quick chat's page (#303): its answers are no longer unread.
-    public func markQuickChatDiscussionSeen() {
-        guard var discussion = state.quickChatDiscussion, discussion.sessionID == view.quickChat?.id, discussion.unseenAt != nil else { return }
+    public func markQuickChatDiscussionSeen(conversationID: String? = nil) {
+        guard let chat = view.quickChat(conversationID), let path = discussionPath(chat.id),
+              var discussion = view.discussionForQuickChat(chat.id), discussion.unseenAt != nil else { return }
         discussion.unseenAt = nil
-        state.quickChatDiscussion = discussion
+        state[keyPath: path] = discussion
         saveUI()
     }
     /// Takes back a message that never reached the agent.
@@ -255,7 +257,7 @@ extension WorkspaceView {
         var entry = GoalLedgerEntry(id: id, author: session.title, authorID: sessionID, kind: trigger == nil ? "message" : "update",
                                     body: body, quotedAction: trigger, createdAt: now)
         entry.model = GoalLedgerEntry.model(of: session)
-        if path != \.quickChatDiscussion {
+        if isTopManager(sessionID) {
             labelContextResends(&entry, for: session, turnID: turn["id"] as? String, earlier: discussion.entries[...])
         }
         appendDiscussionEntry(sessionID, entry)
@@ -286,11 +288,11 @@ extension WorkspaceView {
     public func goalManagerClearBlocker() -> String? { clearBlocker(.goalManager, before: "clearing") }
     public func goalManagerClearBlocker(conversationID: String?) -> String? { clearBlocker(.goalManager, before: "clearing", conversationID: conversationID) }
     /// Why quick chat can't be cleared now, or nil when it can (#303).
-    public func quickChatClearBlocker() -> String? { clearBlocker(.quickChat, before: "clearing") }
+    public func quickChatClearBlocker(conversationID: String? = nil) -> String? { clearBlocker(.quickChat, before: "clearing", conversationID: conversationID) }
     /// Restoring a past session has the same rules (#479). `before` ends the reason.
     func clearBlocker(_ kind: SessionDiscussionKind, before action: String, conversationID: String? = nil) -> String? {
         tracking.access(.host)
-        let session = kind == .goalManager ? view.goalManager(conversationID) : view.quickChat
+        let session = kind == .goalManager ? view.goalManager(conversationID) : view.quickChat(conversationID)
         if let session, session.provider == .codex, externalTerminalIsOpen(session.id) { return "Close \(kind.name)'s terminal window before \(action)." }
         return view.clearBlocker(kind, busy: session.map { inFlight.contains($0.id) || switchingModels.contains($0.id) } ?? false, before: action, conversationID: conversationID)
     }
@@ -318,11 +320,19 @@ extension WorkspaceView {
     /// Clears quick chat (#303): saves its conversation to Past Sessions, starts the same quick
     /// chat a new one and empties its discussion, as `/clear` in its terminal does. The project
     /// and model stay.
-    public func clearQuickChat() async throws {
-        guard let chat = view.quickChat else { throw YmuxError.message("There's no quick chat to clear.") }
-        if let blocker = quickChatClearBlocker() { throw YmuxError.message(blocker) }
-        try await startConversationOver(chat, name: "quick chat") { self.view.quickChatDiscussionClears }
+    public func clearQuickChat() async throws { try await clearQuickChat(conversationID: nil) }
+
+    @discardableResult public func clearQuickChat(conversationID: String?, requestID: String? = nil) async throws -> Bool {
+        guard let chat = view.quickChat(conversationID) else { throw YmuxError.message("There's no quick chat to clear.") }
+        if let requestID, view.discussionForQuickChat(chat.id)?.clearRequestIDs?.contains(requestID) == true { return false }
+        if let blocker = quickChatClearBlocker(conversationID: chat.id) { throw YmuxError.message(blocker) }
+        try await startConversationOver(chat, name: "quick chat") { self.view.discussionForQuickChat(chat.id)?.clears ?? 0 }
+        if let requestID, let path = discussionPath(chat.id), var discussion = view.discussionForQuickChat(chat.id) {
+            discussion.clearRequestIDs = Array(((discussion.clearRequestIDs ?? []) + [requestID]).suffix(ManagerDiscussion.clearRequestLimit))
+            state[keyPath: path] = discussion
+        }
         try persist("quick_chat.cleared")
+        return true
     }
 
     /// What `/clear` in the session's terminal does, which also empties its discussion:
@@ -363,7 +373,7 @@ extension WorkspaceView {
     /// A line in quick chat's discussion when its model changes (#303), so it's clear which
     /// model gave the answers after it. It isn't an answer, so it doesn't make the page unread.
     func noteQuickChatModelChange(_ id: String, now: Date = Date()) {
-        guard view.quickChat?.id == id, let choice = state.sessions.first(where: { $0.id == id })?.modelChoice else { return }
+        guard view.quickChat(id) != nil, let choice = state.sessions.first(where: { $0.id == id })?.modelChoice else { return }
         guard appendDiscussionEntry(id, GoalLedgerEntry(author: "ymux", authorID: "ymux", kind: "status", body: "Switched to " + choice.shortLabel, createdAt: now)) else { return }
         try? persist("quick_chat.model_noted")
     }
@@ -380,7 +390,7 @@ extension WorkspaceView {
         clearBlocker(.quickChat, busy: busy)
     }
     func clearBlocker(_ kind: SessionDiscussionKind, busy: Bool, before action: String = "clearing", conversationID: String? = nil) -> String? {
-        guard let session = kind == .goalManager ? goalManager(conversationID) : quickChat else { return kind == .goalManager ? "There's no goal manager." : "There's no quick chat to clear." }
+        guard let session = kind == .goalManager ? goalManager(conversationID) : quickChat(conversationID) else { return kind == .goalManager ? "There's no goal manager." : "There's no quick chat to clear." }
         let name = kind.name, subject = name.prefix(1).uppercased() + name.dropFirst()
         if session.isNewManagerConversation { return "This conversation is empty." }
         if session.activeTurn != nil || session.activity == "Running" { return "\(subject) is working. Wait for it to finish, or stop it, before \(action)." }

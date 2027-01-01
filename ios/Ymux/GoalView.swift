@@ -468,7 +468,7 @@ extension HostClient.Command {
         case .dismissBackgroundProblem: "Dismiss background problem"
         case .setGroup(let p): p.groupID == nil ? "Remove the goal from its group" : "Move the goal to a group"
         case .create(let g): "New goal: " + g.title
-        case .clearManager: "Clear the goal manager"
+        case .clearManager(let p): p.quickChat == true ? "Clear quick chat" : "Clear the goal manager"
         default: ""
         }
     }

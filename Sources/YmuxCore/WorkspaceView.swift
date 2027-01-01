@@ -32,6 +32,7 @@ public struct WorkspaceView {
         let _scheduledGoals: [ScheduledGoal]?
         let _additionalManagerDiscussions: [String: ManagerDiscussion]?
         let _managerDiscussion: ManagerDiscussion?
+        let _additionalQuickChatDiscussions: [String: ManagerDiscussion]?
         let _quickChatDiscussion: ManagerDiscussion?
         let _projectIcons: [String: String]?
         let _archivedProjects: [String: Date]?
@@ -43,6 +44,7 @@ public struct WorkspaceView {
             _settings = snapshot.settings; _sessions = snapshot.sessions; _goals = snapshot.goals; _goalOrder = snapshot.goalOrder; _goalGroups = snapshot.goalGroups
             _goalPinnedSessionIDs = snapshot.goalPinnedSessionIDs; _scheduledGoals = snapshot.scheduledGoals
             _additionalManagerDiscussions = snapshot.additionalManagerDiscussions
+            _additionalQuickChatDiscussions = snapshot.additionalQuickChatDiscussions
             _managerDiscussion = snapshot.managerDiscussion; _quickChatDiscussion = snapshot.quickChatDiscussion
             _projectIcons = snapshot.projectIcons; _archivedProjects = snapshot.archivedProjects; _supervisorUpdates = snapshot.supervisorUpdates; _workspaceBindings = snapshot.workspaceBindings
             self.tracking = tracking
@@ -57,6 +59,7 @@ public struct WorkspaceView {
         public var scheduledGoals: [ScheduledGoal]? { track(.scheduledGoals); return _scheduledGoals }
         var additionalManagerDiscussions: [String: ManagerDiscussion]? { track(.managerDiscussion); return _additionalManagerDiscussions }
         public var managerDiscussion: ManagerDiscussion? { track(.managerDiscussion); return _managerDiscussion }
+        var additionalQuickChatDiscussions: [String: ManagerDiscussion]? { track(.quickChatDiscussion); return _additionalQuickChatDiscussions }
         public var quickChatDiscussion: ManagerDiscussion? { track(.quickChatDiscussion); return _quickChatDiscussion }
         public var projectIcons: [String: String]? { track(.projectIcons); return _projectIcons }
         public var archivedProjects: [String: Date]? { track(.archivedProjects); return _archivedProjects }

@@ -39,6 +39,7 @@ public struct HostCaller: Sendable, Equatable {
     private var sentGroups: [HostAPI.GoalGroupInfo] = []
     private var ledgerMarks: [String: (count: Int, lastID: String?)] = [:]
     /// The goal manager as last sent, and where its discussion's events have got to.
+    var sentQuickChats: [HostAPI.ManagerState] = []
     var sentManagers: [HostAPI.ManagerState] = []
     var managerMarks: [String: (clears: Int, lastID: String?)] = [:]
     var managerMutations: [String: (operation: String, result: Task<HostAPI.ManagerResult, Error>)] = [:]
@@ -164,6 +165,10 @@ public struct HostCaller: Sendable, Equatable {
         case setFreshLead(HostAPI.GoalFreshLead), dismissBackgroundProblem(HostAPI.BackgroundProblemDismissal)
         case setGroup(HostAPI.GoalGroupChange)
         case pinArtifact(HostAPI.ArtifactPin), removeArtifact(HostAPI.ArtifactRemoval), undoArtifactRemoval(HostAPI.ArtifactUndo)
+        case quickChatHistory(HostAPI.ChatHistoryRequest)
+        case quickChatList, quickChatNew(HostAPI.ManagerMutation), quickChatClose(HostAPI.ManagerMutation), quickChatEdit(HostAPI.QuickChatEdit)
+        case quickChatDiscussion(HostAPI.ManagerDiscussionQuery), quickChatMessage(HostAPI.ManagerMessage), quickChatClear(HostAPI.ManagerClear)
+        case quickChatAttachment(HostAPI.ManagerAttachmentQuery)
         case manager(HostAPI.ManagerTarget), managerList, managerNew(HostAPI.ManagerMutation), managerClose(HostAPI.ManagerMutation)
         case managerDiscussion(HostAPI.ManagerDiscussionQuery), managerMessage(HostAPI.ManagerMessage), managerClear(HostAPI.ManagerClear)
         case managerAttachment(HostAPI.ManagerAttachmentQuery)
@@ -192,7 +197,7 @@ public struct HostCaller: Sendable, Equatable {
         var onlyReads: Bool {
             switch self {
             case .hello, .subscribe, .goalsList, .goalGet, .discussion, .projects, .models, .attachment, .scheduledGoals, .runningAgents, .triggers,
-                 .manager, .managerList, .managerDiscussion, .managerAttachment, .appState, .restartInfo, .workspace, .reviewAvailability, .sessionFeed, .sessionInspect, .sessionTimeline: true
+                 .quickChatList, .quickChatDiscussion, .quickChatAttachment, .manager, .managerList, .managerDiscussion, .managerAttachment, .appState, .restartInfo, .workspace, .reviewAvailability, .sessionFeed, .sessionInspect, .sessionTimeline: true
             default: false
             }
         }
@@ -252,6 +257,15 @@ public struct HostCaller: Sendable, Equatable {
             case .settingsSetModels: request = .setModels(try params(HostAPI.ModelSettings.self))
             case .settingsSetFreshLeadThreshold: request = .setFreshLeadDefault(try params(HostAPI.FreshLeadDefault.self))
             case .terminalSetAppearance: request = .terminalAppearance(try params(HostAPI.TerminalAppearance.self))
+            case .quickChatHistory: request = .quickChatHistory(try params(HostAPI.ChatHistoryRequest.self))
+            case .quickChatList: request = .quickChatList
+            case .quickChatNew: request = .quickChatNew(try params(HostAPI.ManagerMutation.self))
+            case .quickChatClose: request = .quickChatClose(try params(HostAPI.ManagerMutation.self))
+            case .quickChatEdit: request = .quickChatEdit(try params(HostAPI.QuickChatEdit.self))
+            case .quickChatDiscussion: request = .quickChatDiscussion(try params(HostAPI.ManagerDiscussionQuery.self))
+            case .quickChatMessage: request = .quickChatMessage(try params(HostAPI.ManagerMessage.self))
+            case .quickChatClear: request = .quickChatClear(try params(HostAPI.ManagerClear.self))
+            case .quickChatAttachment: request = .quickChatAttachment(try params(HostAPI.ManagerAttachmentQuery.self))
             case .managerList: request = .managerList
             case .managerNew: request = .managerNew(try params(HostAPI.ManagerMutation.self))
             case .managerClose: request = .managerClose(try params(HostAPI.ManagerMutation.self))
@@ -428,6 +442,15 @@ public struct HostCaller: Sendable, Equatable {
             backend.setAppearance(next)
             return HostAPI.CommandResult(outcome: "updated", duplicate: duplicate)
         case .manager(let target): return try managerResult(target.conversationID)
+        case .quickChatHistory(let request): return try await quickChatHistory(request)
+        case .quickChatList: return HostAPI.ManagerList(revision: revision, conversations: quickChatStates())
+        case .quickChatNew(let p): return try await managerMutation(p, close: false, quick: true)
+        case .quickChatClose(let p): return try await managerMutation(p, close: true, quick: true)
+        case .quickChatEdit(let p): return try await editQuickChat(p)
+        case .quickChatDiscussion(let q): return try managerDiscussion(q, quick: true)
+        case .quickChatMessage(let p): return try await messageManager(p, quick: true)
+        case .quickChatClear(let p): return try await clearManager(p, quick: true)
+        case .quickChatAttachment(let q): return try managerAttachment(q, quick: true)
         case .managerList: return HostAPI.ManagerList(revision: revision, conversations: managerStates())
         case .managerNew(let p): return try await managerMutation(p, close: false)
         case .managerClose(let p): return try await managerMutation(p, close: true)
@@ -997,7 +1020,7 @@ public struct HostCaller: Sendable, Equatable {
     }
     private func unsubscribe(_ outbox: HostOutbox) {
         guard subscribers.removeValue(forKey: ObjectIdentifier(outbox)) != nil, subscribers.isEmpty else { return }
-        observation = nil; sent = [:]; ledgerMarks = [:]; editedEntries = [:]; sentManagers = []; managerMarks = [:]
+        observation = nil; sent = [:]; ledgerMarks = [:]; editedEntries = [:]; sentManagers = []; sentQuickChats = []; managerMarks = [:]
     }
     /// The coordinator reports in-place discussion edits only while someone listens.
     private func updateEntryHook() {
@@ -1017,7 +1040,7 @@ public struct HostCaller: Sendable, Equatable {
         ledgerMarks = Dictionary(uniqueKeysWithValues: sent.keys.compactMap { id in
             model.state.goals?.first(where: { $0.id == id }).map { (id, ($0.ledgerEntries?.count ?? 0, $0.ledgerEntries?.last?.id)) }
         })
-        sentManagers = managerStates(); managerMarks = currentManagerMarks()
+        sentManagers = managerStates(); sentQuickChats = quickChatStates(); managerMarks = currentManagerMarks()
         observation = model.objectWillChange.sink { [weak self] _ in self?.changed() }
     }
 

@@ -7,13 +7,19 @@ import YmuxProtocol
 /// The Mac keeps discussions with messages in Past Sessions (#479).
 struct ManagerView: View {
     let model: AppModel
+    var quick = false
+    private var conversations: [HostAPI.ManagerState] { quick ? model.quickChats : model.managers }
+    private var currentThread: HostClient.ManagerThread? { quick ? model.quickChatThread : model.managerThread }
+    private var label: String { quick ? "Quick chat" : "Goal manager" }
+    private var attachmentID: String { quick ? AttachmentImages.quickChat : AttachmentImages.manager }
+    private func identifier(_ suffix: String) -> String { (quick ? "quickChat" : "manager") + suffix }
     @State private var draft = ""
     @State private var drafts: [String: String] = [:]
     @State private var photos: [String: [PendingImage]] = [:]
     @State private var changingConversation = false
     @State private var pageWidth: CGFloat = 390
-    private var multiple: Bool { model.managers.count > 1 }
-    private var title: String { multiple ? manager?.description ?? "Goal manager" : "Goal manager" }
+    private var multiple: Bool { conversations.count > 1 }
+    private var title: String { multiple ? manager?.description ?? label : label }
     /// Photos for the goal manager (#325), when the Mac lists `manager.attachments`.
     @State private var images: [PendingImage] = []
     @State private var imageError: String?
@@ -25,9 +31,9 @@ struct ManagerView: View {
     @State private var path: [String] = []
     @FocusState private var composing: Bool
 
-    private var manager: HostAPI.ManagerState? { model.manager }
-    private var thread: HostClient.ManagerThread? { model.managerThread.flatMap { $0.sessionID == model.manager?.sessionID ? $0 : nil } }
-    private var queued: [HostClient.Command] { model.queue.filter(model.showsManagerCommand) }
+    private var manager: HostAPI.ManagerState? { quick ? model.quickChat : model.manager }
+    private var thread: HostClient.ManagerThread? { currentThread.flatMap { $0.sessionID == manager?.sessionID ? $0 : nil } }
+    private var queued: [HostClient.Command] { model.queue.filter { model.showsManagerCommand($0, quick: quick) } }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -42,13 +48,13 @@ struct ManagerView: View {
                                 }
                                 .buttonStyle(.borderless).frame(maxWidth: .infinity).accessibilityIdentifier("showOlder")
                             }
-                            DiscussionEntries(entries: thread.entries.prefix(shown).reversed()) { ManagerEntryView(entry: $0, model: model) }
+                            DiscussionEntries(entries: thread.entries.prefix(shown).reversed()) { ManagerEntryView(entry: $0, model: model, quick: quick) }
                             if thread.entries.isEmpty && queued.isEmpty {
-                                Text("No messages yet. What you send here, and the goal manager's answers, show here and on your Mac.")
-                                    .foregroundStyle(.secondary).accessibilityIdentifier("managerEmpty")
+                                Text(quick ? "Ask a question here, or ask Quick chat to hand the discussion to your goal manager." : "No messages yet. What you send here, and the goal manager's answers, show here and on your Mac.")
+                                    .foregroundStyle(.secondary).accessibilityIdentifier(identifier("Empty"))
                             }
                         }
-                        ForEach(model.refusedManagerCommands, id: \.0.refusedID) { command, message in
+                        ForEach(model.refusedManagerCommands(quick: quick), id: \.0.refusedID) { command, message in
                             RefusedView(command: command, message: message) { model.dismissRefused(command.requestID) }
                         }
                         ForEach(queued, id: \.queuedID) { command in
@@ -59,7 +65,7 @@ struct ManagerView: View {
                             PhoneApprovalCard(model: model, approval: request)
                         }
                         if manager?.running == true {
-                            WorkingLine(text: "Working…").accessibilityIdentifier("managerWorking")
+                            WorkingLine(text: "Working…").accessibilityIdentifier(identifier("Working"))
                         }
                         if model.showsDiagnostics { Text(model.diagnostics).font(.caption2).accessibilityIdentifier("diagnostics") }
                         Color.clear.frame(height: 1).id("bottom")
@@ -73,7 +79,7 @@ struct ManagerView: View {
                 .modifier(DiscussionScrolling(proxy: proxy, hasOlder: (thread?.entries.count ?? 0) > shown || thread?.before != nil,
                                               key: [shown, thread?.entries.count ?? 0]) { await showOlder() })
                 .onChange(of: manager?.pendingRequests?.map(\.id)) { proxy.scrollTo("bottom") }
-                .onChange(of: model.managerRequest) {
+                .onChange(of: quick ? model.quickChatRequest : model.managerRequest) {
                     path = []
                     composing = false
                     proxy.scrollTo("bottom")
@@ -94,33 +100,36 @@ struct ManagerView: View {
                         ToolbarItem(placement: .principal) { conversationMenu(manager) }
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        if model.supports(.managerConversations) {
+                        if quick || model.supports(.managerConversations) {
                             Button { change(.new) } label: { Label("New Conversation", systemImage: "plus") }
-                                .accessibilityIdentifier("managerNew").disabled(!canChange)
+                                .accessibilityIdentifier(identifier("New")).disabled(!canChange)
                         }
-                        if multiple, manager.sessionID != model.managers.first?.sessionID {
+                        if multiple, manager.sessionID != conversations.first?.sessionID {
                             Button("Close conversation", systemImage: "xmark.circle") { change(.close(manager.sessionID)) }
                                 .labelStyle(.iconOnly)
-                                .accessibilityIdentifier("managerCloseToolbar")
+                                .accessibilityIdentifier(identifier("CloseToolbar"))
                                 .disabled(!canChange)
                         } else {
                             Button(action: clearConversation) { Label("Clear conversation", systemImage: "eraser") }
                                 .labelStyle(.iconOnly)
-                                .accessibilityIdentifier("managerClear")
+                                .accessibilityIdentifier(identifier("Clear"))
                                 .disabled(clearBlocker != nil)
                         }
                         Menu {
-                            Button("Clear Goal Manager", action: clearConversation)
+                            Button(quick ? "Clear Quick Chat" : "Clear Goal Manager", action: clearConversation)
                                 .disabled(clearBlocker != nil)
                             if let clearBlocker { Text(clearBlocker) }
-                        } label: { Label("Goal manager actions", systemImage: BarSymbol.more) }
-                            .accessibilityIdentifier("managerMenu")
+                        } label: { Label(label + " actions", systemImage: BarSymbol.more) }
+                            .accessibilityIdentifier(identifier("Menu"))
                     }
                 }
             }
-            .task(id: model.connection == .connected) { await model.loadManager() }
+            .task(id: model.connection == .connected) { await model.loadManager(quick: quick) }
+            .task(id: quick ? manager?.unseenAt : nil) {
+                if quick, let manager, manager.unseenAt != nil { await model.seeQuickChat(manager.sessionID) }
+            }
             .onChange(of: manager?.sessionID) { old, new in
-                if let old, model.managers.contains(where: { $0.sessionID == old }) {
+                if let old, conversations.contains(where: { $0.sessionID == old }) {
                     drafts[old] = draft
                     photos[old] = images
                 }
@@ -146,7 +155,7 @@ struct ManagerView: View {
             }
             // An inline app's Put in Reply Box (#356).
             .onChange(of: model.composerInsert?.id) { _, _ in
-                guard let insert = model.composerInsert, insert.target == AttachmentImages.manager else { return }
+                guard let insert = model.composerInsert, insert.target == attachmentID else { return }
                 draft += (draft.isEmpty ? "" : "\n\n") + insert.text
                 model.composerInsert = nil
             }
@@ -162,13 +171,13 @@ struct ManagerView: View {
 
     private var canChange: Bool { model.connection == .connected && !changingConversation }
 
-    private func change(_ action: AppModel.ConversationAction) {
+    private func change(_ action: AppModel.ConversationAction, projectID: String? = nil) {
         guard canChange else { return }
         changingConversation = true
         Task {
             defer { changingConversation = false }
             do {
-                try await model.changeConversation(action)
+                try await model.changeConversation(action, quick: quick, projectID: projectID)
                 if case .new = action { composing = true }
             } catch { clearError = error.localizedDescription }
         }
@@ -176,10 +185,11 @@ struct ManagerView: View {
 
     private func conversationMenu(_ current: HostAPI.ManagerState) -> some View {
         Menu {
-            ForEach(model.managers, id: \.sessionID) { item in
+            ForEach(conversations, id: \.sessionID) { item in
                 Button { change(.open(item.sessionID)) } label: {
                     let name = item.description ?? item.title
                     if item.sessionID == current.sessionID { Label(name, systemImage: "checkmark") }
+                    else if item.unseenAt != nil { Label(name, systemImage: "circle.fill") }
                     else if item.running { Label(name, systemImage: "progress.indicator") }
                     else { Text(name) }
                     if item.running { Text("Working") }
@@ -188,7 +198,7 @@ struct ManagerView: View {
             Divider()
             Button { change(.new) } label: { Label("New Conversation", systemImage: "plus") }
             Button("Close This Conversation", role: .destructive) { change(.close(current.sessionID)) }
-                .accessibilityIdentifier("managerClose")
+                .accessibilityIdentifier(identifier("Close"))
         } label: {
             HStack(spacing: 4) {
                 Text(title).font(.headline).lineLimit(1)
@@ -197,31 +207,43 @@ struct ManagerView: View {
             // UIKit centres a principal item's intrinsic size behind adjacent toolbar
             // controls. Reserve those controls and truncate only the description.
             .frame(maxWidth: max(74, min(300, pageWidth - 266))).foregroundStyle(.primary)
-        }.disabled(!canChange).accessibilityLabel(title).accessibilityIdentifier("managerSwitch")
+        }.disabled(!canChange).accessibilityLabel(title).accessibilityIdentifier(identifier("Switch"))
     }
 
-    private var clearBlocker: String? { model.managerClearBlocker }
+    private var clearBlocker: String? { model.managerClearBlocker(quick: quick) }
     private var clearOutcome: HostClient.Outcome? { clearAttempt.flatMap { model.outcomes[$0.requestID] } }
 
     private func clearConversation() {
-        do { try model.clearManager() }
+        do { try model.clearManager(quick: quick) }
         catch { clearError = error.localizedDescription }
     }
 
     @ViewBuilder private var header: some View {
         if let manager {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Goal manager").font(.title2.bold())
+                Text(label).font(.title2.bold())
                 HStack(spacing: 6) {
                     PhaseDot(phase: manager.running ? "working" : manager.phase, running: manager.running)
                     Text(manager.phaseTitle)
                     if let model = manager.model { Text("·"); Text(model) }
                 }.font(.subheadline).foregroundStyle(.secondary)
-                Text("Routes your requests across projects: it creates goals and sets up their lead agents.")
+                Text(quick ? (model.projects.first { $0.id == manager.projectID }?.name ?? "Ask a question without creating a goal.") : "Routes your requests across projects: it creates goals and sets up their lead agents.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Divider()
-        } else if !model.supports(.managerDiscussion) || model.managerThread == nil {
+        } else if quick {
+            ContentUnavailableView {
+                Label("Quick chat", systemImage: "bubble.left.and.text.bubble.right")
+            } description: {
+                Text(clearError ?? "Choose a project for your first conversation.")
+            } actions: {
+                Menu("Choose Project") {
+                    ForEach(model.projects.filter { !$0.isArchived }, id: \.id) { project in
+                        Button(project.name) { change(.new, projectID: project.id) }
+                    }
+                }.disabled(!canChange)
+            }
+        } else if !model.supports(.managerDiscussion) || currentThread == nil {
             Text(model.connection == .connected ? "Loading the goal manager…" : "The goal manager loads once ymux on your Mac is reachable.")
                 .foregroundStyle(.secondary)
         } else {
@@ -236,43 +258,43 @@ struct ManagerView: View {
         case .grow(let count): shown = count
         case .load:
             loadingOlder = true; defer { loadingOlder = false }
-            await model.loadOlderManagerEntries()
-            if let now = model.managerThread?.entries.count, now > shown { shown = min(now, shown + DiscussionWindow.page) }
+            await model.loadOlderManagerEntries(quick: quick)
+            if let now = currentThread?.entries.count, now > shown { shown = min(now, shown + DiscussionWindow.page) }
         }
     }
 
     /// As a goal's reply box: photos from the library or the clipboard go with the message, when
     /// the Mac can take them (an older one would post only the text).
     private var composer: some View {
-        let attaches = model.supports(.managerAttachments)
+        let attaches = quick || model.supports(.managerAttachments)
         return VStack(alignment: .leading, spacing: 6) {
             if attaches { AttachmentStrip(images: $images, error: $imageError, composing: composing) }
             if let clearError {
-                Text(clearError).font(.caption).foregroundStyle(.red).accessibilityIdentifier("managerClearError")
+                Text(clearError).font(.caption).foregroundStyle(.red).accessibilityIdentifier(identifier("ClearError"))
             }
             HStack(alignment: .bottom, spacing: 8) {
                 if attaches { AttachPhotoButton(images: $images, error: $imageError).padding(.bottom, 4) }
-                let placeholder = multiple ? "Message “" + title + "”…" : manager?.running == true ? "Steer the goal manager" : "Message the goal manager"
+                let placeholder = multiple ? "Message “" + title + "”…" : quick ? "Ask quick chat" : manager?.running == true ? "Steer the goal manager" : "Message the goal manager"
                 TextField(placeholder, text: $draft, axis: .vertical)
                     .lineLimit(1...8).textFieldStyle(.roundedBorder).focused($composing)
-                    .accessibilityIdentifier("managerComposer")
+                    .accessibilityIdentifier(identifier("Composer"))
                 Button {
                     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), sending = attaches ? images.map(\.png) : []
                     guard !text.isEmpty || !sending.isEmpty else { return }
                     clearError = nil
                     if ClearConversationCommand.matches(text, hasAttachments: !images.isEmpty) {
-                        do { clearAttempt = (try model.clearManager(), draft) }
+                        do { clearAttempt = (try model.clearManager(quick: quick), draft) }
                         catch { clearError = error.localizedDescription }
                         return
                     }
                     draft = ""; images = []; imageError = nil
                     // Sent: the keyboard goes, so the answer and the tab bar are in view (#283).
                     composing = false
-                    let id = model.managerConversationID
-                    Task { await model.messageManager(text, images: sending, conversationID: id) }
+                    let id = quick ? manager?.sessionID : model.managerConversationID
+                    Task { await model.messageManager(text, images: sending, conversationID: id, quick: quick) }
                 } label: { Image(systemName: "arrow.up.circle.fill").font(.title) }
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (images.isEmpty || !attaches))
-                .accessibilityLabel("Send").accessibilityIdentifier("managerSend")
+                .accessibilityLabel("Send").accessibilityIdentifier(identifier("Send"))
             }
         }
         .padding(.horizontal).padding(.vertical, 8)
@@ -286,11 +308,12 @@ struct ManagerEntryView: View {
     let entry: HostAPI.Entry
     /// For its images (#325), read with `manager.attachment`.
     var model: AppModel? = nil
+    var quick = false
     var body: some View {
         if entry.kind == "update" {
-            EntryView(entry: entry, model: model, goalID: AttachmentImages.manager, agentName: "Goal manager", quiet: true).accessibilityIdentifier("managerUpdate")
+            EntryView(entry: entry, model: model, goalID: quick ? AttachmentImages.quickChat : AttachmentImages.manager, agentName: quick ? "Quick chat" : "Goal manager", quiet: true).accessibilityIdentifier("managerUpdate")
         } else {
-            EntryView(entry: entry, model: model, goalID: AttachmentImages.manager, agentName: "Goal manager")
+            EntryView(entry: entry, model: model, goalID: quick ? AttachmentImages.quickChat : AttachmentImages.manager, agentName: quick ? "Quick chat" : "Goal manager")
         }
     }
 }

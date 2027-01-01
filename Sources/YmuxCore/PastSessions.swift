@@ -27,11 +27,13 @@ extension SessionDiscussionKind {
     private func currentSession(_ kind: SessionDiscussionKind) -> Session? { kind == .goalManager ? topManager : view.quickChat }
     private func openDiscussions(_ kind: SessionDiscussionKind) -> [ManagerDiscussion] {
         if kind == .goalManager { return view.goalManagers.compactMap { view.discussionForManager($0.id) } }
-        guard let chat = view.quickChat, let discussion = state.quickChatDiscussion, discussion.sessionID == chat.id else { return [] }
-        return [discussion]
+        return view.quickChats.compactMap { view.discussionForQuickChat($0.id) }
     }
     private func replaceableSession(_ kind: SessionDiscussionKind) -> Session? {
-        if kind == .quickChat { return view.quickChat }
+        if kind == .quickChat {
+            guard view.quickChats.count == 1, let chat = view.quickChat, view.quickChatIsEmpty(chat) else { return nil }
+            return chat
+        }
         guard let manager = topManager, view.goalManagers.count == 1, view.managerIsEmpty(manager) else { return nil }
         return manager
     }
@@ -126,7 +128,7 @@ extension SessionDiscussionKind {
             guard topManager != nil else { return "There's no goal manager." }
             if replaceableSession(kind)?.isNewManagerConversation != false { return nil }
         }
-        if kind == .quickChat, view.quickChat == nil { return nil }
+        if kind == .quickChat, replaceableSession(kind) == nil { return nil }
         return clearBlocker(kind, before: "restoring")
     }
     /// Why this conversation can't be continued, or nil when it can. It can still be read.
@@ -185,7 +187,10 @@ extension SessionDiscussionKind {
             if opened != nil { releaseThread(target.threadID) }
             throw YmuxError.message("\(kind == .goalManager ? "The goal manager" : "Quick chat") changed while the conversation was being restored. Try again.")
         }
-        let destination: WritableKeyPath<Snapshot, ManagerDiscussion?> = kind == .goalManager && replaced == nil ? \.[additionalManager: target.id] : kind.discussion
+        let destination: WritableKeyPath<Snapshot, ManagerDiscussion?>
+        if kind == .goalManager && replaced == nil { destination = \.[additionalManager: target.id] }
+        else if kind == .quickChat && replaced == nil && view.quickChat != nil { destination = \.[additionalChat: target.id] }
+        else { destination = kind.discussion }
         let before = RestoreRollback(sessions: state.sessions.filter { held.contains($0.id) || $0.id == plan.holder }, targetID: target.id, path: destination,
                                      discussion: state[keyPath: destination], quickChatProjectID: state.settings.quickChatProjectID, archivedProjects: state.archivedProjects)
         do {
@@ -203,7 +208,7 @@ extension SessionDiscussionKind {
             if kind == .goalManager { target.managerLastUsedAt = Date() }
             if let i = state.sessions.firstIndex(where: { $0.id == target.id }) { state.sessions[i] = target } else { state.sessions.append(target) }
             var discussion = ManagerDiscussion(sessionID: target.id)
-            if kind == .goalManager { discussion.name = saved.session.title }
+            discussion.name = saved.session.title
             discussion.conversationID = saved.session.id; discussion.entries = saved.entries; discussion.relabeledEntries = saved.binding.relabeledEntries
             discussion.clears = (before.discussion?.clears ?? 0) + 1; discussion.clearRequestIDs = before.discussion?.clearRequestIDs
             if let note = plan.note { discussion.entries.append(GoalLedgerEntry(author: "ymux", authorID: "ymux", kind: "status", body: note)) }
@@ -254,7 +259,7 @@ extension SessionDiscussionKind {
     private func restorePlan(_ saved: SavedConversation) async throws -> RestorePlan {
         let past = saved.session
         guard let conversation = saved.binding.session, !past.threadID.isEmpty else { throw YmuxError.message("ymux has only its messages, not the conversation to continue.") }
-        if past.kind == .goalManager, openDiscussions(.goalManager).contains(where: { $0.conversation == past.id }) {
+        if openDiscussions(past.kind).contains(where: { $0.conversation == past.id }) {
             throw YmuxError.message("This conversation is already open.")
         }
         let target = try restoreTarget(past, conversation)
@@ -287,8 +292,8 @@ extension SessionDiscussionKind {
         guard let project = projects.first(where: { $0.id == past.projectID }), FileManager.default.fileExists(atPath: conversation.workspace) else {
             throw YmuxError.message("Its project (\(past.projectName)) no longer exists.")
         }
-        if let chat = view.quickChat, chat.projectID == project.id, chat.workspace == conversation.workspace { return chat }
-        if let original = state.sessions.first(where: { $0.id == past.sessionID }), original.isStandalone, !original.isSideChat, !original.isHistoryOnly,
+        if let chat = replaceableSession(.quickChat), chat.projectID == project.id, chat.workspace == conversation.workspace { return chat }
+        if view.quickChat == nil, let original = state.sessions.first(where: { $0.id == past.sessionID }), original.isStandalone, !original.isSideChat, !original.isHistoryOnly,
            original.projectID == project.id, original.workspace == conversation.workspace {
             guard original.activeTurn == nil, original.activity != "Running", !isHeldUp(original.id) else {
                 throw YmuxError.message("“\(original.title)” is still working. Wait for it to finish, or stop it.")

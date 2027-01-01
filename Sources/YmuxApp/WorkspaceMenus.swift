@@ -250,7 +250,8 @@ extension AppDelegate {
         // disabled item, before AppKit looks it up.
         updateCloseMenu = { [weak self] in
             let (key, workspaces) = windowContext()
-            let id = self?.closableManagerID(in: key, workspaces: workspaces)
+            let id = self?.closableConversation(in: key, workspaces: workspaces)
+            closeConversation.title = id?.quick == true ? "Close Quick Chat Conversation" : "Close Goal Manager Conversation"
             if onClosablePage != (id != nil) { onClosablePage = id != nil; sync() }
             if closeConversation.isEnabled != (id != nil) { closeConversation.isEnabled = id != nil }
             return id
@@ -258,12 +259,21 @@ extension AppDelegate {
         _ = updateCloseMenu?()
     }
 
-    private func closableManagerID(in keyWindow: NSWindow?, workspaces: [WorkspaceWindow]) -> String? {
+    private func closableConversation(in keyWindow: NSWindow?, workspaces: [WorkspaceWindow]) -> (host: any WorkspaceHost, id: String, quick: Bool)? {
         guard let keyWindow, keyWindow.attachedSheet == nil,
               let workspace = workspaces.first(where: { $0.window === keyWindow }),
-              let page = workspace.commands.destination, page.isManager,
-              let model, model.view.goalManagers.count > 1 else { return nil }
-        return model.view.goalManager(page.managerID)?.id
+              let page = workspace.commands.destination, let model else { return nil }
+        if page.isQuickChat {
+            let host: any WorkspaceHost
+            if let key = page.chatHost {
+                guard let remote = RemoteHosts.shared.host(id: key) else { return nil }
+                host = remote
+            } else { host = model }
+            guard host.view.quickChats.count > 1, let chat = host.view.quickChat(page.chatID) else { return nil }
+            return (host, chat.id, true)
+        }
+        guard page.isManager, model.view.goalManagers.count > 1, let manager = model.view.goalManager(page.managerID) else { return nil }
+        return (model, manager.id, false)
     }
 
     // MARK: Running and validating commands
@@ -304,7 +314,12 @@ extension AppDelegate {
         case .goTo: showQuickSwitcher()
         case .newManagerConversation: commands.send(.newManagerConversation)
         case .closeManagerConversation:
-            if let id = updateCloseMenu?() { model.ui.perform { try await model.closeManagerConversation(id) } }
+            if let target = updateCloseMenu?() {
+                target.host.ui.perform {
+                    if target.quick { try await target.host.closeQuickChatConversation(target.id) }
+                    else { try await target.host.closeManagerConversation(target.id) }
+                }
+            }
         case .openGoalManager: commands.send(.goalManagerPage)
         case .newGoalOptions: NotificationCenter.default.post(name: .newGoalOptions, object: nil)
         case .toggleGoalDone:
@@ -404,7 +419,7 @@ extension AppDelegate {
         case .focusReply:
             if let goal { return goal.status != "done" }
             // Quick chat always has a composer, even before its first session (#345).
-            return commands.destination == .quickChat || (commands.destination?.isManager == true && model.view.topManager != nil)
+            return commands.destination?.isQuickChat == true || (commands.destination?.isManager == true && model.view.topManager != nil)
         case .nextSidebarItem, .previousSidebarItem: return !commands.inbox.active && commands.sidebarMemory.controller != nil
         case .nextNeedsYou:
             item.title = commands.inbox.isPaused ? "Back to Inbox Item" : commands.inbox.active ? "Next Goal" : "Next Thing That Needs You"

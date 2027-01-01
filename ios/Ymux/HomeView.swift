@@ -105,11 +105,12 @@ extension HostAPI.GoalSummary {
 /// needs the user, the goals, and the scheduled goals, switched at the bottom. The tab the
 /// user left is where the app opens next time; a new install opens on the goal manager.
 enum HomeTab: String {
-    case manager, needsYou, goals, scheduled
+    case manager, quickChat, needsYou, goals, scheduled
     static let storageKey = "homeTab"
     /// The tab to show: the stored one, unless the Mac can't show the goal manager.
-    static func shown(_ stored: String, managerAvailable: Bool) -> String {
-        stored == manager.rawValue && !managerAvailable ? needsYou.rawValue : stored
+    static func shown(_ stored: String, managerAvailable: Bool, quickChatAvailable: Bool = false) -> String {
+        if stored == quickChat.rawValue && !quickChatAvailable { return managerAvailable ? manager.rawValue : needsYou.rawValue }
+        return stored == manager.rawValue && !managerAvailable ? needsYou.rawValue : stored
     }
 }
 
@@ -121,12 +122,20 @@ struct HomeView: View {
         let requests = GoalGroups.requests(model.goals)
         // An older Mac (or one not reached yet) has no goal manager tab.
         let managerAvailable = model.supports(.managerDiscussion)
-        let managers = managerAvailable ? model.managers.filter { $0.pendingRequests?.isEmpty == false } : []
-        TabView(selection: Binding(get: { HomeTab.shown(tab, managerAvailable: managerAvailable) }, set: { tab = $0 })) {
+        let quickAvailable = model.supports(.quickChat)
+        let conversations = (managerAvailable ? model.managers : []) + (quickAvailable ? model.quickChats : [])
+        let managers = conversations.filter { $0.pendingRequests?.isEmpty == false }
+        TabView(selection: Binding(get: { HomeTab.shown(tab, managerAvailable: managerAvailable, quickChatAvailable: quickAvailable) }, set: { tab = $0 })) {
             if managerAvailable {
                 ManagerView(model: model)
                     .tabItem { Label("Manager", systemImage: "sparkles") }
                     .tag(HomeTab.manager.rawValue)
+            }
+            if quickAvailable {
+                ManagerView(model: model, quick: true)
+                    .tabItem { Label("Quick chat", systemImage: "bubble.left.and.text.bubble.right") }
+                    .badge(model.quickChats.filter { $0.unseenAt != nil }.count)
+                    .tag(HomeTab.quickChat.rawValue)
             }
             NeedsYouView(model: model, requests: requests, managers: managers)
                 .tabItem { Label("Needs you", systemImage: "hand.raised") }
@@ -141,6 +150,7 @@ struct HomeView: View {
                 .tag(HomeTab.scheduled.rawValue)
         }
         .onChange(of: model.goalRequest, initial: true) { _, goal in if goal != nil { tab = HomeTab.goals.rawValue } }
+        .onChange(of: model.quickChatRequest) { tab = HomeTab.quickChat.rawValue }
         .onChange(of: model.managerRequest) { tab = HomeTab.manager.rawValue }
         .onChange(of: model.triggerRequest) { _, request in if request != nil { tab = HomeTab.scheduled.rawValue } }
         .task(id: model.connection == .connected) { await model.loadTriggers() }
@@ -174,7 +184,7 @@ struct NeedsYouView: View {
                 if model.showsDiagnostics { Text(model.diagnostics).font(.caption2).accessibilityIdentifier("diagnostics") }
                 ForEach(managers, id: \.sessionID) { manager in
                     ForEach(manager.pendingRequests ?? []) { card in
-                        inboxCard(card, title: "Goal manager" + (manager.description.map { " · " + $0 } ?? ""), icon: "sparkles") {
+                        inboxCard(card, title: (manager.projectID == nil ? "Goal manager" : "Quick chat") + (manager.description.map { " · " + $0 } ?? ""), icon: manager.projectID == nil ? "sparkles" : "bubble.left") {
                             Task {
                                 do { try await model.openManager(manager.sessionID) }
                                 catch { navigationError = error.localizedDescription }

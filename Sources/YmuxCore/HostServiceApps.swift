@@ -3,11 +3,10 @@ import YmuxProtocol
 
 /// Inline apps over the host API (feature `apps`, #356; docs/host-api.md, "Inline apps"). The
 /// snapshot itself is read with `goal.attachment` or `manager.attachment`, which allow an agent's
-/// entry's snapshots; these read and write the state beside it and reload the source. Quick chat
-/// isn't on the host API. Every refusal for an app that isn't there is `not_found`.
+/// entry's snapshots; these read and write the state beside it and reload the source. Every refusal for an app that isn't there is `not_found`.
 extension HostService {
     private func appRef(_ app: HostAPI.AppRef) throws -> InlineApp.Ref {
-        guard let ref = app.ref, ref.surface != .quickChat, (0..<InlineApp.maximumAppsPerEntry).contains(ref.index) else { throw HostAPI.Failure(.badRequest, "Name a goal's or the goal manager's app") }
+        guard let ref = app.ref, (0..<InlineApp.maximumAppsPerEntry).contains(ref.index) else { throw HostAPI.Failure(.badRequest, "Name a discussion app") }
         if case .goal(let id) = ref.surface, model.state.goals?.contains(where: { $0.id == id }) != true { throw HostAPI.Failure(.notFound, "No goal \(id)") }
         return ref
     }

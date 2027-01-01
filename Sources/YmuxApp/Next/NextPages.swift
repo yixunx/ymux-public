@@ -1,3 +1,4 @@
+import YmuxProtocol
 import SwiftUI
 import AppKit
 import YmuxCore
@@ -142,6 +143,7 @@ struct DiscussionComposer<Leading: View>: View {
     let send: (String) async throws -> Void
     let editorVisible: Bool
     let revealEditor: () -> Void
+    let horizontalPadding: CGFloat
     let leading: Leading
     @State private var state = ComposerState(recognizesClearCommand: true)
     @State private var focused = false
@@ -155,10 +157,10 @@ struct DiscussionComposer<Leading: View>: View {
     /// Shared with the goals' reply boxes.
     @AppStorage("nextComposerHeight") private var editorHeight = NextComposer.defaultHeight
     @State private var resizeStart: Double?
-    init(model: any WorkspaceHost, label: String, draftKey: String, attachments: SessionDiscussionKind, working: Bool, canSend: Bool, clear: @escaping () async throws -> Void, send: @escaping (String) async throws -> Void, editorVisible: Bool = true, revealEditor: @escaping () -> Void = {}, @ViewBuilder leading: () -> Leading) {
+    init(model: any WorkspaceHost, label: String, draftKey: String, attachments: SessionDiscussionKind, working: Bool, canSend: Bool, clear: @escaping () async throws -> Void, send: @escaping (String) async throws -> Void, editorVisible: Bool = true, revealEditor: @escaping () -> Void = {}, horizontalPadding: CGFloat = 16, @ViewBuilder leading: () -> Leading) {
         _model = LiveModel(wrappedValue: model)
         self.label = label; self.attachments = attachments; self.working = working; self.canSend = canSend; self.send = send; self.leading = leading()
-        self.clear = clear; self.editorVisible = editorVisible; self.revealEditor = revealEditor
+        self.clear = clear; self.editorVisible = editorVisible; self.revealEditor = revealEditor; self.horizontalPadding = horizontalPadding
         _draft = AppStorage(wrappedValue: "", draftKey); self.draftKey = draftKey
     }
     private var fontSize: Double { model.view.state.settings.discussionTextSize }
@@ -215,7 +217,7 @@ struct DiscussionComposer<Leading: View>: View {
                     .help(Shortcuts.help(title, .send))
             }.font(.callout)
         }
-        .padding(.horizontal, 16).padding(.vertical, 10)
+        .padding(.horizontal, horizontalPadding).padding(.vertical, 10)
         // A dictation app's paste (#428): insert without sending, or send after a normal paste.
         .onReceive(NotificationCenter.default.publisher(for: .composerDictation)) { note in
             guard let delivery = note.object as? DictationDelivery, state.attachmentEditor.owns(delivery.editor) else { return }
@@ -452,6 +454,8 @@ struct NextProjectPage: View {
 /// are in its ⋯ menu. The first message starts quick chat when there's none yet. Its past
 /// conversations are the second tab (#479).
 struct NextQuickChatPage: View {
+    let conversationID: String?
+    let action: (WorkspaceAction) -> Void
     @LiveModel var model: any WorkspaceHost
     @Binding var tab: ConversationTab
     let past: PastSessionsBrowser
@@ -460,18 +464,27 @@ struct NextQuickChatPage: View {
     private var workspaceView: WorkspaceView { model.view }
     @State private var shown = 30
     @State private var discussionFocus: String?
+    @State private var older: [GoalLedgerEntry] = []
+    @State private var olderClears = 0
+    @State private var filesRevision = 0
     var body: some View {
-        let chat = workspaceView.quickChat
-        let entries = workspaceView.quickChatDiscussion
+        let chat = workspaceView.quickChat(conversationID)
+        let record = chat.flatMap { workspaceView.discussionForQuickChat($0.id) }
+        let recent = record?.entries ?? []
+        let clears = record?.clears ?? 0
+        let entries = olderClears == clears && !older.isEmpty ? older + recent : recent
+        let project = chat.flatMap { session in workspaceView.projects.first { $0.id == session.projectID } } ?? workspaceView.quickChatProject
+        let draftKey = quickChatDraftKey(chat?.id, host: (model as? RemoteHost)?.config.id)
+        let canSend = chat.map { workspaceView.canStartWork(provider: $0.provider) } ?? (conversationID == nil && workspaceView.canStartQuickChat)
         VStack(spacing: 0) {
             if tab == .pastSessions {
-                NextPastSessions(model: model, browser: past, restored: restored)
+                NextPastSessions(model: model, browser: past, restored: restored, managerID: chat?.id)
             } else {
                 SessionDiscussion(model: model, label: "Quick chat", threadID: NextThreadHTML.quickChatThreadID, entries: entries,
-                                  identity: "quick-chat-\(chat?.id ?? "none")-\(workspaceView.quickChatDiscussionClears)",
-                                  brief: Self.brief(project: workspaceView.quickChatProject?.name), showsModel: false,
+                                  identity: "quick-chat-\(chat?.id ?? "none")-\(clears)-\(filesRevision)",
+                                  brief: Self.brief(project: project?.name), showsModel: false,
                                   attachments: .quickChat, shown: $shown, focus: $discussionFocus,
-                                  apps: InlineAppPage.session(model, surface: .quickChat, entries: entries, draftKey: "quickChatComposerDraft", send: { _ = try await model.messageQuickChat($0) }))
+                                  apps: InlineAppPage.session(model, surface: .quickChat, entries: entries, draftKey: draftKey, send: { _ = try await model.messageQuickChat($0, conversationID: conversationID) }))
                 Divider()
             }
             let chatApprovals = chat.map { c in workspaceView.attention.filter { $0.sessionID == c.id && $0.card != nil } } ?? []
@@ -485,23 +498,40 @@ struct NextQuickChatPage: View {
                 .padding(.vertical, 8)
                 Divider()
             }
-            DiscussionComposer(model: model, label: "Ask quick chat", draftKey: "quickChatComposerDraft", attachments: .quickChat,
+            DiscussionComposer(model: model, label: "Ask quick chat", draftKey: draftKey, attachments: .quickChat,
                                working: chat?.activeTurn != nil,
-                               canSend: workspaceView.quickChatProject != nil && workspaceView.canStartQuickChat,
+                               canSend: project != nil && canSend,
                                clear: clear, send: { text in
                                    // The first message starts quick chat, selecting it as the page does.
-                                   if model.view.quickChat == nil { _ = try await model.ui.openQuickChat() }
-                                   try await model.messageQuickChat(text)
+                                   let id: String
+                                   if let conversationID { id = conversationID }
+                                   else { id = try await model.ui.openQuickChat() }
+                                   try await model.messageQuickChat(text, conversationID: id)
                                }, editorVisible: tab != .pastSessions, revealEditor: { tab = .discussion }) {
-                QuickChatOptions(model: model)
+                QuickChatOptions(chat: chat, project: project, action: action, model: model)
             }
         }
-        .onChange(of: workspaceView.quickChatDiscussionClears) { _, _ in shown = 30; discussionFocus = nil }
+        .onChange(of: record?.clears ?? 0) { _, _ in shown = 30; discussionFocus = nil }
         .onChange(of: chat?.id) { _, _ in shown = 30; discussionFocus = nil }
+        .task(id: recent.first?.id) {
+            guard let host = model as? RemoteHost, let id = chat?.id else { return }
+            older = []
+            guard let cursor = recent.first?.id, recent.count == HostAPI.recentEntryLimit else { return }
+            do {
+                let previous = try await host.earlierQuickChatEntries(id, before: cursor, clears: clears)
+                guard !Task.isCancelled else { return }
+                olderClears = clears
+                older = previous
+            } catch { if !Task.isCancelled { host.ui.errorMessage = error.localizedDescription } }
+        }
+        .task(id: entries.map(\.id)) {
+            guard let host = model as? RemoteHost, let id = chat?.id else { return }
+            if await host.mirrorQuickChatFiles(id, entries: entries) { filesRevision += 1 }
+        }
         // Looking at the page reads quick chat's answers, as opening a goal does.
-        .onAppear { if tab != .pastSessions { model.markQuickChatDiscussionSeen() } }
-        .onChange(of: tab) { _, tab in if tab != .pastSessions { model.markQuickChatDiscussionSeen() } }
-        .onChange(of: workspaceView.quickChatDiscussionUnseen) { _, unseen in if unseen, tab != .pastSessions { model.markQuickChatDiscussionSeen() } }
+        .onAppear { if tab != .pastSessions { model.markQuickChatDiscussionSeen(conversationID: conversationID) } }
+        .onChange(of: tab) { _, tab in if tab != .pastSessions { model.markQuickChatDiscussionSeen(conversationID: conversationID) } }
+        .onChange(of: record?.unseenAt != nil) { _, unseen in if unseen, tab != .pastSessions { model.markQuickChatDiscussionSeen(conversationID: conversationID) } }
     }
     /// The thread's opening card.
     static func brief(project: String?) -> String {
@@ -543,24 +573,26 @@ struct SessionDiscussion: View {
 /// has a discussion; a new model applies to this conversation from its next answer, and to
 /// later quick chats.
 private struct QuickChatOptions: View {
+    let chat: Session?
+    let project: Project?
+    let action: (WorkspaceAction) -> Void
     @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
     @State private var choosingProject = false
     @State private var pendingProject: String?
     var body: some View {
-        let chat = workspaceView.quickChat
         let current = chat?.modelChoice ?? workspaceView.state.settings.quickChatModel ?? workspaceView.defaultModelChoice
         let available = workspaceView.availableModelChoices
         HStack(spacing: 14) {
-            Button { choosingProject = true } label: { chip(workspaceView.quickChatProject?.name ?? "Choose a project…") { Image(systemName: "folder") } }
+            Button { choosingProject = true } label: { chip(project?.name ?? "Choose a project…") { Image(systemName: "folder") } }
                 .buttonStyle(.plain).fixedSize()
                 .help("Quick chat's project; type to filter. A new project starts a new quick chat.")
-                .accessibilityLabel("Quick chat project").accessibilityValue(workspaceView.quickChatProject?.name ?? "None")
+                .accessibilityLabel("Quick chat project").accessibilityValue(project?.name ?? "None")
                 .popover(isPresented: $choosingProject, arrowEdge: .bottom) {
-                    ProjectPicker(targets: workspaceView.projectTargets(), archivedTargets: workspaceView.projectTargets(archived: true), current: workspaceView.state.settings.quickChatProjectID ?? "", choose: { id in
+                    ProjectPicker(targets: workspaceView.projectTargets(), archivedTargets: workspaceView.projectTargets(archived: true), current: project?.id ?? "", choose: { id in
                         choosingProject = false
-                        guard id != workspaceView.state.settings.quickChatProjectID else { return }
-                        if workspaceView.quickChatDiscussion.isEmpty { switchProject(id) } else { pendingProject = id }
+                        guard id != project?.id else { return }
+                        if chat.map(workspaceView.quickChatIsEmpty) ?? true { switchProject(id) } else { pendingProject = id }
                     })
                 }
             Menu {
@@ -592,18 +624,17 @@ private struct QuickChatOptions: View {
             Button("Cancel", role: .cancel) { pendingProject = nil }
         } message: {
             let name = pendingProject.flatMap { id in workspaceView.projects.first { $0.id == id }?.name } ?? "that project"
-            Text("Quick chat runs in one project, so it starts a new conversation in \(name). This one moves to Past Sessions.")
+            Text("Quick chat runs in one project, so it starts a new conversation in \(name). This conversation stays open.")
         }
     }
     private func chip(_ text: String, @ViewBuilder icon: () -> some View) -> some View {
         Label { Text(text) } icon: { icon() }.font(.callout).foregroundStyle(.secondary).lineLimit(1)
     }
     private func switchProject(_ id: String) {
-        do { try model.setQuickChatProject(id) } catch { model.ui.errorMessage = error.localizedDescription; return }
-        if model.view.canStartQuickChat { model.ui.perform { _ = try await model.ui.openQuickChat() } }
+        action(.newQuickChat(host: (model as? RemoteHost)?.config.id, project: id))
     }
     private func choose(_ choice: ModelChoice) {
-        model.ui.perform { try await model.setQuickChatModel(choice) }
+        model.ui.perform { try await model.setQuickChatModel(choice, conversationID: chat?.id) }
     }
 }
 
@@ -613,8 +644,17 @@ struct QuickChatMenu: View {
     let chat: Session?
     let clearBlocker: String?
     let clear: () -> Void
+    let action: (WorkspaceAction) -> Void
     var body: some View {
+        let host = (model as? RemoteHost)?.config.id
+        Button("New Conversation") { action(.newQuickChat(host: host, project: chat?.projectID)) }
+            .disabled(chat == nil && model.view.quickChatProject == nil)
         if let chat {
+            Button("Rename…") { action(.renameQuickChat(host: host, id: chat.id)) }
+            if model.view.quickChats.count > 1 {
+                Button("Close Conversation") { model.ui.perform { try await model.closeQuickChatConversation(chat.id) } }
+            }
+            Divider()
             Button("Show Terminal") { model.ui.openConversation(chat.id) }
             if chat.activeTurn != nil {
                 Button("Stop") { model.ui.perform { try await model.interrupt(chat.id) } }
@@ -622,7 +662,7 @@ struct QuickChatMenu: View {
             Divider()
             let handOff = handOffBlocker(chat)
             Button("Hand Off to Goal Manager") {
-                model.ui.perform { try await model.messageQuickChat("Hand off this discussion to the goal manager so it can create a goal from it.") }
+                model.ui.perform { try await model.messageQuickChat("Hand off this discussion to the goal manager so it can create a goal from it.", conversationID: chat.id) }
             }.disabled(handOff != nil)
             if let handOff { Text(handOff) }
             Divider()

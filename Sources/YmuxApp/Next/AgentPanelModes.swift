@@ -90,15 +90,14 @@ struct GoalManagerPanel: View {
     var body: some View {
         if let manager = model.view.goalManager(conversationID) {
             VStack(spacing: 0) {
-                NextAgentInspector(model: model, terminals: terminals, sessionID: manager.id, selectManager: select)
+                NextAgentInspector(model: model, terminals: terminals, sessionID: manager.id, selectManager: select, showsFeedComposer: false)
                 Divider()
                 DiscussionComposer(model: model, label: "Message the goal manager", draftKey: managerDraftKey(manager.id), attachments: .goalManager,
                                    working: manager.activeTurn != nil, canSend: model.view.canStartWork(provider: manager.provider), clear: clear,
                                    send: { text in
                                        let about = includesAbout ? about : nil
                                        _ = try await model.messageGoalManager(about?.message(text) ?? text, conversationID: manager.id)
-                                   }) { leading }
-                    .padding(.horizontal, 12).padding(.vertical, 10)
+                                   }, horizontalPadding: 14) { leading }
             }
             .onChange(of: about) { _, _ in includesAbout = true }
             .accessibilityElement(children: .contain).accessibilityIdentifier("goal-manager-panel")

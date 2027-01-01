@@ -286,6 +286,7 @@ public struct SidebarReview: Equatable, Identifiable, Sendable {
     /// Each open goal's listed reviews (#309), by goal ID; goals without any are left out.
     public private(set) var reviews: [String: [SidebarReview]] = [:]
     public private(set) var unfiledInputSessions: [Session.Ref] = []
+    public private(set) var quickChatIDs: [String] = []
     public private(set) var managerIDs: [String] = []
     public private(set) var hasTopManager = false
     /// The goal manager's sidebar row (#280): it's working, and it answered since the user looked.
@@ -437,6 +438,7 @@ public struct SidebarReview: Equatable, Identifiable, Sendable {
         if fresh.children != children { children = fresh.children }
         if fresh.reviews != reviews { reviews = fresh.reviews }
         if fresh.unfiled != unfiledInputSessions { unfiledInputSessions = fresh.unfiled }
+        if fresh.quickChatIDs != quickChatIDs { quickChatIDs = fresh.quickChatIDs }
         if fresh.managerIDs != managerIDs { managerIDs = fresh.managerIDs }
         if fresh.hasTopManager != hasTopManager { hasTopManager = fresh.hasTopManager }
         if fresh.managerRunning != managerRunning { managerRunning = fresh.managerRunning }
@@ -471,6 +473,7 @@ public struct SidebarReview: Equatable, Identifiable, Sendable {
         var children: [String: [String]]
         var reviews: [String: [SidebarReview]] = [:]
         var unfiled: [Session.Ref]
+        var quickChatIDs: [String] = []
         var managerIDs: [String] = []
         var hasTopManager: Bool
         var managerRunning = false
@@ -546,7 +549,7 @@ public struct SidebarReview: Equatable, Identifiable, Sendable {
         }
         return Values(goals: goals, order: ordered.map(\.id), savedOrder: view.state.goalOrder ?? [], groups: view.state.goalGroups ?? [], children: children, reviews: reviews,
                       unfiled: view.unfiledInputSessions.map { Session.Ref(id: $0.id, title: $0.title) },
-                      managerIDs: view.goalManagers.map(\.id), hasTopManager: view.topManager != nil,
+                      quickChatIDs: view.quickChats.map(\.id), managerIDs: view.goalManagers.map(\.id), hasTopManager: view.topManager != nil,
                       managerRunning: view.topManager.map { $0.activeTurn != nil || view.hasBackgroundWork($0) } ?? false,
                       managerUnseen: view.managerDiscussionUnseen,
                       managerInboxCount: view.managerInboxCount,
@@ -563,7 +566,7 @@ public struct SidebarReview: Equatable, Identifiable, Sendable {
         // Row cells and placements must agree with the summaries they're split from.
         guard cells.count == goals.count, goals.allSatisfy({ cells[$0.key]?.summary == $0.value }),
               placements == goals.mapValues(GoalPlacement.init) else { return false }
-        return Values(goals: goals, order: order, savedOrder: savedOrder, groups: groups, children: children, reviews: reviews, unfiled: unfiledInputSessions, managerIDs: managerIDs, hasTopManager: hasTopManager, managerRunning: managerRunning, managerUnseen: managerUnseen, managerInboxCount: managerInboxCount, quickChatRunning: quickChatRunning, quickChatUnseen: quickChatUnseen, projects: projects, archivedProjectIDs: archivedProjectIDs, agentsOff: agentsOff) == Self.compute(host.view, reference: true, now: now(), grouped: groupedIDs?())
+        return Values(goals: goals, order: order, savedOrder: savedOrder, groups: groups, children: children, reviews: reviews, unfiled: unfiledInputSessions, quickChatIDs: quickChatIDs, managerIDs: managerIDs, hasTopManager: hasTopManager, managerRunning: managerRunning, managerUnseen: managerUnseen, managerInboxCount: managerInboxCount, quickChatRunning: quickChatRunning, quickChatUnseen: quickChatUnseen, projects: projects, archivedProjectIDs: archivedProjectIDs, agentsOff: agentsOff) == Self.compute(host.view, reference: true, now: now(), grouped: groupedIDs?())
     }
 }
 

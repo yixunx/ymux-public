@@ -142,7 +142,7 @@ extension WorkspaceView {
         return state.sessions.filter { !$0.archived && !$0.isHistoryOnly }.map { session -> NavigationTarget in
             let goalID = session.coordinatorGoalID ?? session.goalID ?? session.sideChatGoalID
             let place = goalID.flatMap { goalTitles[$0] } ?? names[session.projectID] ?? URL(fileURLWithPath: session.projectID).lastPathComponent
-            let name = session.coordinatorGoalID == nil && !session.isSideChat ? session.title : agentName(session) + " · " + session.title
+            let name = session.isQuickChat ? "Quick chat · " + quickChatDescription(session.id) : session.coordinatorGoalID == nil && !session.isSideChat ? session.title : agentName(session) + " · " + session.title
             return NavigationTarget(kind: .session, targetID: session.id, title: name, subtitle: phase(of: session).title + " · " + place)
         }
     }

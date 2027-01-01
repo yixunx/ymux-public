@@ -13,6 +13,8 @@ struct NextAgentInspector: View {
     /// Shows this session instead of the window's selection (the goal manager beside a page, #398).
     var sessionID: String? = nil
     var selectManager: ((String) -> Void)? = nil
+    /// False when the host container already renders its own composer below the inspector (e.g. `GoalManagerPanel`).
+    var showsFeedComposer: Bool = true
     private var shownID: String? { sessionID ?? workspace.selectedID(model) }
     private var shown: Session? { shownID.flatMap { id in workspaceView.session(id) } }
     /// Shared so the menu bar's Agent menu opens the same sheets.
@@ -131,7 +133,7 @@ struct NextAgentInspector: View {
             if s.isHibernated, !workspaceView.isOnFinishedGoal(s) {
                 hibernated(s)
             } else {
-                AgentSessionFeedView(model: model, session: s)
+                AgentSessionFeedView(model: model, session: s, showsComposer: showsFeedComposer)
             }
         } else if terminals.views[s.id] != nil, !terminals.shows(s.id, in: workspace?.id) {
             placeholder("Showing in another window", "This agent's terminal is open in another ymux window.") {

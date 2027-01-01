@@ -91,8 +91,8 @@ public actor HostClient {
             case .setGroup: .goalSetGroup
             case .setStarred: .goalSetStarred
             case .review(let p): p.method
-            case .messageManager: .managerMessage
-            case .clearManager: .managerClear
+            case .messageManager(let p): p.quickChat == true ? .quickChatMessage : .managerMessage
+            case .clearManager(let p): p.quickChat == true ? .quickChatClear : .managerClear
             }
         }
         var params: any Encodable & Sendable {
@@ -155,6 +155,8 @@ public actor HostClient {
         /// The host's scheduled goals as last read; nil until read (and in a cache saved before them).
         public var scheduledGoals: [HostAPI.ScheduledGoal]?
         /// The goal manager and its discussion as last read; nil until read.
+        public var quickChats: [HostAPI.ManagerState]?
+        public var quickChatThread: ManagerThread?
         public var managers: [HostAPI.ManagerState]?
         public var manager: HostAPI.ManagerState?
         public var managerThread: ManagerThread?
@@ -187,6 +189,10 @@ public actor HostClient {
     public private(set) var scheduledGoals: [HostAPI.ScheduledGoal]?
     /// The goal manager (feature `managerDiscussion`): nil until read or when there's none.
     public private(set) var managers: [HostAPI.ManagerState] = []
+    public private(set) var quickChats: [HostAPI.ManagerState] = []
+    public private(set) var quickChatThread: ManagerThread?
+    private var quickChatLoad = 0
+    private var pendingChatSelection: String?
     private var managerLoad = 0
     public private(set) var manager: HostAPI.ManagerState?
     /// Its discussion, kept current by the `manager.*` events once read.
@@ -236,14 +242,18 @@ public actor HostClient {
         watched = snapshot.watched; queue = snapshot.queue; outcomes = snapshot.outcomes; updatedAt = snapshot.updatedAt
         projects = snapshot.projects; models = snapshot.models; workspace = snapshot.workspace
         scheduledGoals = snapshot.scheduledGoals; manager = snapshot.manager; managerThread = snapshot.managerThread
+        quickChats = snapshot.quickChats ?? []; quickChatThread = snapshot.quickChatThread
         groups = snapshot.groups
         managers = snapshot.managers ?? snapshot.manager.map { [$0] } ?? []
     }
 
     public func snapshot() -> Snapshot {
-        Snapshot(hello: hello, goals: goals, details: details, discussions: discussions, watched: watched, queue: queue,
+        var result = Snapshot(hello: hello, goals: goals, details: details, discussions: discussions, watched: watched, queue: queue,
                  outcomes: outcomes, updatedAt: updatedAt, projects: projects, models: models, workspace: workspace, scheduledGoals: scheduledGoals,
                  manager: manager, managerThread: managerThread, managers: managers, groups: groups)
+        result.quickChats = quickChats
+        result.quickChatThread = quickChatThread
+        return result
     }
 
     /// Everything a UI shows, read in one step so it's consistent.
@@ -289,6 +299,7 @@ public actor HostClient {
     /// `goalID` the goal manager's) cached copy is replaced.
     func replaceCachedEntry(_ entry: HostAPI.Entry, goalID: String) {
         if goalID.isEmpty {
+            if var thread = quickChatThread, let i = thread.entries.firstIndex(where: { $0.id == entry.id }) { thread.entries[i] = entry; quickChatThread = thread }
             if var thread = managerThread, let i = thread.entries.firstIndex(where: { $0.id == entry.id }) { thread.entries[i] = entry; managerThread = thread }
         } else {
             workspace?.replace([entry], in: goalID)
@@ -332,7 +343,7 @@ public actor HostClient {
         connection.close(); closed(connection)
     }
     /// Forgets a different host's cache (a new pairing).
-    private func reset() { goals = [:]; details = [:]; discussions = [:]; watched = []; revision = 0; workspace = nil; scheduledGoals = nil; manager = nil; managers = []; managerLoad += 1; managerThread = nil }
+    private func reset() { goals = [:]; details = [:]; discussions = [:]; watched = []; revision = 0; workspace = nil; scheduledGoals = nil; manager = nil; managers = []; quickChats = []; quickChatThread = nil; pendingChatSelection = nil; quickChatLoad += 1; managerLoad += 1; managerThread = nil }
 
     /// Opens a goal: caches its detail and newest discussion page, and keeps them current.
     public func watch(_ goalID: String) async throws {
@@ -405,11 +416,11 @@ public actor HostClient {
 
     /// A file the goal manager's discussion links (`assets/…`, feature `manager.attachments`),
     /// read whole in chunks; the caller caches it.
-    public func managerAttachment(path: String, conversationID: String? = nil) async throws -> Data {
+    public func managerAttachment(path: String, conversationID: String? = nil, quick: Bool = false) async throws -> Data {
         var data = Data()
         while true {
             let query = HostAPI.ManagerAttachmentQuery(path: path, offset: data.count, conversationID: conversationID)
-            let chunk: HostAPI.AttachmentChunk = try await call(.managerAttachment, query, expecting: HostAPI.AttachmentChunk.maximumLength * 4 / 3)
+            let chunk: HostAPI.AttachmentChunk = try await call(quick ? .quickChatAttachment : .managerAttachment, query, expecting: HostAPI.AttachmentChunk.maximumLength * 4 / 3)
             data += chunk.data
             if chunk.data.isEmpty || data.count >= chunk.size { return data }
         }
@@ -467,35 +478,59 @@ public actor HostClient {
         return true
     }
 
-    /// Reads the goal manager and its newest discussion page again. Does nothing for a host
-    /// without `.managerDiscussion`.
-    public func loadManager(conversationID: String? = nil) async throws {
-        guard supports(.managerDiscussion) else { return }
-        managerLoad += 1
-        let load = managerLoad
+    /// The phone keeps the two tabs independent. A later selection wins over an
+    /// earlier load, including a refresh started by a discussion event.
+    public func loadManager(conversationID: String? = nil, quick: Bool = false) async throws {
+        guard supports(quick ? .quickChat : .managerDiscussion) else { return }
+        if quick { quickChatLoad += 1 } else { managerLoad += 1 }
+        let load = quick ? quickChatLoad : managerLoad
+        if quick { pendingChatSelection = conversationID }
+        defer { if quick && quickChatLoad == load { pendingChatSelection = nil } }
         let available: [HostAPI.ManagerState]
-        let multiple = supports(.managerConversations)
+        let multiple = quick || supports(.managerConversations)
         if multiple {
-            let list: HostAPI.ManagerList = try await call(.managerList, Empty())
+            let list: HostAPI.ManagerList = try await call(quick ? .quickChatList : .managerList, Empty())
             available = list.conversations
         } else {
             let state: HostAPI.ManagerResult = try await call(.managerGet, Empty())
             available = state.manager.map { [$0] } ?? []
         }
-        guard load == managerLoad else { return }
+        guard load == (quick ? quickChatLoad : managerLoad) else { return }
         let target = available.first { $0.sessionID == conversationID } ?? available.first
-        let page: HostAPI.ManagerDiscussion = try await call(.managerDiscussion, HostAPI.ManagerDiscussionQuery(limit: 30, conversationID: multiple ? target?.sessionID : nil))
-        guard load == managerLoad else { return }
-        managers = available
-        manager = target
-        if let current = managerThread, current.sessionID == page.sessionID, current.clears == page.clears, let oldest = page.entries.last,
-           let overlap = current.entries.firstIndex(where: { $0.id == oldest.id }) {
-            managerThread = ManagerThread(sessionID: page.sessionID, clears: page.clears, entries: page.entries + current.entries[(overlap + 1)...], before: current.before, total: page.total)
-        } else {
-            managerThread = ManagerThread(sessionID: page.sessionID, clears: page.clears, entries: page.entries, before: page.before, total: page.total)
+        if quick && target == nil {
+            quickChats = []; quickChatThread = nil; changed()
+            return
         }
+        let page: HostAPI.ManagerDiscussion = try await call(quick ? .quickChatDiscussion : .managerDiscussion, HostAPI.ManagerDiscussionQuery(limit: 30, conversationID: multiple ? target?.sessionID : nil))
+        guard load == (quick ? quickChatLoad : managerLoad) else { return }
+        var thread = ManagerThread(sessionID: page.sessionID, clears: page.clears, entries: page.entries, before: page.before, total: page.total)
+        if let current = quick ? quickChatThread : managerThread, current.sessionID == page.sessionID, current.clears == page.clears, let oldest = page.entries.last,
+           let overlap = current.entries.firstIndex(where: { $0.id == oldest.id }) {
+            thread.entries += current.entries[(overlap + 1)...]
+            thread.before = current.before
+        }
+        if quick { quickChats = available; quickChatThread = thread }
+        else { managers = available; manager = target; managerThread = thread }
         changed()
     }
+
+    public func mutateQuickChat(close id: String? = nil, projectID: String? = nil) async throws -> String {
+        var mutation = HostAPI.ManagerMutation(requestID: UUID().uuidString, conversationID: id)
+        mutation.projectID = projectID
+        let result: HostAPI.ManagerResult = try await call(id == nil ? .quickChatNew : .quickChatClose, mutation)
+        guard let selected = result.manager?.sessionID else { throw HostAPI.Failure(.notFound, "That quick chat is closed.") }
+        return selected
+    }
+    public func editQuickChat(_ edit: HostAPI.QuickChatEdit) async throws {
+        let _: HostAPI.CommandResult = try await call(.quickChatEdit, edit)
+    }
+    public func sendQuickChat(_ message: HostAPI.ManagerMessage) async throws -> HostAPI.CommandResult {
+        try await call(.quickChatMessage, message)
+    }
+    public func clearQuickChat(_ request: HostAPI.ManagerClear) async throws -> HostAPI.CommandResult {
+        try await call(.quickChatClear, request)
+    }
+
     /// New and Close operate immediately while connected. The response selects the
     /// new (or reused) conversation, or the new oldest conversation after closing.
     public func newManagerConversation() async throws {
@@ -508,15 +543,15 @@ public actor HostClient {
     }
 
     /// Loads the next older page of the goal manager's discussion. False when there's none.
-    @discardableResult public func loadOlderManagerEntries() async throws -> Bool {
-        guard let current = managerThread, let before = current.before else { return false }
-        let page: HostAPI.ManagerDiscussion = try await call(.managerDiscussion, HostAPI.ManagerDiscussionQuery(before: before, limit: 30, conversationID: supports(.managerConversations) ? current.sessionID : nil))
-        guard var next = managerThread, next.sessionID == current.sessionID else { return false }
-        guard page.sessionID == next.sessionID, page.clears == next.clears else { try await loadManager(conversationID: next.sessionID); return true }
+    @discardableResult public func loadOlderManagerEntries(quick: Bool = false) async throws -> Bool {
+        guard let current = quick ? quickChatThread : managerThread, let before = current.before else { return false }
+        let page: HostAPI.ManagerDiscussion = try await call(quick ? .quickChatDiscussion : .managerDiscussion, HostAPI.ManagerDiscussionQuery(before: before, limit: 30, conversationID: quick || supports(.managerConversations) ? current.sessionID : nil))
+        guard var next = quick ? quickChatThread : managerThread, next.sessionID == current.sessionID else { return false }
+        guard page.sessionID == next.sessionID, page.clears == next.clears else { try await loadManager(conversationID: next.sessionID, quick: quick); return true }
         let ids = Set(next.entries.map(\.id))
         next.entries += page.entries.filter { !ids.contains($0.id) }
         next.before = page.before; next.total = page.total
-        managerThread = next
+        if quick { quickChatThread = next } else { managerThread = next }
         changed()
         return true
     }
@@ -696,6 +731,20 @@ public actor HostClient {
             guard var current = discussions[change.goalID] else { break }
             for entry in change.entries { if let i = current.entries.firstIndex(where: { $0.id == entry.id }) { current.entries[i] = entry } }
             discussions[change.goalID] = current
+        case .quickChatListChanged:
+            // Remote Macs already receive these records through workspace.changed.
+            guard workspace == nil, let list = try? decoder.decode(HostEventEnvelope<HostAPI.ManagerList>.self, from: data).params, supports(.quickChat) else { break }
+            let oldID = quickChatThread?.sessionID
+            let previous = quickChats.first { $0.sessionID == oldID }
+            quickChats = list.conversations
+            let target = quickChats.first { $0.sessionID == (pendingChatSelection ?? oldID) } ?? quickChats.first
+            if let target, target.sessionID != oldID || target.clears != previous?.clears {
+                quickChatThread = ManagerThread(sessionID: target.sessionID, clears: target.clears, entries: [], before: nil, total: target.total)
+            } else if target == nil { quickChatThread = nil }
+            if let target, target.sessionID != oldID || target.clears != previous?.clears || target.lastEntryID != previous?.lastEntryID || target.total != previous?.total {
+                let load = quickChatLoad
+                Task { [weak self] in await self?.refreshQuickChat(target.sessionID, load: load) }
+            }
         case .managerListChanged:
             guard let list = try? decoder.decode(HostEventEnvelope<HostAPI.ManagerList>.self, from: data).params else { return }
             managers = list.conversations
@@ -734,6 +783,10 @@ public actor HostClient {
         changed()
     }
 
+    private func refreshQuickChat(_ id: String, load: Int) async {
+        if quickChatLoad == load { try? await loadManager(conversationID: id, quick: true) }
+    }
+
     private func reloadDefaultIfNeeded(_ load: Int) async {
         if managerLoad == load, managerThread == nil, manager != nil { try? await loadManager() }
     }
@@ -761,6 +814,7 @@ public actor HostClient {
                 // The phone's Scheduled and Manager tabs; the Mac's remote host doesn't show them.
                 try? await loadScheduledGoals()
                 try? await loadManager(conversationID: manager?.sessionID)
+                try? await loadManager(conversationID: quickChatThread?.sessionID, quick: true)
             }
         } catch { syncing = false; buffered = []; throw error }
         syncing = false

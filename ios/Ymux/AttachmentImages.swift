@@ -39,6 +39,7 @@ enum DiscussionParts {
     static let thumbnailPixels: CGFloat = 720, fullPixels: CGFloat = 4096
     /// The `goalID` that names the goal manager's discussion (#325); goal IDs are UUIDs.
     static let manager = "manager"
+    static let quickChat = "quickChat"
     /// The disk cache is trimmed to this, oldest first, when the app starts.
     static let diskLimit = 200 * 1024 * 1024
 
@@ -131,13 +132,13 @@ struct DiscussionText: View {
                 ForEach(Array(DiscussionParts.split(markdown).enumerated()), id: \.offset) { _, part in
                     switch part {
                     // Tables and blocks as everywhere else (MarkdownView).
-                    case .text(let text): MarkdownView(text, selectRanges: goalID != AttachmentImages.manager)
+                    case .text(let text): MarkdownView(text, selectRanges: goalID != AttachmentImages.manager && goalID != AttachmentImages.quickChat)
                     case .image(let path): AttachmentThumbnail(model: model, goalID: goalID, path: path)
                     }
                 }
             }
         } else {
-            MarkdownView(markdown, selectRanges: goalID != AttachmentImages.manager)
+            MarkdownView(markdown, selectRanges: goalID != AttachmentImages.manager && goalID != AttachmentImages.quickChat)
         }
     }
 }

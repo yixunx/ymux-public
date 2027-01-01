@@ -100,6 +100,7 @@ extension WorkspaceView {
     public func tidyUpCandidates(now: Date = Date(), idleDays: Int = 30) -> [(project: Project, activity: ProjectActivity)] {
         let activity = projectActivity(), cutoff = now.addingTimeInterval(-Double(idleDays) * 86_400)
         var inUse: Set<String> = [state.settings.metaProject]
+        inUse.formUnion(quickChats.map(\.projectID))
         if let quick = state.settings.quickChatProjectID { inUse.insert(quick) }
         for schedule in state.scheduledGoals ?? [] where schedule.enabled { inUse.formUnion(schedule.projectIDs) }
         return projects.compactMap { project in
