@@ -99,13 +99,14 @@ public enum InlineAppFiles {
     /// goal doesn't keep open), or the goal's list when the call has none. A block's `action`
     /// names one of them, whose text becomes its `request` (#484); without `requests` it has none.
     /// Without `directory`, or without blocks, the text is unchanged.
-    public static func prepare(_ markdown: String, directory: URL?, namespace: String, requests: [String]? = nil) -> String {
+    public static func prepare(_ markdown: String, directory: URL?, namespace: String, requests: [String]? = nil, sharedApps: [String: String] = [:]) -> String {
         guard let directory, InlineApp.mayContainBlock(markdown) else { return markdown }
         return InlineApp.rewriting(markdown) { fence in
             guard var block = fence.block else { return nil }
             block.snapshot = nil; block.error = nil
             block.request = request(block, in: requests)
             guard fence.index < InlineApp.maximumAppsPerEntry else { block.error = "A message can show at most \(InlineApp.maximumAppsPerEntry) apps"; return block }
+            if let shared = sharedApps[block.path] { block.snapshot = shared; return block }
             do { block.snapshot = try storeSnapshot(try readSource(block.path), directory: directory, namespace: namespace) }
             catch { block.error = error.localizedDescription }
             return block
@@ -141,7 +142,7 @@ public enum InlineAppFiles {
                 return block
             }
             kept.insert(snapshot)
-            if old.authored != block.authored, let directory, let state = InlineApp.statePath(forSnapshot: snapshot), let file = Self.file(state, directory: directory) {
+            if old.authored != block.authored, !others.contains(snapshot), let directory, let state = InlineApp.statePath(forSnapshot: snapshot), let file = Self.file(state, directory: directory) {
                 try? FileManager.default.removeItem(at: file)
             }
             return nil
@@ -178,9 +179,9 @@ extension InlineAppFiles {
     /// What an agent needs to show an app (#356; docs/inline-apps.md), which `ymux_guide` returns
     /// for topic inline_apps (#394). `place` is where the block goes: "ledger_message" for a goal's
     /// lead, "your final answer" for quick chat.
-    public static func agentGuide(_ place: String) -> String {
+    public static func agentGuide(_ place: String, artifacts: Bool = true) -> String {
         // An app in a goal's `ledger_message` can answer a request there (#484).
-        Prompt.inlineAppsGuide.text(guideValues.merging(["place": .text(place), "answers_requests": .flag(place.contains("ledger_message"))]) { $1 })
+        Prompt.inlineAppsGuide.text(guideValues.merging(["app_artifacts": .flag(artifacts), "place": .text(place), "answers_requests": .flag(place.contains("ledger_message"))]) { $1 })
     }
     /// The guide's limits and API, which come from `InlineApp`, so it can't drift from what ymux
     /// accepts and what the page gets.
@@ -233,8 +234,15 @@ extension LedgerMarkdown {
         case .quickChat: discussionAttachmentDirectory(.quickChat)
         }
     }
-    /// The entry an app is in, a live agent entry, and its block, which must have a snapshot.
-    func inlineAppEntry(_ ref: InlineApp.Ref) throws -> (entry: GoalLedgerEntry, block: InlineApp.Block, snapshot: String, directory: URL) {
+    /// Resolve a live agent entry or a goal artifact to a block and its goal-scoped snapshot.
+    func inlineAppEntry(_ ref: InlineApp.Ref) throws -> (entry: GoalLedgerEntry?, block: InlineApp.Block, snapshot: String, directory: URL) {
+        if let id = ref.artifactID {
+            guard case .goal(let goalID) = ref.surface,
+                  let block = state.goals?.first(where: { $0.id == goalID })?.artifacts?.first(where: { $0.id == id })?.appBlock,
+                  let snapshot = block.snapshot, InlineApp.snapshot(snapshot, belongsTo: ref.surface),
+                  let directory = inlineAppDirectory(ref.surface) else { throw InlineAppError("This app is no longer in Artifacts") }
+            return (nil, block, snapshot, directory)
+        }
         let entries: [GoalLedgerEntry]
         switch ref.surface {
         case .goal(let id): entries = goalLedger(id)
@@ -272,7 +280,7 @@ extension LedgerMarkdown {
     /// Reload app source: copies the block's file again into a new snapshot, points the block at
     /// it and removes the old copy and its state. Returns the changed entry. A goal's entry gets a
     /// new revision, so every client redraws it.
-    @discardableResult func reloadInlineAppNow(_ ref: InlineApp.Ref, now: Date = Date()) throws -> GoalLedgerEntry {
+    @discardableResult func reloadInlineAppNow(_ ref: InlineApp.Ref, now: Date = Date()) throws -> GoalLedgerEntry? {
         let app = try inlineAppEntry(ref)
         guard !readPastEntries.contains(where: { $0.id == ref.entryID }) else { throw InlineAppError("Restore this conversation to reload its apps") }
         let namespace: String
@@ -281,34 +289,60 @@ extension LedgerMarkdown {
         default: namespace = app.snapshot.split(separator: "/").dropFirst().first.map(String.init) ?? UUID().uuidString
         }
         let fresh = try InlineAppFiles.storeSnapshot(try InlineAppFiles.readSource(app.block.path), directory: app.directory, namespace: namespace)
-        let body = InlineApp.rewriting(app.entry.body) { fence in
+        if case .goal(let goalID) = ref.surface {
+            do {
+                return try replaceGoalApp(goalID, old: app.snapshot, fresh: fresh, entryID: ref.entryID, now: now)
+            } catch {
+                InlineAppFiles.removeSnapshot(fresh, directory: app.directory)
+                throw error
+            }
+        }
+        guard var entry = app.entry else { throw InlineAppError("This app is no longer in the discussion") }
+        entry.body = InlineApp.rewriting(entry.body) { fence in
             guard fence.index == ref.index, var block = fence.block else { return nil }
             block.snapshot = fresh; block.error = nil
             return block
         }
-        var entry = app.entry
-        entry.body = body
-        switch ref.surface {
-        case .goal(let goalID):
-            guard let i = state.goals?.firstIndex(where: { $0.id == goalID }), let j = state.goals?[i].ledgerEntries?.firstIndex(where: { $0.id == entry.id }) else { throw InlineAppError("This app is no longer in the discussion") }
-            entry.revision = (entry.revision ?? 0) + 1
-            let before = state.goals
-            state.goals?[i].ledgerEntries?[j] = entry
-            state.goals?[i].revision += 1; state.goals?[i].updatedAt = now
-            do { try persist("goal.app_reloaded") } catch { state.goals = before; InlineAppFiles.removeSnapshot(fresh, directory: app.directory); throw error }
-            ledgerEntryChanged?(goalID, entry.id)
-        case .manager, .quickChat:
-            let managerID = view.goalManagers.first { view.discussionForManager($0.id)?.entries.contains { $0.id == entry.id } == true }?.id
-            let chatID = view.quickChats.first { view.discussionForQuickChat($0.id)?.entries.contains { $0.id == entry.id } == true }?.id
-            guard let path = (ref.surface == .manager ? managerID : chatID).flatMap(discussionPath) else { throw InlineAppError("This app is no longer in the discussion") }
-            guard var discussion = state[keyPath: path], let j = discussion.entries.firstIndex(where: { $0.id == entry.id }) else { throw InlineAppError("This app is no longer in the discussion") }
-            entry.revision = (entry.revision ?? 0) + 1
-            discussion.entries[j] = entry
-            let before = state[keyPath: path]
-            state[keyPath: path] = discussion
-            do { try persist("discussion.app_reloaded") } catch { state[keyPath: path] = before; InlineAppFiles.removeSnapshot(fresh, directory: app.directory); throw error }
-        }
+        let managerID = view.goalManagers.first { view.discussionForManager($0.id)?.entries.contains { $0.id == entry.id } == true }?.id
+        let chatID = view.quickChats.first { view.discussionForQuickChat($0.id)?.entries.contains { $0.id == entry.id } == true }?.id
+        guard let path = (ref.surface == .manager ? managerID : chatID).flatMap(discussionPath) else { throw InlineAppError("This app is no longer in the discussion") }
+        guard var discussion = state[keyPath: path], let j = discussion.entries.firstIndex(where: { $0.id == entry.id }) else { throw InlineAppError("This app is no longer in the discussion") }
+        entry.revision = (entry.revision ?? 0) + 1
+        discussion.entries[j] = entry
+        let before = state[keyPath: path]
+        state[keyPath: path] = discussion
+        do { try persist("discussion.app_reloaded") } catch { state[keyPath: path] = before; InlineAppFiles.removeSnapshot(fresh, directory: app.directory); throw error }
         InlineAppFiles.removeSnapshot(app.snapshot, directory: app.directory)
         return entry
+    }
+
+    /// Explicit Reload resets every live view of the selected snapshot together.
+    private func replaceGoalApp(_ goalID: String, old: String, fresh: String, entryID: String, now: Date) throws -> GoalLedgerEntry? {
+        try ensureGoalNotMoving(goalID)
+        guard let i = state.goals?.firstIndex(where: { $0.id == goalID }), var goal = state.goals?[i] else {
+            throw InlineAppError("This goal is no longer available")
+        }
+        var changed: [GoalLedgerEntry] = []
+        for (index, var entry) in (goal.ledgerEntries ?? []).enumerated() where entry.showsApps && InlineApp.snapshots(in: entry.body).contains(old) {
+            entry.body = InlineApp.rewriting(entry.body) { fence in
+                guard var block = fence.block, block.snapshot == old else { return nil }
+                block.snapshot = fresh; block.error = nil
+                return block
+            }
+            entry.revision = (entry.revision ?? 0) + 1
+            goal.ledgerEntries?[index] = entry
+            changed.append(entry)
+        }
+        for (index, artifact) in (goal.artifacts ?? []).enumerated() where artifact.appSnapshot == old {
+            goal.artifacts?[index].appSnapshot = fresh
+            goal.artifacts?[index].updatedAt = now
+        }
+        let before = state.goals
+        goal.revision += 1; goal.updatedAt = now
+        state.goals?[i] = goal
+        do { try persist("goal.app_reloaded") } catch { state.goals = before; throw error }
+        for entry in changed { ledgerEntryChanged?(goalID, entry.id) }
+        discardUnusedApps([old], goalID: goalID)
+        return changed.first { $0.id == entryID }
     }
 }

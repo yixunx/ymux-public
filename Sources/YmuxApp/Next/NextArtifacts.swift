@@ -1,6 +1,8 @@
 import SwiftUI
 import AppKit
 import YmuxCore
+import YmuxProtocol
+import YmuxInlineApps
 
 /// A goal's Artifacts tab: the links and worktrees its agents recorded.
 struct NextArtifactsPage: View {
@@ -9,6 +11,12 @@ struct NextArtifactsPage: View {
     @LiveModel var model: any WorkspaceHost
     private var workspaceView: WorkspaceView { model.view }
     let goal: Goal
+    @Environment(\.agentPanelSelection) private var panel
+    private var activeApp: InlineAppController? {
+        guard let app = panel?.mode.app, app.ref.surface == .goal(goal.id), app.ref.artifactID != nil,
+              app.page.host === (model as? InlineAppHost) else { return nil }
+        return app
+    }
     @State private var editing: GoalArtifact?
     @State private var deleting: GoalArtifact?
     @State private var deletingFolder = false
@@ -48,7 +56,7 @@ struct NextArtifactsPage: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 8)
             }
             if all.isEmpty {
-                ContentUnavailableView("No artifacts yet", systemImage: "paperclip", description: Text("Links and git worktrees this goal produces appear here."))
+                ContentUnavailableView("No artifacts yet", systemImage: "paperclip", description: Text("Apps, links, files and worktrees for this goal appear here."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if artifacts.isEmpty {
                 ContentUnavailableView.search(text: query ?? "").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -95,6 +103,15 @@ struct NextArtifactsPage: View {
                 .overlay(alignment: .top) { Divider() }
             }
         }
+        .onChange(of: goal.artifacts) { _, artifacts in
+            guard let app = activeApp else { return }
+            guard let item = artifacts?.first(where: { $0.id == app.ref.artifactID }) else { panel?.dismissApp(); return }
+            if item.appBlock != app.block { open(item) }
+        }
+        .onChange(of: theme) { _, theme in
+            activeApp?.setTheme(InlineAppTheme(theme, fontSize: model.view.state.settings.discussionTextSize))
+        }
+        .onDisappear { if activeApp != nil { panel?.dismissApp() } }
         .task(id: removals.last?.token) {
             guard let removal = removals.last else { return }
             try? await Task.sleep(for: .seconds(max(0, removal.expiresAt.timeIntervalSinceNow)))
@@ -139,7 +156,7 @@ struct NextArtifactsPage: View {
 
     @ViewBuilder private func row(_ artifact: GoalArtifact, all: [GoalArtifact]) -> some View {
         ArtifactRow(
-            model: model, artifact: artifact, related: related(artifact, in: all),
+            model: model, artifact: artifact, showing: activeApp?.ref.artifactID == artifact.id, related: related(artifact, in: all),
             path: artifact.worktree ?? notePaths[artifact.id] ?? (artifact.kind == .file ? artifact.destination?.path : nil),
             open: open, openEditor: openEditor, edit: { editing = artifact }, deleteFolder: { deleting = artifact },
             setFinished: { setFinished(artifact, $0) }, togglePin: { togglePin(artifact) }, remove: { remove(artifact) },
@@ -149,6 +166,10 @@ struct NextArtifactsPage: View {
     }
     private func setFinished(_ artifact: GoalArtifact, _ finished: Bool) {
         let goalID = goal.id, revision = goal.revision
+        if let host = model as? RemoteHost, artifact.kind == .app {
+            editList { try await host.editAppArtifact(.init(goalID: goalID, artifactID: artifact.id, expectedRevision: revision, finished: finished)) }
+            return
+        }
         run { try model.setGoalArtifactsFinished(goalID, artifactIDs: [artifact.id], finished: finished, expectedRevision: revision, now: Date()) }
     }
     private func findBar(matches: Int, total: Int) -> some View {
@@ -167,6 +188,7 @@ struct NextArtifactsPage: View {
     }
     private static func heading(_ kind: GoalArtifact.Kind) -> String {
         switch kind {
+        case .app: "Apps"
         case .worktree: "Worktrees"
         case .pullRequest: "Pull requests"
         case .link: "Links"
@@ -193,6 +215,16 @@ struct NextArtifactsPage: View {
         return all.filter { $0.worktree.map { pullRequests[$0]?.contains(artifact.url) == true } ?? false }
     }
     private func open(_ artifact: GoalArtifact) {
+        if artifact.kind == .app {
+            guard let panel, let page = InlineAppPage.goal(model, goalID: goal.id, entries: [], artifact: artifact),
+                  let app = page.apps.values.first, let snapshot = app.block.snapshot else {
+                error = "This app is unavailable."
+                return
+            }
+            if activeApp?.ref == app.ref, activeApp?.block == app.block { return }
+            panel.select(.app(InlineAppController(ref: app.ref, block: app.block, snapshot: snapshot, page: page)))
+            return
+        }
         // A remote goal's file is on its host: open a read-only copy fetched from there.
         if let host = model as? RemoteHost, artifact.kind == .file {
             let goalID = goal.id
@@ -274,6 +306,7 @@ struct NextArtifactsPage: View {
 private struct ArtifactRow: View {
     let model: any WorkspaceHost
     let artifact: GoalArtifact
+    let showing: Bool
     /// For a worktree, its pull requests; for a pull request, its worktrees (#171).
     let related: [GoalArtifact]
     /// What Copy Path copies: a worktree's folder, a local file, or a note's file when found in an Obsidian vault.
@@ -301,7 +334,7 @@ private struct ArtifactRow: View {
         }
     }
     private var pinTitle: String { artifact.isPinned ? "Unpin" : "Pin" }
-    private var removeTitle: String { artifact.worktree == nil ? "Delete" : "Remove from List" }
+    private var removeTitle: String { artifact.kind == .app ? "Remove" : artifact.worktree == nil ? "Delete" : "Remove from List" }
     var body: some View {
         let linked = hasInlineLinks
         let details = details(linked: linked)
@@ -312,7 +345,7 @@ private struct ArtifactRow: View {
                     .accessibilityElement(children: .contain).accessibilityAction { open(artifact) }
             } else {
                 Button { open(artifact) } label: { details.contentShape(Rectangle()) }.buttonStyle(.plain)
-                    .help(remote && artifact.kind == .file ? "Open a read-only copy of the host's file" : artifact.destination?.absoluteString ?? "This link can't be opened")
+                    .help(artifact.kind == .app ? "Open in Panel" : remote && artifact.kind == .file ? "Open a read-only copy of the host's file" : artifact.destination?.absoluteString ?? "This link can't be opened")
             }
             if let path = artifact.worktree ?? related.first?.worktree {
                 HStack(spacing: 6) {
@@ -352,6 +385,7 @@ private struct ArtifactRow: View {
             } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Artifact actions").accessibilityLabel("Artifact actions")
         }
         .padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 8).fill(showing ? Color.accentColor.opacity(0.1) : .clear))
         // The whole row, including the gap beside a worktree's title, opens the menu.
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
@@ -364,10 +398,11 @@ private struct ArtifactRow: View {
         Divider()
         Button(pinTitle, action: togglePin).disabled(listEditsDisabled)
         Button(removeTitle, action: remove).disabled(listEditsDisabled)
-        if !remote {
+        if !remote || artifact.kind == .app && (model as? RemoteHost)?.hello?.supports(.artifactsApps) == true {
             Divider()
             Button(artifact.isFinished ? "Mark as Unfinished" : "Mark as Finished") { setFinished(!artifact.isFinished) }
-            Button("Edit…", action: edit)
+                .disabled(remote && listEditsDisabled)
+            Button("Edit…", action: edit).disabled(remote && listEditsDisabled)
             if artifact.worktree != nil {
                 Button("Delete Worktree…", role: .destructive, action: deleteFolder)
             }
@@ -378,7 +413,12 @@ private struct ArtifactRow: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: icon).foregroundStyle(.secondary).frame(width: 18)
             VStack(alignment: .leading, spacing: 3) {
-                Text(artifact.title).font(.headline)
+                HStack {
+                    Text(artifact.title).font(.headline)
+                    if artifact.kind == .app {
+                        Text(showing ? "Showing in Panel" : "Open in Panel").font(.callout.weight(.medium)).foregroundStyle(Color.accentColor)
+                    }
+                }
                 Text(artifact.displayLink ?? artifact.url + " (invalid link)").font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 if let detail = artifact.detail {
                     Group { if linked { GoalMentionText(detail, model: model) } else { Text(detail) } }
@@ -407,6 +447,7 @@ private struct ArtifactRow: View {
     }
     private var icon: String {
         switch artifact.kind {
+        case .app: "app"
         case .worktree: "arrow.triangle.branch"
         case .pullRequest: "arrow.triangle.pull"
         case .link: "link"
@@ -426,11 +467,12 @@ private struct ArtifactEditor: View {
     @State private var title = ""
     @State private var link = ""
     @State private var detail = ""
+    @State private var saving = false
     @State private var error: String?
     var body: some View {
         Form {
             TextField("Name", text: $title)
-            TextField(artifact.worktree == nil ? "Link" : "Worktree path", text: $link)
+            if artifact.kind != .app { TextField(artifact.worktree == nil ? "Link" : "Worktree path", text: $link) }
             TextField("Description", text: $detail, axis: .vertical).lineLimit(2...6)
             if let error { Text(error).foregroundStyle(theme.dangerColor) }
         }
@@ -439,12 +481,20 @@ private struct ArtifactEditor: View {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
-                    do {
-                        let revision = workspaceView.goal(goalID)?.revision ?? -1
-                        try model.editGoalArtifact(goalID, artifactID: artifact.id, title: title, link: link, detail: detail, expectedRevision: revision)
-                        dismiss()
-                    } catch { self.error = error.localizedDescription }
-                }.keyboardShortcut(.defaultAction).disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    let revision = workspaceView.goal(goalID)?.revision ?? -1
+                    saving = true
+                    Task {
+                        defer { saving = false }
+                        do {
+                            if let host = model as? RemoteHost {
+                                try await host.editAppArtifact(.init(goalID: goalID, artifactID: artifact.id, expectedRevision: revision, title: title, detail: detail))
+                            } else {
+                                try model.editGoalArtifact(goalID, artifactID: artifact.id, title: title, link: link, detail: detail, expectedRevision: revision)
+                            }
+                            dismiss()
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }.keyboardShortcut(.defaultAction).disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .onAppear { title = artifact.title; link = artifact.worktree ?? artifact.url; detail = artifact.detail ?? "" }

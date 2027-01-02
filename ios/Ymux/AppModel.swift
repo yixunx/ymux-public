@@ -651,7 +651,7 @@ import YmuxProtocol
     }
     func inlineAppState(_ ref: InlineApp.Ref, snapshot: String) async throws -> String? {
         let client = self.client
-        await inlineAppWrites[ref]?.task.value
+        await inlineAppWrites[snapshot]?.task.value
         try Task.checkCancellation()
         let saved = try await client.appState(HostAPI.AppRef(ref))
         guard saved.snapshot == snapshot else { throw HostAPI.Failure(.notFound, "This app changed. Reopen it from the conversation.") }
@@ -659,23 +659,24 @@ import YmuxProtocol
     }
 
     /// Finish a departing pane's writes before another pane reads or writes the same app.
-    @ObservationIgnored private var inlineAppWrites: [InlineApp.Ref: (id: UUID, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var inlineAppWrites: [String: (id: UUID, task: Task<Void, Never>)] = [:]
 
     func saveInlineAppState(_ ref: InlineApp.Ref, snapshot: String, state: String?) {
-        let previous = inlineAppWrites[ref]?.task
+        let previous = inlineAppWrites[snapshot]?.task
         let client = self.client, id = UUID()
         let task = Task { @MainActor [weak self] in
             await previous?.value
             try? await client.setAppState(HostAPI.AppRef(ref), snapshot: snapshot, state: state)
-            if self?.inlineAppWrites[ref]?.id == id { self?.inlineAppWrites[ref] = nil }
+            if self?.inlineAppWrites[snapshot]?.id == id { self?.inlineAppWrites[snapshot] = nil }
         }
-        inlineAppWrites[ref] = (id, task)
+        inlineAppWrites[snapshot] = (id, task)
     }
 
-    func reloadInlineApp(_ ref: InlineApp.Ref) async throws {
+    func reloadInlineApp(_ ref: InlineApp.Ref, snapshot: String) async throws {
         let client = self.client
-        await inlineAppWrites[ref]?.task.value
+        await inlineAppWrites[snapshot]?.task.value
         try await client.reloadApp(HostAPI.AppRef(ref))
+        if case .goal(let id) = ref.surface { try await client.watch(id) }
         await pull()
     }
 

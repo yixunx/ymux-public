@@ -170,6 +170,7 @@ public struct HostCaller: Sendable, Equatable {
         case scheduledGoals, runScheduledGoal(HostAPI.ScheduledGoalRun), runningAgents(HostAPI.GoalRef), setBackground(HostAPI.GoalBackground)
         case setFreshLead(HostAPI.GoalFreshLead), dismissBackgroundProblem(HostAPI.BackgroundProblemDismissal)
         case setGroup(HostAPI.GoalGroupChange)
+        case editAppArtifact(HostAPI.AppArtifactEdit)
         case pinArtifact(HostAPI.ArtifactPin), removeArtifact(HostAPI.ArtifactRemoval), undoArtifactRemoval(HostAPI.ArtifactUndo)
         case quickChatHistory(HostAPI.ChatHistoryRequest)
         case quickChatList, quickChatNew(HostAPI.ManagerMutation), quickChatClose(HostAPI.ManagerMutation), quickChatEdit(HostAPI.QuickChatEdit)
@@ -251,6 +252,7 @@ public struct HostCaller: Sendable, Equatable {
             case .goalDismissBackgroundProblem: request = .dismissBackgroundProblem(try params(HostAPI.BackgroundProblemDismissal.self))
             case .goalSetFreshLead: request = .setFreshLead(try params(HostAPI.GoalFreshLead.self))
             case .goalSetGroup: request = .setGroup(try params(HostAPI.GoalGroupChange.self))
+            case .goalEditAppArtifact: request = .editAppArtifact(try params(HostAPI.AppArtifactEdit.self))
             case .goalPinArtifact: request = .pinArtifact(try params(HostAPI.ArtifactPin.self))
             case .goalRemoveArtifact: request = .removeArtifact(try params(HostAPI.ArtifactRemoval.self))
             case .goalUndoArtifactRemoval: request = .undoArtifactRemoval(try params(HostAPI.ArtifactUndo.self))
@@ -410,6 +412,20 @@ public struct HostCaller: Sendable, Equatable {
             return HostAPI.CommandResult(outcome: "dismissed", duplicate: !dismissed, goalID: p.goalID)
         case .setFreshLead(let p): return try setFreshLead(p)
         case .setGroup(let p): return try setGroup(p)
+        case .editAppArtifact(let p):
+            guard features.contains(HostAPI.Feature.artifactsApps.rawValue) else { throw HostAPI.Failure(.unknownMethod, "App edits unavailable") }
+            return try editArtifact(p.goalID) {
+                try model.ensureGoalNotMoving(p.goalID)
+                guard try goal(p.goalID).artifacts?.contains(where: { $0.id == p.artifactID && $0.kind == .app }) == true else {
+                    throw HostAPI.Failure(.notFound, "Choose an app on this goal")
+                }
+                if let finished = p.finished, p.title == nil, p.detail == nil {
+                    try model.setGoalArtifactsFinished(p.goalID, artifactIDs: [p.artifactID], finished: finished, expectedRevision: p.expectedRevision)
+                } else if let title = p.title, let detail = p.detail, p.finished == nil {
+                    try model.editGoalArtifact(p.goalID, artifactID: p.artifactID, title: title, link: p.artifactID, detail: detail, expectedRevision: p.expectedRevision)
+                } else { throw HostAPI.Failure(.badRequest, "Supply finished or both title and detail") }
+                return nil
+            }
         case .pinArtifact(let p):
             return try editArtifact(p.goalID) {
                 try model.setGoalArtifactPinned(p.goalID, artifactID: p.artifactID, pinned: p.pinned, expectedRevision: p.expectedRevision)
@@ -642,7 +658,7 @@ public struct HostCaller: Sendable, Equatable {
             summary: wireSummary(goal, s, order: order, names: names), detail: goal.detail, workState: model.goalWorkState(goal).rawValue,
             checks: goal.checks.map { HostAPI.Check(id: $0.id, condition: $0.condition, method: $0.method, nextCheck: $0.nextCheck) },
             completionEvidence: goal.completionEvidence,
-            artifacts: (goal.artifacts ?? []).map { HostAPI.Artifact(title: $0.title, url: $0.url, finishedAt: $0.finishedAt, pinnedAt: $0.pinnedAt) }, sessions: sessions)
+            artifacts: (goal.artifacts ?? []).map { HostAPI.Artifact(title: $0.title, url: $0.url, finishedAt: $0.finishedAt, pinnedAt: $0.pinnedAt, detail: $0.detail, worktree: $0.worktree, appSnapshot: $0.appSnapshot, appSource: $0.appSource) }, sessions: sessions)
         let editedDescription = goal.ledgerEntries?.first { $0.kind == "description" && $0.editedAt != nil }
         return HostAPI.GoalResult(revision: revision, goal: detail, editedDescription: editedDescription.map(Self.wireEntry))
     }
@@ -699,7 +715,8 @@ public struct HostCaller: Sendable, Equatable {
         }
         let missing = HostAPI.Failure(.notFound, "This goal's discussion has no attachment \(q.path)")
         // The description's attachments, and each live entry's, with an agent's apps' snapshots (#356).
-        let linked = LedgerMarkdown.attachmentTargets(in: goal.detail).contains(q.path)
+        let linked = (InlineApp.snapshot(q.path, belongsTo: .goal(goal.id)) && goal.artifacts?.contains { $0.appSnapshot == q.path } == true)
+            || LedgerMarkdown.attachmentTargets(in: goal.detail).contains(q.path)
             || (goal.ledgerEntries ?? []).contains { $0.deletedAt == nil && $0.body.contains(q.path) && LedgerMarkdown.readableTargets($0, surface: .goal(goal.id)).contains(q.path) }
         guard linked,
               let url = LedgerMarkdown.attachmentURL(q.path),

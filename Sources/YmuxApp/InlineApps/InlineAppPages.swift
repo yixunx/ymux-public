@@ -11,8 +11,12 @@ extension InlineAppPage {
     /// A goal's discussion: Send posts the user's reply there, which reaches the lead as any reply
     /// does, or the reply to the open request the app answers (#484); the reply box keeps what the
     /// user was typing.
-    static func goal(_ model: any WorkspaceHost, goalID: String, entries: [GoalLedgerEntry]) -> InlineAppPage? {
-        let apps = InlineAppMarkup.apps(entries, surface: .goal(goalID))
+    static func goal(_ model: any WorkspaceHost, goalID: String, entries: [GoalLedgerEntry], artifact: GoalArtifact? = nil) -> InlineAppPage? {
+        var apps = InlineAppMarkup.apps(entries, surface: .goal(goalID))
+        if let artifact, let block = artifact.appBlock, let snapshot = block.snapshot, InlineApp.snapshot(snapshot, belongsTo: .goal(goalID)) {
+            let ref = InlineApp.Ref(goalID: goalID, artifactID: artifact.id)
+            apps[ref.key] = (ref, block)
+        }
         guard !apps.isEmpty else { return nil }
         return InlineAppPage(host: model as? InlineAppHost, hostName: (model as? RemoteHost)?.config.name, apps: apps, theme: theme(model),
                              send: { text, block in

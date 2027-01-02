@@ -367,13 +367,15 @@ Update an active goal with goal_id and expected_revision from the latest read, u
   - `action` (integer; required)
   - `multiple` (boolean)
   - `options` (array of string; required)
-- `add_artifacts` (array of object): Upsert by URL or worktree. Each entry needs a title (1–200), optional description (≤2000, omitted keeps existing), and one real HTTP(S) or Obsidian open url, absolute existing path, or absolute linked git worktree. Artifact writes return artifact_count, finished_artifact_count and nonempty changed_artifacts, removed_artifacts, unmatched_artifacts.
+- `add_artifacts` (array of object): Upsert by URL, worktree or app path. Each entry needs a title (1–200), optional description (≤2000, omitted keeps existing), and one real HTTP(S) or Obsidian open url, absolute existing path, absolute linked git worktree or interactive app. Artifact writes return artifact_count, finished_artifact_count and nonempty changed_artifacts, removed_artifacts, unmatched_artifacts.
+  - `app` (string): Reusable interactive app, absolute self-contained HTML path or saved snapshot from this goal. Same path as a ymux-app block shares its state. Use a new path and finish_artifacts on the old one to keep both versions.
   - `description` (string)
   - `path` (string)
   - `title` (string; required)
   - `url` (string)
   - `worktree` (string): The user can open it in an editor, remove it from the list, or delete its folder.
 - `artifacts` (array of object): Replace current entries, keeping finished ones. Same fields as add_artifacts. Cannot combine with add_artifacts/remove_artifacts.
+  - `app` (string): Reusable interactive app, absolute self-contained HTML path or saved snapshot from this goal. Same path as a ymux-app block shares its state. Use a new path and finish_artifacts on the old one to keep both versions.
   - `description` (string)
   - `path` (string)
   - `title` (string; required)
@@ -410,7 +412,7 @@ Update an active goal with goal_id and expected_revision from the latest read, u
     - `args` (object): The trigger's params, as ymux_list_triggers lists them
     - `every_seconds` (integer)
     - `name` (string; required)
-- `finish_artifacts` (array of string): Finish by url or worktree as remove_artifacts names them, after list edits. Read with include_finished_artifacts.
+- `finish_artifacts` (array of string): Finish by url, worktree or app path, snapshot or ID as remove_artifacts names them, after list edits. Read with include_finished_artifacts.
 - `fresh_lead` (boolean): Replace the idle lead above fresh_lead_threshold. Defaults on for background goals, off otherwise. The new lead reads the discussion and previous lead's final reply.
 - `fresh_lead_threshold` (integer; maximum 2000000; minimum 100000): Context tokens. New background goals use Settings, others 200000. Changing this leaves fresh_lead unchanged.
 - `goal_id` (string): The goal to update. A lead omits it only to open a side goal, as its instructions say.
@@ -419,15 +421,15 @@ Update an active goal with goal_id and expected_revision from the latest read, u
 - `model` (string)
 - `new_project` (boolean): Side goal only: the work goes in a new project, which its own lead creates. Omit project_ids.
 - `parent_goal_id` (string): Creation only. Assigned managers default to children of their assigned goal. Change existing links via ymux_set_goal_parent.
-- `pin_artifacts` (array of string): Pin existing artifacts to the top of the Artifacts tab only when the user asks. Name each by URL or worktree path. Applies after list changes; goal reads show pinned_at.
+- `pin_artifacts` (array of string): Pin existing artifacts to the top of the Artifacts tab only when the user asks. Name each by URL, worktree path, app path, snapshot or ID. Applies after list changes; goal reads show pinned_at.
 - `project_ids` (array of string): 0–20 distinct catalog IDs, primary first. [] requests routing. Primary changes replace the lead after this turn. Include handoff context.
 - `provider` (string)
-- `remove_artifacts` (array of string)
+- `remove_artifacts` (array of string): Remove by URL, worktree path, app path, snapshot or ID.
 - `replace_description` (string): Replace the full description of an existing goal (≤8000 characters). Use ledger_message for progress.
 - `status` (string; one of active, done)
 - `title` (string)
-- `unfinish_artifacts` (array of string): Finished entries to make current again, by url or worktree.
-- `unpin_artifacts` (array of string): Unpin existing artifacts only when the user asks. Name each by URL or worktree path.
+- `unfinish_artifacts` (array of string): Finished entries to make current again, by url, worktree or app path, snapshot or ID.
+- `unpin_artifacts` (array of string): Unpin existing artifacts only when the user asks. Name each by URL, worktree path, app path, snapshot or ID.
 - `work_state` (string; one of agent, human, external): Who moves the goal next. human requires human_actions (sent in this call, or already open on the goal); external requires external_checks; otherwise agent.
 
 ## ymux_assign_goal
@@ -717,13 +719,15 @@ Update an active goal with goal_id and expected_revision from the latest read, u
   - `action` (integer; required)
   - `multiple` (boolean)
   - `options` (array of string; required)
-- `add_artifacts` (array of object): Upsert by URL or worktree. Each entry needs a title (1–200), optional description (≤2000, omitted keeps existing), and one real HTTP(S) or Obsidian open url, absolute existing path, or absolute linked git worktree. Artifact writes return artifact_count, finished_artifact_count and nonempty changed_artifacts, removed_artifacts, unmatched_artifacts.
+- `add_artifacts` (array of object): Upsert by URL, worktree or app path. Each entry needs a title (1–200), optional description (≤2000, omitted keeps existing), and one real HTTP(S) or Obsidian open url, absolute existing path, absolute linked git worktree or interactive app. Artifact writes return artifact_count, finished_artifact_count and nonempty changed_artifacts, removed_artifacts, unmatched_artifacts.
+  - `app` (string): Reusable interactive app, absolute self-contained HTML path or saved snapshot from this goal. Same path as a ymux-app block shares its state. Use a new path and finish_artifacts on the old one to keep both versions.
   - `description` (string)
   - `path` (string)
   - `title` (string; required)
   - `url` (string)
   - `worktree` (string): The user can open it in an editor, remove it from the list, or delete its folder.
 - `artifacts` (array of object): Replace current entries, keeping finished ones. Same fields as add_artifacts. Cannot combine with add_artifacts/remove_artifacts.
+  - `app` (string): Reusable interactive app, absolute self-contained HTML path or saved snapshot from this goal. Same path as a ymux-app block shares its state. Use a new path and finish_artifacts on the old one to keep both versions.
   - `description` (string)
   - `path` (string)
   - `title` (string; required)
@@ -760,7 +764,7 @@ Update an active goal with goal_id and expected_revision from the latest read, u
     - `args` (object): The trigger's params, as ymux_list_triggers lists them
     - `every_seconds` (integer)
     - `name` (string; required)
-- `finish_artifacts` (array of string): Finish by url or worktree as remove_artifacts names them, after list edits. Read with include_finished_artifacts.
+- `finish_artifacts` (array of string): Finish by url, worktree or app path, snapshot or ID as remove_artifacts names them, after list edits. Read with include_finished_artifacts.
 - `fresh_lead` (boolean): Replace the idle lead above fresh_lead_threshold. Defaults on for background goals, off otherwise. The new lead reads the discussion and previous lead's final reply.
 - `fresh_lead_threshold` (integer; maximum 2000000; minimum 100000): Context tokens. New background goals use Settings, others 200000. Changing this leaves fresh_lead unchanged.
 - `goal_id` (string): The goal to update. A lead omits it only to open a side goal, as its instructions say.
@@ -768,15 +772,15 @@ Update an active goal with goal_id and expected_revision from the latest read, u
 - `ledger_message` (string): User-facing Markdown (1–32000). Omit for bookkeeping or review threads. Read ymux_guide topic inline_apps before embedding an app.
 - `model` (string)
 - `new_project` (boolean): Side goal only: the work goes in a new project, which its own lead creates. Omit project_ids.
-- `pin_artifacts` (array of string): Pin existing artifacts to the top of the Artifacts tab only when the user asks. Name each by URL or worktree path. Applies after list changes; goal reads show pinned_at.
+- `pin_artifacts` (array of string): Pin existing artifacts to the top of the Artifacts tab only when the user asks. Name each by URL, worktree path, app path, snapshot or ID. Applies after list changes; goal reads show pinned_at.
 - `project_ids` (array of string): 0–20 distinct catalog IDs, primary first. [] requests routing. Primary changes replace the lead after this turn. Include handoff context.
 - `provider` (string)
-- `remove_artifacts` (array of string)
+- `remove_artifacts` (array of string): Remove by URL, worktree path, app path, snapshot or ID.
 - `replace_description` (string): Replace the full description of an existing goal (≤8000 characters). Use ledger_message for progress.
 - `status` (string; one of active, done)
 - `title` (string)
-- `unfinish_artifacts` (array of string): Finished entries to make current again, by url or worktree.
-- `unpin_artifacts` (array of string): Unpin existing artifacts only when the user asks. Name each by URL or worktree path.
+- `unfinish_artifacts` (array of string): Finished entries to make current again, by url, worktree or app path, snapshot or ID.
+- `unpin_artifacts` (array of string): Unpin existing artifacts only when the user asks. Name each by URL, worktree path, app path, snapshot or ID.
 - `work_state` (string; one of agent, human, external): Who moves the goal next. human requires human_actions (sent in this call, or already open on the goal); external requires external_checks; otherwise agent.
 
 ## ymux_reopen_goal

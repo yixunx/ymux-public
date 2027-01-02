@@ -90,7 +90,7 @@ An `agent` caller is a program that one of `ymuxd`'s own agents started and that
 | Method | Params | Result |
 |---|---|---|
 | `goals.list` | none | `{revision, goals: [GoalSummary], groups?, usageLimits?}`: open goals plus the 20 most recently finished done goals, in sidebar order; with feature `goal.groups` the Mac's sidebar groups in order (`[{id, name}]`) |
-| `goal.get` | `{goalID}` | `{revision, goal: {summary, detail, workState, checks, completionEvidence, artifacts: [{title, url, finishedAt?, pinnedAt?}], sessions: [{id, title, isLead, provider, model, phase, phaseTitle}]}}` |
+| `goal.get` | `{goalID}` | `{revision, goal: {summary, detail, workState, checks, completionEvidence, artifacts: [{title, url, finishedAt?, pinnedAt?, detail?, worktree?, appSource?, appSnapshot?}], sessions: [{id, title, isLead, provider, model, phase, phaseTitle}]}}` |
 | `goal.discussion` | `{goalID, before?, limit?}` | `{revision, goalID, entries, before, total}`: entries newest first; `limit` defaults to 20 (at most 50); pass the result's `before` to read the next older page; `before` is null at the start of the discussion |
 | `projects.list` | none | `{projects: [{id, name, archived?}]}`: every catalog project, archived ones with `archived: true` (feature `projects.archived`) |
 | `models.list` | none | `{models: [{id, label, provider, model, effort}]}` |
@@ -393,12 +393,19 @@ A newer Mac sends no appearance method to an older ymuxd without the feature, ke
 
 `goal.attachment` (above) also reads a goal's file artifacts: `{goalID, path, artifact, offset?, length?}` with `artifact` the artifact's `url` (feature `artifactFiles`). The host answers `not_found` unless the goal lists that artifact, it's a `file:` URL whose standardized absolute path is a regular file, and no symbolic link is anywhere in the path; `path` is ignored for the check. The Mac opens a read-only copy in its mirror folder. Discussion files and images and imported reply attachments use `goal.attachment` and `attachments` as the phone does; see docs/architecture.md, "Remote hosts".
 
+### Interactive app artifacts (feature `artifacts.apps`, v1 and v2)
+
+Both `goal.get` and `workspace.get` carry optional `detail`, `worktree`, `appSource` and `appSnapshot` on artifacts. An app has an opaque `ymux-app:…` URL for its stable ID. Only its owning host reads the absolute source. Clients fetch its goal-relative snapshot via `goal.attachment` with `{goalID, path}`. A live artifact authorizes its exact snapshot within that goal, including while finished. An Undo token grants no read access.
+
+An app artifact uses `AppRef` `{goalID, surface:"goal", entryID:"", index:0, artifactID}`. Require both `apps` and `artifacts.apps` before using it. A discussion and artifact sharing a snapshot read and write the same state. Reload replaces that snapshot for every live reference and emits goal changes. An artifact reload returns `{revision, snapshot}`. A discussion reload still returns its entry. An artifact Send is a confirmed `goal.reply`.
+
 ## Editing artifacts (v2)
 
 `artifacts.edit` ([#374](https://github.com/yixunx/ymux/issues/374)) advertises the methods below. Both `WorkspaceArtifact` and protocol 1's `goal.get` artifacts carry optional `pinnedAt`. An older host omits the field and the feature. An older client ignores the date.
 
 | Method | Params | Result |
 |---|---|---|
+| `goal.editAppArtifact` | `{goalID, artifactID, expectedRevision, finished?, title?, detail?}`. With `artifacts.apps`, send either `finished` or both `title` and `detail` for an existing app | `{goalRevision}` |
 | `goal.pinArtifact` | `{goalID, artifactID, pinned, expectedRevision}` | `{goalRevision}` |
 | `goal.removeArtifact` | `{goalID, artifactID, expectedRevision}` | `{goalRevision, undoToken}` |
 | `goal.undoArtifactRemoval` | `{goalID, token}` | `{goalRevision}` |
@@ -520,10 +527,10 @@ An agent's `ymux-app` blocks (#356; docs/inline-apps.md). The host that owns the
 
 | Method | Params | Result |
 |---|---|---|
-| `goal.attachment`, `manager.attachment` | as above | Also read a snapshot named by a live agent entry's block (`LedgerMarkdown.readableTargets`), with the same checks. A user's entry or a deleted one doesn't make it readable |
-| `app.state` | `AppRef` `{goalID, surface?, entryID, index}` | `{revision, snapshot, state}`: the snapshot's path and the app's saved state, JSON text or null. `surface` is `goal` (default) or `manager` or `quickChat` with empty `goalID` |
-| `app.setState` | `{app: AppRef, state, requestID}` | `saved`. `state` is JSON text up to 256 KiB, or null to clear; the last write wins. `bad_request` for anything else |
-| `app.reload` | `{app: AppRef, requestID}` | `{revision, entry}`: the block's file copied again into a new snapshot, the old copy and its state removed. `rejected` with the reason when the file is gone or no longer allowed |
+| `goal.attachment`, `manager.attachment` | as above | Also read a goal app artifact snapshot or a snapshot named by a live agent entry's block (`LedgerMarkdown.readableTargets`), with the same checks. A user's entry or a deleted one doesn't make it readable |
+| `app.state` | `AppRef` `{goalID, surface?, entryID, index, artifactID?}` | `{revision, snapshot, state}`: the snapshot's path and the app's saved state, JSON text or null. `surface` is `goal` (default) or `manager` or `quickChat` with empty `goalID` |
+| `app.setState` | `{app: AppRef, snapshot, state, requestID}` | `saved`. `state` is JSON text up to 256 KiB, or null to clear; the last write wins. `bad_request` for anything else |
+| `app.reload` | `{app: AppRef, requestID}` | `{revision, entry?, snapshot?}`: the block's file copied again into a new snapshot, the old copy and its state removed. `rejected` with the reason when the file is gone or no longer allowed |
 
 An app that isn't there (unknown entry or index, a user's or deleted entry, no snapshot) is `not_found` for all three. The state is `state.json` beside the snapshot. A goal's reloaded entry gets a new revision and goes out in `goal.discussion.changed`; the goal manager's discussion has no change event, so `HostClient.reloadApp` puts the returned entry in its own cache and other clients see it on their next read. A confirmed Send is an ordinary `goal.reply` or `manager.message` whose text ends in a `ymux-app-result` block. When the block has a `request` (#484, written by the host from the agent's `action`) and the goal still has that request open, the client sends `goal.replyToAction` with it instead, so the request closes as with any reply to it; no new method or feature is needed, and a client or host without #484 sends an ordinary reply. An older host lists no `apps`: clients show a note to update it instead of the app.
 

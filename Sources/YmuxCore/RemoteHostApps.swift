@@ -8,7 +8,7 @@ extension RemoteHost: InlineAppHost {
     public var supportsInlineApps: Bool { hello?.supports(.inlineApps) == true }
     private func goalApp(_ ref: InlineApp.Ref) throws -> HostAPI.AppRef {
         guard ref.surface != .manager else { throw InlineAppError("Only a goal's apps are on \(config.name)") }
-        guard supportsInlineApps else { throw InlineAppError("Update ymuxd on \(config.name) to use this app") }
+        guard supportsInlineApps, ref.artifactID == nil || hello?.supports(.artifactsApps) == true else { throw InlineAppError("Update ymuxd on \(config.name) to use this app") }
         guard link == .connected else { throw InlineAppError("\(config.name) is offline") }
         return HostAPI.AppRef(ref)
     }

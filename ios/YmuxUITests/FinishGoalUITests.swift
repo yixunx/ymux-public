@@ -15,17 +15,17 @@ final class FinishGoalUITests: FixtureUITestCase {
     private var goalStatus: String { call("/status", ["title": goal]) }
     private var sheetShown: Bool { app.buttons["letThemFinish"].exists }
     private func reopen() {
-        let button = app.buttons["reopenGoal"]
+        let button = goalMenu("reopenGoal")
         XCTAssertTrue(button.waitForExistence(timeout: 10)); button.tap()
         until { self.goalStatus == "active" }
-        XCTAssertTrue(app.buttons["markGoalDone"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["goalMore"].waitForExistence(timeout: 10))
     }
     private func openGoal() {
         let row = app.staticTexts[goal].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         for _ in 0..<6 { guard !row.isHittable else { break }; app.swipeUp() }
         row.tap()
-        XCTAssertTrue(app.buttons["markGoalDone"].waitForExistence(timeout: 10) || app.buttons["reopenGoal"].exists)
+        XCTAssertTrue(app.buttons["goalMore"].waitForExistence(timeout: 10))
     }
     /// The Mac goes away and comes back, so the phone reads its `hello` again. The connection
     /// icon is on the list, so this goes back to it and opens the goal again.
@@ -42,12 +42,10 @@ final class FinishGoalUITests: FixtureUITestCase {
         XCTAssertTrue(connected())
         app.tabBars.buttons["Goals"].tap()
         openGoal()
-        let markDone = app.buttons["markGoalDone"]
-        XCTAssertTrue(markDone.waitForExistence(timeout: 10))
         shot("d01_goal_running")
 
         // The question, with the Mac's words; Cancel leaves the goal open.
-        markDone.tap()
+        goalMenu("markGoalDone").tap()
         XCTAssertTrue(app.buttons["letThemFinish"].waitForExistence(timeout: 10), "asks first")
         XCTAssertTrue(app.staticTexts["Agents are still running on “\(goal)”"].exists)
         XCTAssertTrue(app.buttons["stopThemToo"].exists)
@@ -65,7 +63,7 @@ final class FinishGoalUITests: FixtureUITestCase {
         XCTAssertEqual(goalStatus, "active", "Cancel changes nothing")
 
         // Let Them Finish: done, nothing stopped.
-        markDone.tap()
+        goalMenu("markGoalDone").tap()
         XCTAssertTrue(app.buttons["letThemFinish"].waitForExistence(timeout: 10))
         app.buttons["letThemFinish"].tap()
         until { self.goalStatus == "done" }
@@ -76,7 +74,7 @@ final class FinishGoalUITests: FixtureUITestCase {
         // An older Mac: no question, and Mark as Done is what it always was.
         XCTAssertTrue(call("/withhold", ["features": "goal.runningAgents,goal.stopAgents"]).hasPrefix("withheld goal.runningAgents"))
         reconnect()
-        app.buttons["markGoalDone"].tap()
+        goalMenu("markGoalDone").tap()
         until { self.goalStatus == "done" }
         XCTAssertFalse(sheetShown, "an older Mac isn't asked")
         XCTAssertEqual(call("/stopping", ["title": goal]), "0")
@@ -86,7 +84,7 @@ final class FinishGoalUITests: FixtureUITestCase {
         reconnect()
 
         // Stop Them Too: done, and every agent the question listed is being stopped.
-        app.buttons["markGoalDone"].tap()
+        goalMenu("markGoalDone").tap()
         XCTAssertTrue(app.buttons["stopThemToo"].waitForExistence(timeout: 10))
         let listed = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'runningAgent-'")).count
         XCTAssertGreaterThan(listed, 0)
@@ -94,7 +92,7 @@ final class FinishGoalUITests: FixtureUITestCase {
         app.buttons["stopThemToo"].tap()
         until { self.goalStatus == "done" }
         until { self.call("/stopping", ["title": self.goal]) == String(listed) }
-        XCTAssertTrue(app.buttons["reopenGoal"].waitForExistence(timeout: 10))
+        XCTAssertTrue(goalMenu("reopenGoal").isEnabled)
         shot("d06_stopped_done")
     }
 }

@@ -40,7 +40,14 @@ public struct HumanActionCompletion: Codable, Identifiable, Equatable {
         guard let i = state.goals?.firstIndex(where: { $0.id == goalID }), let goal = state.goals?[i], goal.revision == expectedRevision,
               let index = goal.artifacts?.firstIndex(where: { $0.id == artifactID }) else { throw YmuxError.message("Goal changed; reopen Edit to see its current artifacts") }
         let old = goal.artifacts![index]
-        var item = try GoalArtifact.make(title: title, url: old.worktree == nil ? link : "", worktree: old.worktree == nil ? "" : link, detail: detail, updatedAt: old.updatedAt)
+        var item = old
+        if old.kind == .app {
+            guard old.isNamed(by: link) else { throw YmuxError.message("An app edit can only change its title and description. Keep its app path or ID.") }
+            item.title = try GoalArtifact.checkedTitle(title)
+            item.detail = try GoalArtifact.detail(detail)
+        } else {
+            item = try GoalArtifact.make(title: title, url: old.worktree == nil ? link : "", worktree: old.worktree == nil ? "" : link, detail: detail, updatedAt: old.updatedAt)
+        }
         guard !goal.artifacts!.enumerated().contains(where: { $0.offset != index && $0.element.hasSameTarget(as: item) }) else { throw YmuxError.message("Another artifact already has this link") }
         if item.worktree != nil, item.worktree == old.worktree { item.url = old.url }
         item.addedAt = old.addedAt; item.finishedAt = old.finishedAt; item.pinnedAt = old.pinnedAt
@@ -73,6 +80,9 @@ public struct HumanActionCompletion: Codable, Identifiable, Equatable {
         let before = state.goals
         state.goals?[i].artifacts?.removeAll { $0.id == artifactID }; state.goals?[i].revision += 1; state.goals?[i].updatedAt = Date()
         do { try persist("goal.artifact_deleted_by_user") } catch { state.goals = before; throw error }
+        if let snapshot = before?[i].artifacts?.first(where: { $0.id == artifactID })?.appSnapshot {
+            discardUnusedApps([snapshot], goalID: goalID)
+        }
     }
     /// Every host's goals in this Mac's sidebar order (`SidebarOrder`, #278): a local goal
     /// by its ID, a remote one by its host and ID. Goals not saved yet are at the bottom.

@@ -555,10 +555,10 @@ extension AppDelegate {
             let finished = (currentGoal?.artifacts ?? []).count - artifacts.count
             for artifact in artifacts {
                 // A worktree opens the Artifacts tab, where its editor buttons are.
-                let entry = NSMenuItem(title: artifact.title, action: artifact.destination == nil && artifact.worktree == nil ? nil : #selector(openArtifact(_:)), keyEquivalent: "")
+                let entry = NSMenuItem(title: artifact.title, action: artifact.destination == nil && artifact.worktree == nil && artifact.kind != .app ? nil : #selector(openArtifact(_:)), keyEquivalent: "")
                 entry.target = self; entry.representedObject = artifact.destination
                 if #available(macOS 14.4, *), let link = artifact.displayLink ?? artifact.destination?.absoluteString { entry.subtitle = link }
-                if artifact.destination == nil && artifact.worktree == nil { entry.title += " (invalid link)" }
+                if artifact.destination == nil && artifact.worktree == nil && artifact.kind != .app { entry.title += " (invalid link)" }
                 menu.addItem(entry)
             }
             if artifacts.isEmpty { menu.addItem(withTitle: finished > 0 ? "No current artifacts" : "No artifacts", action: nil, keyEquivalent: "") }

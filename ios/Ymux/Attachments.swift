@@ -158,27 +158,24 @@ struct AttachPhotoButton: View {
     }
 }
 
-/// The goal page's More menu, as in the Mac's goal menu, for an open top-level goal: Move to
-/// Group (#373), with the Mac's groups, and Move to Background and Move out of Background
-/// (#279), each when the Mac supports it. Its subgoals follow it. Any goal with agents also gets
-/// Agents first (#397), so the list opens without scrolling up to the row above the discussion.
-/// Copy Link is available wherever the menu already appears, even while a move is queued.
+/// Copy Link also keeps More available for completed goals and subgoals.
 struct GoalBackgroundMenu: View {
     let model: AppModel
     let goalID: String
-    /// Opens the goal's Agents list (#397).
-    var openAgents: () -> Void = {}
+    @State private var checking = false
+    @State private var question: Question?
+    struct Question: Identifiable { let title: String; let agents: [HostAPI.RunningAgent]; let id = UUID() }
     private static func summary(_ model: AppModel, _ goalID: String) -> HostAPI.GoalSummary? {
         model.goals.first(where: { $0.id == goalID }) ?? model.details[goalID]?.summary
     }
     /// Whether the goal page shows the menu at all.
-    static func shown(_ model: AppModel, _ goalID: String) -> Bool { goal(model, goalID) != nil || hasAgents(model, goalID) }
+    static func shown(_ model: AppModel, _ goalID: String) -> Bool { summary(model, goalID) != nil }
     /// Whether the goal has agents to list (#396), as the Agents row above its discussion.
     static func hasAgents(_ model: AppModel, _ goalID: String) -> Bool {
         guard model.supports(.sessionPrompt), let agents = summary(model, goalID)?.agents else { return false }
         return !agents.isEmpty
     }
-    /// The open top-level goal the menu is for, when the Mac supports one of its items; nil hides the menu.
+    /// The open top-level goal the menu is for, when the Mac supports one of its items; nil hides move actions.
     static func goal(_ model: AppModel, _ goalID: String) -> HostAPI.GoalSummary? {
         guard model.supports(.goalBackground) || groups(model) != nil, let goal = summary(model, goalID),
               goal.parentID == nil, goal.status != "done" else { return nil }
@@ -197,9 +194,6 @@ struct GoalBackgroundMenu: View {
             }
             let background = goal?.background == true
             Menu {
-                if Self.hasAgents(model, goalID) {
-                    Button("Agents", systemImage: "person.2") { openAgents() }.accessibilityIdentifier("menuAgents")
-                }
                 Button("Copy Link", systemImage: "link") {
                     if let current = Self.summary(model, goalID) {
                         UIPasteboard.general.string = GoalReference.markdownLink(title: current.title, id: current.id)
@@ -226,39 +220,19 @@ struct GoalBackgroundMenu: View {
                         Task { await model.setBackground(goalID, !background) }
                     }.accessibilityIdentifier(background ? "moveOutOfBackground" : "moveToBackground").disabled(waiting)
                 }
+                if model.supports(.goalSetStatus), let current = Self.summary(model, goalID) {
+                    Divider()
+                    let queued = model.queue.contains { if case .setStatus(let p) = $0 { p.goalID == goalID } else { false } }
+                    if current.status == "done" {
+                        Button("Reopen", systemImage: "arrow.uturn.backward") { Task { await model.setStatus(goalID, "active") } }
+                            .disabled(queued || checking).accessibilityIdentifier("reopenGoal")
+                    } else {
+                        Button("Mark as Done", systemImage: "checkmark.circle") { Task { await markDone(current.title) } }
+                            .disabled(queued || checking).accessibilityIdentifier("markGoalDone")
+                    }
+                }
             } label: { Label("More", systemImage: BarSymbol.more) }
             .accessibilityIdentifier("goalMore")
-        }
-    }
-}
-
-/// The Mac's Mark as Done and Reopen, in the goal page's navigation bar. Like the Mac's
-/// button, one tap does it; Reopen undoes it. When the goal's lead or workers are still
-/// running, it first asks, as the Mac does (#269): Let Them Finish, Stop Them Too or Cancel.
-/// Shown only when the Mac supports it. While the change waits to be sent, the button waits too.
-///
-/// On iOS 26 it's the page's primary action, as Done is in Apple's apps (#288): its own glass
-/// capsule on the trailing edge, apart from More (GoalView puts a fixed space between them),
-/// and Mark as Done is tinted (`.glassProminent`). Reopen stays plain glass.
-struct GoalStatusButton: View {
-    let model: AppModel
-    let goalID: String
-    @State private var checking = false
-    @State private var question: Question?
-    struct Question: Identifiable { let title: String; let agents: [HostAPI.RunningAgent]; let id = UUID() }
-    var body: some View {
-        if model.supports(.goalSetStatus), let goal = model.goals.first(where: { $0.id == goalID }) ?? model.details[goalID]?.summary {
-            let waiting = model.queue.contains { if case .setStatus(let p) = $0 { p.goalID == goalID } else { false } }
-            Group {
-                // Words, not the Mac's icons: the navigation bar shows only the icon, and a bare
-                // check mark doesn't say what it does.
-                if goal.status == "done" {
-                    Button("Reopen") { Task { await model.setStatus(goalID, "active") } }.accessibilityIdentifier("reopenGoal")
-                } else {
-                    Button("Mark as Done") { Task { await markDone(goal.title) } }.modifier(PrimaryBarAction()).accessibilityIdentifier("markGoalDone")
-                }
-            }
-            .disabled(waiting || checking)
             .sheet(item: $question) { question in
                 FinishGoalSheet(title: question.title, agents: question.agents) { stop in Task { await model.markDone(goalID, stopAgents: stop) } }
             }
@@ -279,14 +253,6 @@ struct GoalStatusButton: View {
 /// their own apps used.
 enum BarSymbol {
     static var more: String { if #available(iOS 26, *) { "ellipsis" } else { "ellipsis.circle" } }
-}
-
-/// A navigation bar's primary action on iOS 26: tinted Liquid Glass (HIG, Toolbars: "Use the
-/// `.prominent` style for key actions such as Done"). Earlier systems keep the plain bar button.
-private struct PrimaryBarAction: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26, *) { content.buttonStyle(.glassProminent) } else { content }
-    }
 }
 
 /// Mark as Done while the goal's agents are running (#269), as the Mac's sheet: who is

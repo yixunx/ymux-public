@@ -3,8 +3,9 @@ import YmuxProtocol
 
 public struct GoalArtifact: Codable, Identifiable, Equatable {
     /// The Artifacts tab's sections, in display order (#171).
-    public enum Kind: CaseIterable { case worktree, pullRequest, link, note, file }
+    public enum Kind: CaseIterable { case app, worktree, pullRequest, link, note, file }
     public var kind: Kind {
+        if appSnapshot != nil { return .app }
         if worktree != nil { return .worktree }
         if pullRequest != nil { return .pullRequest }
         if destination?.isFileURL == true { return .file }
@@ -67,6 +68,14 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
     public var updatedAt: Date?
     /// Absolute path of a linked git worktree; nil for links.
     public var worktree: String?
+    /// Source on the owning host, and the goal-relative snapshot. The URL is an opaque
+    /// identifier so an old client never opens the source outside the app sandbox.
+    public var appSource: String?
+    public var appSnapshot: String?
+    public var appBlock: InlineApp.Block? {
+        guard let appSource, let appSnapshot else { return nil }
+        return InlineApp.Block(path: appSource, title: title, snapshot: appSnapshot)
+    }
     /// When this entry was first added (#171); kept through later changes. Older artifacts have none.
     public var addedAt: Date?
     /// When an agent (`finish_artifacts`) or the user (Mark as Finished) marked this
@@ -84,7 +93,7 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
     /// The host API uses the saved URL as the ID. The same worktree may have been
     /// saved without the trailing slash when its directory was missing (#486).
     func hasSameTarget(as other: Self) -> Bool {
-        id == other.id || (worktree != nil && worktree == other.worktree)
+        id == other.id || (appSource != nil && appSource == other.appSource) || (worktree != nil && worktree == other.worktree)
     }
 
     public init(title: String, url: String, detail: String? = nil, updatedAt: Date? = nil) { self.title = title; self.url = url; self.detail = detail; self.updatedAt = updatedAt }
@@ -93,9 +102,10 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
     }
 
     /// Revalidate persisted links too; goal data never opens arbitrary application commands.
-    public var destination: URL? { worktree == nil ? Self.validatedURL(url) : nil }
+    public var destination: URL? { appSnapshot == nil && worktree == nil ? Self.validatedURL(url) : nil }
     /// Readable link shown beside the title so the kind of destination is visible before opening it.
     public var displayLink: String? {
+        if let appSource { return appSource }
         if let worktree { return worktree }
         guard let url = destination, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         if let note = obsidianNote { return "Obsidian · " + note.vault + "/" + note.file }
@@ -111,7 +121,7 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
         return (vault, file)
     }
     /// The link the Artifacts tab's Copy Link puts on the clipboard (#183); nil for a worktree.
-    public var copyableLink: String? { worktree == nil ? destination?.absoluteString ?? url : nil }
+    public var copyableLink: String? { appSnapshot == nil && worktree == nil ? destination?.absoluteString ?? url : nil }
     /// The path Copy Path puts on the clipboard (#183): a worktree's folder, or an
     /// Obsidian note's file in the vault of that name among `vaults` (vault folders,
     /// as `obsidianVaults()` reads them). Nil when the note's file isn't found.
@@ -161,11 +171,11 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
     /// The list replaces the current entries only (#316): goal reads leave finished
     /// entries out, so a finished entry the list doesn't name is kept after it, and
     /// one it names stays finished.
-    public static func parse(_ entries: [Object], previous: [Self] = [], now: Date = Date()) throws -> [Self] {
-        var seen: Set<String> = []
+    public static func parse(_ entries: [Object], previous: [Self] = [], now: Date = Date(), resolveApp: ((String) throws -> InlineApp.Block)? = nil) throws -> [Self] {
+        var seen: Set<String> = [], sources: Set<String> = []
         let items = try entries.map { entry in
-            let item = try parseEntry(entry, previous: previous, now: now)
-            guard seen.insert(item.id).inserted else { throw YmuxError.message("Keep one artifact per URL or worktree; combine duplicate entries") }
+            let item = try parseEntry(entry, previous: previous, now: now, resolveApp: resolveApp)
+            guard seen.insert(item.id).inserted, item.appSource.map({ sources.insert($0).inserted }) ?? true else { throw YmuxError.message("Keep one artifact per URL, app or worktree; combine duplicate entries") }
             return item
         }
         return items + previous.filter { $0.isFinished && !seen.contains($0.id) }
@@ -206,18 +216,18 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
     public static func changes(from before: [Self], to after: [Self]) -> (changed: [Self], removed: [String]) {
         let old = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let kept = Set(after.map(\.id))
-        return (after.filter { old[$0.id] != $0 }, before.filter { !kept.contains($0.id) }.map { $0.worktree ?? $0.url })
+        return (after.filter { old[$0.id] != $0 }, before.filter { !kept.contains($0.id) }.map { $0.appSource ?? $0.worktree ?? $0.url })
     }
     /// Applies an agent's incremental change (#170): `remove` drops the entries
     /// named by URL or worktree path (names not in the list are ignored), then
     /// each `add` entry replaces the entry with the same URL or worktree in its
     /// place, or is appended. Descriptions and update times follow `parse`.
-    public static func apply(add: [Object], remove: [String], to current: [Self], now: Date = Date()) throws -> [Self] {
+    public static func apply(add: [Object], remove: [String], to current: [Self], now: Date = Date(), resolveApp: ((String) throws -> InlineApp.Block)? = nil) throws -> [Self] {
         var result = current.filter { artifact in !remove.contains { artifact.isNamed(by: $0) } }
         var seen: Set<String> = []
         for entry in add {
-            let item = try parseEntry(entry, previous: result, now: now)
-            guard seen.insert(item.id).inserted else { throw YmuxError.message("Keep one artifact per URL or worktree in add_artifacts; combine duplicate entries") }
+            let item = try parseEntry(entry, previous: result, now: now, resolveApp: resolveApp)
+            guard seen.insert(item.id).inserted else { throw YmuxError.message("Keep one artifact per URL, app or worktree in add_artifacts; combine duplicate entries") }
             if let index = result.firstIndex(where: { $0.id == item.id }) { result[index] = item } else { result.append(item) }
         }
         return result
@@ -226,21 +236,33 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
     func isNamed(by reference: String) -> Bool {
         let reference = reference.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reference.isEmpty else { return false }
+        if let appSource { return reference == appSource || reference == appSnapshot || reference == id }
         if let worktree {
             return reference == worktree || reference == url || reference + "/" == url || reference == url + "/"
                 || (reference.hasPrefix("/") && URL(fileURLWithPath: reference, isDirectory: true).standardizedFileURL.path == worktree)
         }
         return reference == url || Self.validatedURL(reference)?.absoluteString == url
     }
-    private static func parseEntry(_ entry: Object, previous: [Self], now: Date) throws -> Self {
+    private static func parseEntry(_ entry: Object, previous: [Self], now: Date, resolveApp: ((String) throws -> InlineApp.Block)?) throws -> Self {
         let title = string(entry["title"]).trimmingCharacters(in: .whitespacesAndNewlines)
         let link = string(entry["url"]).trimmingCharacters(in: .whitespacesAndNewlines)
         let path = string(entry["path"]), worktree = string(entry["worktree"])
-        var item = try make(title: title, url: link, path: path, worktree: worktree, detail: nil, known: previous.contains { $0.url == link })
+        var item: Self
+        if let app = entry["app"] {
+            guard let app = app as? String, !app.isEmpty, entry["url"] == nil, entry["path"] == nil, entry["worktree"] == nil, let resolveApp else {
+                throw YmuxError.message("Each artifact needs exactly one url, path, worktree or app on this goal")
+            }
+            let block = try resolveApp(app)
+            item = Self(title: try checkedTitle(title), url: "ymux-app:" + UUID().uuidString)
+            item.appSource = block.path
+            item.appSnapshot = block.snapshot
+        } else {
+            item = try make(title: title, url: link, path: path, worktree: worktree, detail: nil, known: previous.contains { $0.url == link })
+        }
         let old = previous.first { $0.hasSameTarget(as: item) }
-        if let old, item.worktree != nil { item.url = old.url }
+        if let old, item.worktree != nil || item.appSnapshot != nil { item.url = old.url }
         if entry["description"] != nil { item.detail = try detail(entry["description"]) } else { item.detail = old?.detail }
-        item.updatedAt = old.map { $0.title == item.title && $0.detail == item.detail ? $0.updatedAt : now } ?? now
+        item.updatedAt = old.map { $0.title == item.title && $0.detail == item.detail && $0.appSnapshot == item.appSnapshot ? $0.updatedAt : now } ?? now
         item.addedAt = old.map { $0.addedAt ?? $0.updatedAt } ?? now
         item.finishedAt = old?.finishedAt
         item.pinnedAt = old?.pinnedAt
@@ -248,10 +270,9 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
     }
     /// Validates one entry: a title and exactly one HTTP(S)/obsidian/file URL, local file path, or linked worktree path.
     public static func make(title: String, url link: String, path: String = "", worktree: String = "", detail text: String?, updatedAt: Date? = nil, known: Bool = false) throws -> Self {
-        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty, title.count <= 200 else { throw YmuxError.message("Each artifact needs a title of 1–200 characters") }
+        let title = try checkedTitle(title)
         let link = link.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard [link, path, worktree].filter({ !$0.isEmpty }).count == 1 else { throw YmuxError.message("Each artifact needs exactly one url, local file path, or worktree path") }
+        guard [link, path, worktree].filter({ !$0.isEmpty }).count == 1 else { throw YmuxError.message("Each artifact needs exactly one url, path, worktree or app") }
         let detail = try Self.detail(text)
         if !worktree.isEmpty { return Self(title: title, worktree: try GitWorktree.validated(worktree), detail: detail, updatedAt: updatedAt) }
         let destination: URL
@@ -263,7 +284,12 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
         }
         return Self(title: title, url: destination.absoluteString, detail: detail, updatedAt: updatedAt)
     }
-    private static func detail(_ value: Any?) throws -> String? {
+    static func checkedTitle(_ title: String) throws -> String {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title.count <= 200 else { throw YmuxError.message("Each artifact needs a title of 1–200 characters") }
+        return title
+    }
+    static func detail(_ value: Any?) throws -> String? {
         let text = (value as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count <= 2000 else { throw YmuxError.message("Artifact descriptions are limited to 2000 characters") }
         return text.isEmpty ? nil : text
@@ -271,7 +297,8 @@ public struct GoalArtifact: Codable, Identifiable, Equatable {
     /// The entry as ymux_read_goal reports it, in the form ymux_update_goal accepts back.
     public var info: Object {
         var info: Object = ["title": title]
-        if let worktree { info["worktree"] = worktree } else { info["url"] = url }
+        if let appSource { info["app"] = appSource; info["snapshot"] = appSnapshot; info["id"] = id }
+        else if let worktree { info["worktree"] = worktree } else { info["url"] = url }
         if let detail { info["description"] = detail }
         if let updatedAt { info["updated_at"] = HostISO8601().string(from: updatedAt) }
         if let finishedAt { info["finished_at"] = HostISO8601().string(from: finishedAt) }

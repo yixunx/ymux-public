@@ -83,6 +83,7 @@ Which tools the conversation has. They're on for Claude Code, Pi and new Codex c
 | --- | --- |
 | `guide_tool` | `ymux_guide` |
 | `guide_topics` | its topics `review_comments`, `background_goals` and `goal_routing` |
+| `app_artifacts` | app field in ymux_update_goal artifact entries |
 | `action_choices` | `action_choices` in `ymux_update_goal` |
 | `triggers` | `ymux_list_triggers` and `ymux_propose_trigger` |
 | `delete_reviews` | `ymux_delete_reviews` |

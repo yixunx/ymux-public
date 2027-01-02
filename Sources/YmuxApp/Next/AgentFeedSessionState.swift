@@ -24,7 +24,9 @@ import YmuxProtocol
         var inspection = InspectionDrawerState()
 
         func automaticRows(in result: FeedBuildResult) -> Set<String> {
-            result.autoExpandedRowIDs.union(result.activeTurnRowIDs.subtracting(collapsedInTurn))
+            // Only search hits reveal arguments or output. Active tools are
+            // tracked separately so a manually opened tool survives group folding.
+            result.autoExpandedRowIDs
         }
 
         func automaticGroups(in result: FeedBuildResult) -> Set<String> {
@@ -103,16 +105,14 @@ import YmuxProtocol
         states[key]?.expandedIDs.contains(id) ?? false
     }
 
-    func toggleExpanded(_ id: String, for key: String, in result: FeedBuildResult? = nil, blockID: String? = nil) {
+    func toggleExpanded(_ id: String, for key: String, in result: FeedBuildResult? = nil) {
         // A search hit must stay visible without changing the user's unfiltered choice.
         guard result?.autoExpandedGroupIDs.contains(id) != true,
               result?.autoExpandedRowIDs.contains(id) != true else { return }
         let tool = result?.activeTurnRowIDs.contains(id) == true
-        let automatic = tool || result?.activeTurnGroupIDs.contains(id) == true
+        let automatic = result?.activeTurnGroupIDs.contains(id) == true
         update(key) { s in
-            // A surfaced edit under a closed group has its details folded, too.
-            let blockClosed = blockID.map { s.collapsedInTurn.contains($0) } ?? false
-            if s.expandedIDs.contains(id) || (automatic && !blockClosed && !s.collapsedInTurn.contains(id)) {
+            if s.expandedIDs.contains(id) || (automatic && !s.collapsedInTurn.contains(id)) {
                 s.expandedIDs.remove(id)
                 s.expandedIDs.remove("keep:" + id)
                 if automatic { s.collapsedInTurn.insert(id) }
@@ -230,10 +230,18 @@ import YmuxProtocol
         return dirs
     }
 
-    func fullOutputCandidates(for items: [AgentFeedItem]) -> [String: String] {
+    func fullOutputCandidates(for items: [AgentFeedItem], tailTurns: Int? = nil) -> [String: String] {
         guard let host, !host.view.isRemote else { return [:] }
         var outputs: [String: String] = [:]
-        for item in items where item.outputTruncated == true && (item.outputFile ?? "").isEmpty {
+        // Match the builder's turn boundary without materializing a slice.
+        // Search spans the full history. Swift strings share immutable storage.
+        var remaining = tailTurns ?? Int.max
+        for item in items.reversed() {
+            if item.kind == .user {
+                remaining -= 1
+                if remaining == 0 { break }
+            }
+            guard item.outputTruncated == true, (item.outputFile ?? "").isEmpty else { continue }
             if let entry = host.fullToolOutputEntry(sessionID: sessionID, itemID: item.id), entry.isComplete {
                 outputs[item.id] = entry.text
             }

@@ -44,6 +44,21 @@ import YmuxProtocol
         return (response["success"] as? Bool == true, (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? Object ?? [:], text)
     }
 
+    func testInlineAppArtifactsMatchTheAvailableToolSchema() throws {
+        for revision in [Coordinator.appArtifactsToolRevision - 1, Coordinator.appArtifactsToolRevision] {
+            let lead = session(manager: true, goal: "G1", model: codex, revision: revision)
+            let guide = try Coordinator.guide(Coordinator.inlineAppTopic, for: lead)
+            XCTAssertEqual(string(guide["guide"]).contains("add_artifacts"), revision >= Coordinator.appArtifactsToolRevision)
+            XCTAssertEqual(Coordinator.instructions(for: lead).contains("with title and app"), revision >= Coordinator.appArtifactsToolRevision)
+        }
+        let update = try XCTUnwrap(Coordinator.tools.first { string($0["name"]) == "ymux_update_goal" })
+        let fields = object(object(update["inputSchema"])["properties"])
+        for name in ["add_artifacts", "artifacts"] {
+            let entry = object(object(fields[name])["items"])
+            XCTAssertEqual(string(object(object(entry["properties"])["app"])["type"]), "string")
+        }
+    }
+
     func testTheInlineAppSpecIsntInEveryTurn() {
         let roles = [session(manager: true, model: codex), session(manager: true, model: claude), session(manager: true, goal: "G1", model: claude),
                      session(manager: true, goal: "G1", model: codex), session(manager: true, model: claude) { $0.parentID = "front" }, quickChat(claude), quickChat(codex)]

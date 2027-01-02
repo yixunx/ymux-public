@@ -10,6 +10,12 @@ extension RemoteHost {
         return nil
     }
 
+    public func editAppArtifact(_ edit: HostAPI.AppArtifactEdit) async throws {
+        if let reason = artifactEditsUnavailable { throw YmuxError.message(reason) }
+        let result = try await client.editAppArtifact(edit)
+        await awaitArtifactEcho(edit.goalID, revision: result.goalRevision)
+    }
+
     public func setGoalArtifactPinned(_ goalID: String, artifactID: String, pinned: Bool, expectedRevision: Int) async throws {
         if let reason = artifactEditsUnavailable { throw YmuxError.message(reason) }
         let result = try await client.pinArtifact(.init(goalID: goalID, artifactID: artifactID, pinned: pinned, expectedRevision: expectedRevision))

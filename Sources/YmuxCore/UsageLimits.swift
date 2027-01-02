@@ -4,6 +4,43 @@ import YmuxProtocol
 import Combine
 #endif
 
+/// Stable identity across polls and reconnects. Only the Mac stores a selection.
+package struct UsageToolbarSelection: Codable, Equatable, Hashable, Sendable {
+    package let hostID: String?
+    package let provider: String
+    package let group: String?
+    package let label: String
+
+    package init(hostID: String? = nil, provider: String, group: String? = nil, label: String) {
+        self.hostID = hostID
+        self.provider = provider
+        self.group = group
+        self.label = label
+    }
+
+    package var stored: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(self) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    package static func read(_ stored: String?) -> Self? {
+        guard let stored, !stored.isEmpty,
+              let value = try? JSONDecoder().decode(Self.self, from: Data(stored.utf8)),
+              UsageMonitor.providers.contains(where: { $0.rawValue == value.provider }),
+              [value.hostID, value.group, value.label].compactMap({ $0 }).allSatisfy({
+                  !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              }) else { return nil }
+        return value
+    }
+
+    package func window(in provider: HostAPI.UsageLimits.Provider) -> HostAPI.UsageLimits.Window? {
+        guard provider.id == self.provider else { return nil }
+        return provider.windows.first { $0.group == group && $0.label == label }
+    }
+}
+
 /// Host-local, in memory. A failure changes the error, never the last successful sample.
 struct UsageMonitor {
     static let providers: [AgentProvider] = [.codex, .claude, .agy]

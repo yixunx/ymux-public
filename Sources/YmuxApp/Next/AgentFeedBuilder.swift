@@ -101,7 +101,8 @@ actor AgentFeedBuilder {
         if displayed != nil { displayed = nil }
     }
 
-    func request(for key: String, requestedAt: ContinuousClock.Instant = .now, build: @escaping Build) {
+    func request(for key: String, requestedAt: ContinuousClock.Instant = .now,
+                 discussion: DiscussionHandle? = nil, build: @escaping Build) {
         if session != key {
             cancel()
             session = key
@@ -120,6 +121,9 @@ actor AgentFeedBuilder {
                     // selection, including the time spent preparing that frame.
                     let deadline = requestedAt.advanced(by: .milliseconds(12))
                     if deadline > .now { try? await Task.sleep(until: deadline, clock: .continuous) }
+                    // A resized discussion needs a WebKit presentation after layout.
+                    // Give its reveal priority over mounting even a cached feed.
+                    await discussion?.waitForReveal()
                 }
                 guard !Task.isCancelled, self.generation == token else { return }
                 if let snapshot { self.displayed = snapshot }

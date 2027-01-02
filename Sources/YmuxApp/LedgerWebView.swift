@@ -342,6 +342,18 @@ struct LedgerWebView: NSViewRepresentable {
         var onLoaded: (() -> Void)?
         /// Counts `hide` calls, so only the latest page's load shows the view again.
         private var hidden = 0, hiddenShown = 0, showRequest = 0
+        private var revealWait: Task<Void, Never>?
+
+        /// The feed and discussion use the same main thread. On a goal switch
+        /// let the hidden discussion finish first, with a bound for covered windows.
+        func waitForReveal() async {
+            guard hiddenShown < hidden else { return }
+            if revealWait == nil {
+                revealWait = Task { try? await Task.sleep(for: .milliseconds(40)) }
+            }
+            await revealWait?.value
+        }
+
         var assets: URL?, scroll: Double = 0
         var incomingStart: String?
         var target: LedgerScrollTarget?, anchor: String?
@@ -453,7 +465,12 @@ struct LedgerWebView: NSViewRepresentable {
             if presented != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { finish() } }
             return true
         }
-        func hide(_ view: WKWebView) { hidden += 1; view.alphaValue = 0 }
+        func hide(_ view: WKWebView) {
+            revealWait?.cancel()
+            revealWait = nil
+            hidden += 1
+            view.alphaValue = 0
+        }
         /// Waits for the opening scroll and the native viewport to be painted together.
         /// SwiftUI may resize the view again when it lays out the new goal's panels and composer.
         func show(_ view: WKWebView, now: Bool = false, preparedSize: CGSize? = nil) {
@@ -465,6 +482,8 @@ struct LedgerWebView: NSViewRepresentable {
                       self.hiddenShown < generation, (view as? ReadOnlyWebView)?.isSpare != true else { return }
                 if !now, size != view.bounds.size { self.show(view); return }
                 self.hiddenShown = generation; view.alphaValue = 1; PerfMarks.mark("web.revealed")
+                self.revealWait?.cancel()
+                self.revealWait = nil
             }
             if now { reveal(); return }
             if let preparedSize {
@@ -912,6 +931,7 @@ final class LedgerStack: NSView {
 /// A window's goal discussion, for switching goals in two steps (#270): see `LedgerStack`.
 @MainActor final class DiscussionHandle {
     weak var stack: LedgerStack?
+    func waitForReveal() async { await stack?.currentBridge.waitForReveal() }
     func show(identity: String, thread: NextThreadHTML.Thread, entryCount: Int, assets: URL?, host: (any WorkspaceHost)? = nil, then: @escaping () -> Void) -> Bool {
         stack?.prepare(identity: identity, thread: thread, entryCount: entryCount, assets: assets, host: host, then: then) ?? false
     }

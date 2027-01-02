@@ -88,7 +88,7 @@ extension Goal {
 
 
     /// `requests`: what an app's `action` in `message` may name (`InlineAppFiles.prepare`).
-    func recordGoalLedgerUpdate(_ goal: inout Goal, previous: Goal?, message: String?, requests: [String]? = nil, now: Date) {
+    func recordGoalLedgerUpdate(_ goal: inout Goal, previous: Goal?, message: String?, requests: [String]? = nil, sharedApps: [String: String] = [:], now: Date) {
         let session = state.sessions.first { $0.id == goal.managerID }
         let author = session?.title ?? "Manager"
         let dropped = (previous?.humanActions ?? []).filter { !goal.humanActions.contains($0) }
@@ -102,7 +102,7 @@ extension Goal {
         let finished = goal.status == "done" && previous?.status != "done"
         if let message, !message.isEmpty {
             // Its apps' files are copied into the discussion's folder now (#356), on the host that owns the goal.
-            let message = InlineAppFiles.prepare(message, directory: goal.ledgerDirectory.map { URL(fileURLWithPath: $0) }, namespace: goal.id, requests: requests)
+            let message = InlineAppFiles.prepare(message, directory: goal.ledgerDirectory.map { URL(fileURLWithPath: $0) }, namespace: goal.id, requests: requests, sharedApps: sharedApps)
             let entry = Self.asking(GoalLedgerEntry(author: author, authorID: goal.managerID, kind: "message", body: message, actions: added, createdAt: now), goal, by: session)
             goal.ledgerEntries?.append(entry)
         } else if !added.isEmpty || finished || changedDescription {
@@ -160,9 +160,8 @@ extension Goal {
         guard (entry.revision ?? 0) == expectedRevision else { throw YmuxError.message("This comment changed. Reopen it before saving your edit.") }
         if let text, text == entry.body { return }
         // An agent's apps (#356): an edit keeps the copies its blocks still name; deleting removes them.
-        // Copies another live entry still names stay (none should: only ymux writes snapshots).
         let assets = goalLedgerURL(goalID)?.deletingLastPathComponent()
-        let others = Set((state.goals?[i].ledgerEntries ?? []).filter { $0.id != entryID && $0.deletedAt == nil }.flatMap { InlineApp.snapshots(in: $0.body) })
+        let others = retainedApps(goalID, excluding: entryID)
         let text = text.map { entry.authorID == "human" ? $0 : InlineAppFiles.reconcile(original: entry.body, edited: $0, directory: assets, keeping: others) }
         if text == nil, entry.authorID != "human" { InlineAppFiles.removeAll(in: entry.body, directory: assets, keeping: others) }
         let before = state.goals

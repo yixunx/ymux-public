@@ -295,9 +295,14 @@ public enum InlineApp {
         public var surface: Surface
         public var entryID: String
         public var index: Int
+        public var artifactID: String?
+        public init(goalID: String, artifactID: String) {
+            self.init(surface: .goal(goalID), entryID: "", index: 0)
+            self.artifactID = artifactID
+        }
         public init(surface: Surface, entryID: String, index: Int) { self.surface = surface; self.entryID = entryID; self.index = index }
         /// A stable string for the app, for views and the page.
-        public var key: String { surface.name + ":" + surface.goalID + ":" + entryID + ":" + String(index) }
+        public var key: String { surface.name + ":" + surface.goalID + ":" + (artifactID.map { "artifact:" + $0 } ?? (entryID + ":" + String(index))) }
     }
 }
 
@@ -315,9 +320,17 @@ extension HostAPI {
     /// "manager" or "quickChat"), the entry and the app's place in it.
     public struct AppRef: Codable, Sendable, Equatable {
         public var goalID: String; public var surface: String?; public var entryID: String; public var index: Int
-        public init(goalID: String, surface: String? = nil, entryID: String, index: Int) { self.goalID = goalID; self.surface = surface; self.entryID = entryID; self.index = index }
-        public init(_ ref: InlineApp.Ref) { self.init(goalID: ref.surface.goalID, surface: ref.surface.name, entryID: ref.entryID, index: ref.index) }
-        public var ref: InlineApp.Ref? { InlineApp.Surface(goalID: goalID, name: surface).map { InlineApp.Ref(surface: $0, entryID: entryID, index: index) } }
+        public var artifactID: String?
+        public init(goalID: String, surface: String? = nil, entryID: String = "", index: Int = 0, artifactID: String? = nil) { self.goalID = goalID; self.surface = surface; self.entryID = entryID; self.index = index; self.artifactID = artifactID }
+        public init(_ ref: InlineApp.Ref) { self.init(goalID: ref.surface.goalID, surface: ref.surface.name, entryID: ref.entryID, index: ref.index, artifactID: ref.artifactID) }
+        public var ref: InlineApp.Ref? {
+            guard let surface = InlineApp.Surface(goalID: goalID, name: surface) else { return nil }
+            if let artifactID {
+                guard case .goal = surface, !artifactID.isEmpty, entryID.isEmpty, index == 0 else { return nil }
+                return InlineApp.Ref(goalID: goalID, artifactID: artifactID)
+            }
+            return InlineApp.Ref(surface: surface, entryID: entryID, index: index)
+        }
     }
     /// `app.state`: the app's snapshot (read it with `goal.attachment` or `manager.attachment`)
     /// and its saved state, JSON text, or nil before the app saved any.
@@ -340,7 +353,8 @@ extension HostAPI {
         public init(app: AppRef, requestID: String) { self.app = app; self.requestID = requestID }
     }
     public struct AppReloaded: Codable, Sendable, Equatable {
-        public var revision: Int; public var entry: Entry
-        public init(revision: Int, entry: Entry) { self.revision = revision; self.entry = entry }
+        public var revision: Int; public var entry: Entry?
+        public var snapshot: String?
+        public init(revision: Int, entry: Entry?, snapshot: String? = nil) { self.revision = revision; self.entry = entry; self.snapshot = snapshot }
     }
 }

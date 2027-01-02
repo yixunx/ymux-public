@@ -20,7 +20,7 @@ struct GoalView: View {
     @State private var images: [PendingImage] = []
     @State private var imageError: String?
     @State private var discussionChoiceReplies: [String: String] = [:]
-    /// The Agents list, opened from the More menu (#397).
+    @State private var showingArtifacts = false
     @State private var showingAgents = false
     @FocusState private var composing: Bool
 
@@ -104,14 +104,20 @@ struct GoalView: View {
         .navigationTitle(goal?.title ?? "Goal")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { GoalBackgroundMenu(model: model, goalID: goalID) { showingAgents = true } }
-            // iOS 26 puts neighbouring items in one glass capsule; More's symbol and Mark as Done's
-            // words then looked like one button with a gap in the middle (#288). The HIG says to keep
-            // text-labelled actions apart with fixed space.
-            if GoalBackgroundMenu.shown(model, goalID), #available(iOS 26, *) {
-                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { showingArtifacts = true } label: {
+                    GoalBarIcon(symbol: "paperclip", dot: model.details[goalID]?.artifacts.contains { $0.finishedAt == nil } == true ? .accentColor : nil)
+                }.accessibilityLabel("Artifacts").accessibilityIdentifier("goalArtifacts")
+                if GoalBackgroundMenu.hasAgents(model, goalID), let agents = goal?.agents {
+                    Button { showingAgents = true } label: {
+                        GoalBarIcon(symbol: "person.2", dot: GoalBarIcon.agentDot(agents))
+                    }.accessibilityLabel("Agents").accessibilityValue(AgentList.summary(agents)).accessibilityIdentifier("goalAgents")
+                }
+                GoalBackgroundMenu(model: model, goalID: goalID)
             }
-            ToolbarItem(placement: .topBarTrailing) { GoalStatusButton(model: model, goalID: goalID) }
+        }
+        .navigationDestination(isPresented: $showingArtifacts) {
+            ArtifactsView(model: model, goalID: goalID, returnToGoal: { showingArtifacts = false })
         }
         .navigationDestination(isPresented: $showingAgents) { AgentsView(model: model, goalID: goalID) }
         .task(id: model.connection == .connected) { await model.open(goalID) }
@@ -242,7 +248,7 @@ struct GoalView: View {
         .background(.bar)
         // As on the Mac (#228): an empty reply box answers the goal's first open request.
         // An inline app's Put in Reply Box (#356).
-        .onChange(of: model.composerInsert?.id) { _, _ in
+        .onChange(of: model.composerInsert?.id, initial: true) { _, _ in
             guard let insert = model.composerInsert, insert.target == goalID else { return }
             draft += (draft.isEmpty ? "" : "\n\n") + insert.text
             model.composerInsert = nil
@@ -478,6 +484,26 @@ extension HostClient.Command {
         case .replyToAction(var p): p.text = text; return .replyToAction(p)
         case .messageManager(var p): p.text = text; return .messageManager(p)
         default: return self
+        }
+    }
+}
+
+struct GoalBarIcon: View {
+    let symbol: String
+    let dot: Color?
+
+    static func agentDot(_ agents: [HostAPI.AgentStatus]) -> Color? {
+        if agents.contains(where: { $0.phase == "needsYou" }) { return .orange }
+        return agents.contains(where: { $0.phase == "running" }) ? .green : nil
+    }
+
+    var body: some View {
+        Image(systemName: symbol).overlay(alignment: .topTrailing) {
+            if let dot {
+                Circle().fill(dot).frame(width: 7, height: 7)
+                    .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 1))
+                    .offset(x: 4, y: -2).accessibilityHidden(true)
+            }
         }
     }
 }

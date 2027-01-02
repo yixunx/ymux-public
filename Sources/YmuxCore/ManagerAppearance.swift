@@ -3,6 +3,7 @@ import Foundation
 /// Only the Mac app installs these hooks. UI and manager share the same preference
 /// keys and the same live effects (terminal colors, Dock icon and key bindings).
 @MainActor package struct MacAppearance {
+    nonisolated package static let usageToolbar = "nextUsageToolbarSelection"
     nonisolated package static let grouping = "nextSidebarGrouping"
     nonisolated package static let snoozed = "nextShowSnoozed", done = "nextShowDone"
     nonisolated package static let background = "nextShowBackground", closedRuns = "nextShowClosedRuns"
@@ -44,6 +45,10 @@ import Foundation
         return result
     }
 
+    func setUsageToolbar(_ selection: UsageToolbarSelection?) {
+        defaults.set(selection?.stored ?? "", forKey: Self.usageToolbar)
+    }
+
     func values(_ settings: Settings) -> Object {
         var result: Object = [
             "theme": settings.workspaceTheme.id,
@@ -53,6 +58,11 @@ import Foundation
             "discussion_max_width": settings.discussionWidth, "review_side_by_side": settings.reviewsSideBySide,
             "sidebar_grouping": defaults.string(forKey: Self.grouping) ?? "status"
         ]
+        if let pin = UsageToolbarSelection.read(defaults.string(forKey: Self.usageToolbar)) {
+            var fields: Object = ["host_id": pin.hostID ?? "local", "provider": pin.provider, "label": pin.label]
+            fields["group"] = pin.group
+            result["usage_toolbar_limit"] = fields
+        } else { result["usage_toolbar_limit"] = NSNull() }
         for (key, preference) in Self.visibility { result[key] = defaults.bool(forKey: preference) }
         return result
     }

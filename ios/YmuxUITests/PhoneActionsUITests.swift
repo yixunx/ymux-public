@@ -42,12 +42,11 @@ final class PhoneActionsUITests: FixtureUITestCase {
         XCTAssertTrue(connected())
         XCTAssertEqual(call("/status", ["title": "Sort the reading list"]), "active")
         open("Sort the reading list")
-        let markDone = app.buttons["markGoalDone"]
+        let markDone = goalMenu("markGoalDone")
         XCTAssertTrue(markDone.waitForExistence(timeout: 10))
         shot("b01_goal_mark_done")
         markDone.tap()
         until { self.call("/status", ["title": "Sort the reading list"]) == "done" }
-        XCTAssertTrue(app.buttons["reopenGoal"].waitForExistence(timeout: 10), "the button becomes Reopen, as on the Mac")
         XCTAssertTrue(app.staticTexts["Marked the goal complete."].waitForExistence(timeout: 10), "the discussion says so")
         shot("b02_goal_done")
 
@@ -62,17 +61,15 @@ final class PhoneActionsUITests: FixtureUITestCase {
         if Self.shots { app.swipeUp(); shot("b04_home_done_open") }
 
         open("Sort the reading list")
-        XCTAssertTrue(app.buttons["reopenGoal"].waitForExistence(timeout: 10))
-        app.buttons["reopenGoal"].tap()
+        goalMenu("reopenGoal").tap()
         until { self.call("/status", ["title": "Sort the reading list"]) == "active" }
-        XCTAssertTrue(app.buttons["markGoalDone"].waitForExistence(timeout: 10))
+        XCTAssertTrue(goalMenu("markGoalDone").isEnabled)
     }
 
     func testMarkDoneIsRefusedWithTheMacsReason() throws {
         XCTAssertTrue(connected())
         open("Move house")
-        XCTAssertTrue(app.buttons["markGoalDone"].waitForExistence(timeout: 10))
-        app.buttons["markGoalDone"].tap()
+        goalMenu("markGoalDone").tap()
         let refused = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "unfinished subgoals")).firstMatch
         XCTAssertTrue(refused.waitForExistence(timeout: 15), "the Mac's reason shows")
         XCTAssertEqual(call("/status", ["title": "Move house"]), "active")

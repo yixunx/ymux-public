@@ -59,6 +59,7 @@ public enum HostAPI {
         /// Triggers and their approval (feature `triggers`, HostTriggers.swift).
         case triggerList = "trigger.list", triggerDecide = "trigger.decide", triggerRunOnce = "trigger.runOnce"
         // Version 2.
+        case goalEditAppArtifact = "goal.editAppArtifact"
         case goalPinArtifact = "goal.pinArtifact", goalRemoveArtifact = "goal.removeArtifact", goalUndoArtifactRemoval = "goal.undoArtifactRemoval"
         case workspaceGet = "workspace.get", attentionAnswer = "attention.answer", goalSetStarred = "goal.setStarred"
         /// An agent's terminal (feature `terminals`, HostTerminal.swift).
@@ -96,7 +97,7 @@ public enum HostAPI {
             case .reviewSource, .reviewPullRequest, .reviewMedia, .reviewComment, .reviewReply, .reviewSendKept, .reviewRequestUpdate, .reviewSet, .reviewEdit, .reviewReorder: 2
             case .reviewPostPlan, .reviewPost, .reviewProofread, .reviewPresence: 2
             case .settingsSetUsageLimits, .settingsSetModels, .settingsSetFreshLeadThreshold, .terminalSetAppearance: 2
-            case .goalPinArtifact, .goalRemoveArtifact, .goalUndoArtifactRemoval: 2
+            case .goalEditAppArtifact, .goalPinArtifact, .goalRemoveArtifact, .goalUndoArtifactRemoval: 2
             case .movePreflight, .moveProbe, .moveBegin, .moveStatus, .moveDecide, .moveRead, .moveCommit, .moveOffer, .moveWrite, .moveImport, .moveActivate, .moveCancel: 2
             case .localTaskList, .localTaskClaim, .localTaskComplete, .localTaskDecline, .localTaskCancel: 2
             case .goalAllowDeniedCall: 2
@@ -204,6 +205,8 @@ public enum HostAPI {
         case artifactsFinished = "artifacts.finished"
         /// Pin dates on artifacts and protocol 2's pin, remove and undo methods (#374).
         case artifactsEdit = "artifacts.edit"
+        /// Goal-scoped app references, snapshots and protocol 2 metadata edits.
+        case artifactsApps = "artifacts.apps"
         /// Fresh leads at idle (#314): `goal.setFreshLead`, `freshLead`/`freshLeadThreshold` on
         /// workspace goals, and `contextTokens`/`replacedReason` on workspace sessions.
         case goalFreshLead = "goal.freshLead"
@@ -493,7 +496,15 @@ public enum HostAPI {
         /// When the entry was marked finished (#316, feature `artifacts.finished`); nil while current.
         public var finishedAt: Date?
         public var pinnedAt: Date?
-        public init(title: String, url: String, finishedAt: Date? = nil, pinnedAt: Date? = nil) { self.title = title; self.url = url; self.finishedAt = finishedAt; self.pinnedAt = pinnedAt }
+        public var detail: String?
+        public var worktree: String?
+        public var appSnapshot: String?
+        public var appSource: String?
+        public init(title: String, url: String, finishedAt: Date? = nil, pinnedAt: Date? = nil, detail: String? = nil,
+                    worktree: String? = nil, appSnapshot: String? = nil, appSource: String? = nil) {
+            self.title = title; self.url = url; self.finishedAt = finishedAt; self.pinnedAt = pinnedAt
+            self.detail = detail; self.worktree = worktree; self.appSnapshot = appSnapshot; self.appSource = appSource
+        }
     }
     public struct SessionSummary: Codable, Sendable, Equatable {
         public var id: String; public var title: String; public var isLead: Bool; public var provider: String; public var model: String?

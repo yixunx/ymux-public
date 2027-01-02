@@ -12,9 +12,9 @@ extension HostClient {
     }
     /// Reloads the app's source on the host and puts the changed entry in the cache, so the
     /// discussion shows the new snapshot (the goal manager's discussion has no event for it).
-    @discardableResult public func reloadApp(_ app: HostAPI.AppRef) async throws -> HostAPI.Entry {
+    @discardableResult public func reloadApp(_ app: HostAPI.AppRef) async throws -> HostAPI.Entry? {
         let result: HostAPI.AppReloaded = try await call(.appReload, HostAPI.AppReload(app: app, requestID: UUID().uuidString), expecting: 1024 * 1024)
-        replaceCachedEntry(result.entry, goalID: app.goalID)
+        if let entry = result.entry { replaceCachedEntry(entry, goalID: app.goalID) }
         return result.entry
     }
 }

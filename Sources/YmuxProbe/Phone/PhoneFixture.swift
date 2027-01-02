@@ -133,7 +133,7 @@ extension Probe {
                     // #356: the lead of the goal titled `goal` (or the first) posts the archive-review app.
                     guard let goal = c.state.goals?.first(where: { goal in query["goal"].map { goal.title == $0 } ?? (goal.id == first.id) }) else { return "no goal" }
                     // With `request` (#484), the app answers that new request.
-                    return (try? phoneFixturePostApp(c, goal: goal, request: query["request"])) ?? "failed"
+                    return (try? phoneFixturePostApp(c, goal: goal, request: query["request"], artifacts: query["artifacts"] == "1")) ?? "failed"
                 case "/requests": return phoneFixtureRequests(c, goalTitle: query["goal"] ?? "")
                 case "/app-state":
                     // #356: the state the app saved on this Mac, and how many replies carry an app's result.

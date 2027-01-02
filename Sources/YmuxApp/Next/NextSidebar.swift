@@ -46,6 +46,8 @@ struct NextSidebar: View, Equatable {
     @AppStorage(MacAppearance.closedRuns) private var showClosedRuns = false
     @State private var doneLimit = 25
     @State private var closedLimit = 25
+    @State private var usage = SidebarUsage()
+    @State private var compactToolbar = true
     @State private var drag = GoalSidebarDrag()
     @State private var reviewDrag = ReviewDrag()
     /// Remote hosts' goals share the sections with this Mac's (#274); only adding or removing a host redraws this.
@@ -64,20 +66,28 @@ struct NextSidebar: View, Equatable {
                     GoalDropRegion(drag: drag, model: local, goalID: "", visibleIDs: [], allowsUngroup: true, sidebarBlank: true)
                 }
             }
-            // The sidebar's own toolbar items, at the top right of the sidebar (#290): the remote
-            // hosts' connection while Settings has any, then the grouping, which stays in place.
+            .onReceive(SidebarUsage.changes(local: model as? Coordinator, remotes: remotes.hosts)) { usage.update($0) }
+            .onGeometryChange(for: Bool.self) { $0.size.width < 272 } action: { compactToolbar = $0 }
+            // Optional items come and go to the left of grouping, which stays in place (#290).
             .toolbar {
                 // After the system's sidebar toggle, pushed to the sidebar's trailing edge.
                 if sidebarShown {
                     if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
-                    ToolbarItemGroup {
-                        if !remotes.hosts.isEmpty { RemoteHostsButton(hosts: remotes.hosts) }
-                        SidebarGroupingMenu(grouping: $grouping)
+                    if usage.visible && compactToolbar {
+                        // At 220 pt the traffic lights and sidebar toggle leave 91 pt. Share the
+                        // item padding so even 100%, the cloud and grouping fit without overflow.
+                        ToolbarItem {
+                            HStack(spacing: 3) { toolbarButtons }
+                                .buttonStyle(.plain).menuStyle(.borderlessButton)
+                                .labelStyle(.iconOnly).controlSize(.small)
+                                .frame(maxWidth: 86, alignment: .trailing).fixedSize()
+                        }
+                    } else {
+                        ToolbarItemGroup { toolbarButtons }
                     }
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if let local = model as? Coordinator { UsageFooter(model: local, hosts: remotes.hosts) }
                 if model.projection.agentsOff {
                     Text("Snapshot · agents off").font(.caption).foregroundStyle(theme.secondaryTextColor)
                         .help("A copy of your goals for trying this interface. Nothing here reaches your agents or your vault.")
@@ -85,6 +95,12 @@ struct NextSidebar: View, Equatable {
                 }
             }
             .modifier(SidebarSheetHosts(model: model))
+    }
+
+    @ViewBuilder private var toolbarButtons: some View {
+        if usage.visible { UsageToolbarButton(usage: usage, compact: compactToolbar) }
+        if !remotes.hosts.isEmpty { RemoteHostsButton(hosts: remotes.hosts) }
+        SidebarGroupingMenu(grouping: $grouping)
     }
 
     /// Shows or hides a section; collapsed ones are remembered across launches.

@@ -350,6 +350,139 @@ import YmuxProtocol
         return client
     }
 
+    @discardableResult private func updateArtifacts(_ s: Setup, _ changes: Object) throws -> Goal {
+        let base: Object = ["goal_id": s.goalID, "expected_revision": try XCTUnwrap(s.c.view.goal(s.goalID)?.revision)]
+        return try s.c.updateGoal(managerID: s.owner, args: base.merging(changes) { $1 })
+    }
+
+    func testArtifactSharesStateWithDiscussionThroughHostAndSurvivesDeletion() async throws {
+        let s = try fixture(), path = try app(s, "cards.htm").path
+        let item = ["app": path, "title": "Cards", "description": "Daily"]
+        let goal = try updateArtifacts(s, ["add_artifacts": [item], "ledger_message": block(path), "pin_artifacts": [path]])
+        let entry = try XCTUnwrap(goal.ledgerEntries?.last)
+        let snapshot = try XCTUnwrap(blocks(entry).first?.snapshot)
+        let first = try XCTUnwrap(goal.artifacts?.first)
+        XCTAssertEqual(first.appSnapshot, snapshot)
+        XCTAssertEqual(first.summaryInfo["app"] as? String, path)
+        XCTAssertEqual(first.info["snapshot"] as? String, snapshot)
+        XCTAssertEqual(first.kind, .app)
+        XCTAssertNil(first.destination)
+        let ref = HostAPI.AppRef(goalID: goal.id, artifactID: first.id)
+        let discussion = HostAPI.AppRef(goalID: goal.id, entryID: entry.id, index: 0)
+        let service = HostService(model: s.c, hostName: "test", ymuxVersion: "1")
+        let client = try await connected(service)
+        try await client.watch(goal.id)
+        let detail = await client.snapshot().details[goal.id]?.artifacts.first
+        XCTAssertEqual(detail?.appSource, path)
+        XCTAssertEqual(detail?.appSnapshot, snapshot)
+        XCTAssertEqual(detail?.detail, "Daily")
+        try await client.setAppState(ref, snapshot: snapshot, state: "1")
+        let saved = try await client.appState(discussion)
+        XCTAssertEqual(saved.state, "1")
+        try await client.setAppState(discussion, snapshot: snapshot, state: "2")
+        let finished = try updateArtifacts(s, ["finish_artifacts": [snapshot]])
+        let current = try updateArtifacts(s, ["add_artifacts": [item], "ledger_message": block(path)])
+        let second = try XCTUnwrap(current.artifacts?.first)
+        XCTAssertEqual(second.id, first.id); XCTAssertEqual(second.pinnedAt, first.pinnedAt)
+        XCTAssertEqual(second.addedAt, first.addedAt); XCTAssertEqual(second.finishedAt, finished.artifacts?.first?.finishedAt)
+        XCTAssertEqual(second.appSnapshot, snapshot)
+        XCTAssertEqual(blocks(current.ledgerEntries!.last!).first?.snapshot, snapshot)
+        try s.c.deleteGoalLedgerComment(goal.id, entryID: entry.id, expectedRevision: 0)
+        try s.c.editGoalLedgerComment(goal.id, entryID: current.ledgerEntries!.last!.id, text: "Removed", expectedRevision: 0)
+        let after = try await client.appState(ref)
+        XCTAssertEqual(after.state, "2")
+        let data = try await client.attachment(goalID: goal.id, path: snapshot)
+        XCTAssertEqual(data, try Data(contentsOf: URL(fileURLWithPath: path)))
+        _ = try await client.reloadApp(ref)
+        let fresh = try await client.appState(ref)
+        XCTAssertNotEqual(fresh.snapshot, snapshot); XCTAssertNil(fresh.state)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: assets(s).appendingPathComponent(snapshot).path))
+        try updateArtifacts(s, ["remove_artifacts": [first.id]])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: assets(s).appendingPathComponent(fresh.snapshot).path))
+        do { _ = try await client.appState(ref); XCTFail() } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "not_found") }
+        do { _ = try await client.attachment(goalID: goal.id, path: fresh.snapshot); XCTFail() } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "not_found") }
+    }
+
+    func testArtifactUpsertAndUndoRespectAllReferences() async throws {
+        let s = try fixture(), path = try app(s).path
+        let entry = try post(s, block(path))
+        let snapshot = try XCTUnwrap(blocks(entry).first?.snapshot)
+        func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: assets(s).appendingPathComponent(name).path) }
+        let first = try updateArtifacts(s, ["artifacts": [["title": "App", "app": snapshot]]])
+        let item = try XCTUnwrap(first.artifacts?.first)
+        XCTAssertEqual(item.appSnapshot, snapshot); XCTAssertEqual(item.appSource, path)
+        let same = try updateArtifacts(s, ["add_artifacts": [["title": "New", "app": path]]])
+        XCTAssertEqual(same.artifacts?.first?.appSnapshot, snapshot)
+        try updateArtifacts(s, ["remove_artifacts": [path]])
+        XCTAssertTrue(exists(snapshot))
+        let linked = try updateArtifacts(s, ["add_artifacts": [["title": "App", "app": path]]])
+        let id = try XCTUnwrap(linked.artifacts?.first?.id)
+        let token = try s.c.removeGoalArtifact(s.goalID, artifactID: id, expectedRevision: linked.revision)
+        try s.c.deleteGoalLedgerComment(s.goalID, entryID: entry.id, expectedRevision: 0)
+        XCTAssertTrue(exists(snapshot))
+        try s.c.undoGoalArtifactRemoval(s.goalID, token: token)
+        _ = try app(s, html: "changed")
+        let updated = try updateArtifacts(s, ["add_artifacts": [["title": "App", "app": path]]])
+        let changed = try XCTUnwrap(updated.artifacts?.first)
+        XCTAssertEqual(changed.id, id); XCTAssertEqual(changed.addedAt, linked.artifacts?.first?.addedAt)
+        XCTAssertNotEqual(changed.appSnapshot, snapshot); XCTAssertFalse(exists(snapshot))
+        let now = Date()
+        let expiry = try s.c.removeGoalArtifact(s.goalID, artifactID: id, expectedRevision: updated.revision, now: now)
+        XCTAssertThrowsError(try s.c.undoGoalArtifactRemoval(s.goalID, token: expiry, now: now.addingTimeInterval(31)))
+        XCTAssertFalse(exists(try XCTUnwrap(changed.appSnapshot)))
+    }
+
+    func testAppArtifactValidationAndFailedUpdateRollback() async throws {
+        let s = try fixture(), path = try app(s).path
+        let symlink = s.root.appendingPathComponent("link.html")
+        try FileManager.default.createSymbolicLink(atPath: symlink.path, withDestinationPath: path)
+        let bad = ["relative.html", symlink.path, try app(s, "empty.html", html: "").path, try app(s, "file.txt").path,
+                   "assets/\(UUID().uuidString)/\(UUID().uuidString)/app.html", s.root.path]
+        for name in bad { XCTAssertThrowsError(try updateArtifacts(s, ["add_artifacts": [["title": "Bad", "app": name]]])) }
+        let valid = ["title": "App", "app": path]
+        XCTAssertThrowsError(try updateArtifacts(s, ["artifacts": [["title": "Bad", "app": path, "url": "https://example.com"]]]))
+        XCTAssertThrowsError(try updateArtifacts(s, ["artifacts": [valid, valid]]))
+        XCTAssertThrowsError(try updateArtifacts(s, ["artifacts": [valid], "pin_artifacts": [path], "unpin_artifacts": [path]]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: assets(s).appendingPathComponent("assets/" + s.goalID).path))
+        XCTAssertTrue(s.c.view.goal(s.goalID)?.artifacts?.isEmpty ?? true)
+    }
+
+    func testRemoteArtifactSnapshotAndReloadRefreshBothViews() async throws {
+        let s = try fixture(), path = try app(s).path
+        let saved = try updateArtifacts(s, ["ledger_message": block(path), "add_artifacts": [["title": "App", "app": path]]])
+        let item = try XCTUnwrap(saved.artifacts?.first)
+        let snapshot = try XCTUnwrap(item.appSnapshot)
+        let link = Link(), service = HostService(model: s.c, hostName: "coder", ymuxVersion: "9.9.9")
+        let host = RemoteHost(config: RemoteHostConfig(id: "apps-host", name: "Coder", command: "x"), cacheDirectory: s.root.appendingPathComponent("mac-cache"),
+                              baseSettings: { Settings() }, connector: link.connector(service))
+        host.start(); defer { host.stop() }
+        await eventually("workspace") { host.view.goal(s.goalID)?.artifacts?.first?.appSnapshot == snapshot }
+        try await host.editAppArtifact(.init(goalID: s.goalID, artifactID: item.id, expectedRevision: saved.revision, title: "Cards", detail: "Daily"))
+        XCTAssertEqual(host.view.goal(s.goalID)?.artifacts?.first?.title, "Cards")
+        let revision = try XCTUnwrap(host.view.goal(s.goalID)?.revision)
+        try await host.editAppArtifact(.init(goalID: s.goalID, artifactID: item.id, expectedRevision: revision, finished: true))
+        XCTAssertTrue(host.view.goal(s.goalID)?.artifacts?.first?.isFinished == true)
+        do {
+            try await host.editAppArtifact(.init(goalID: s.goalID, artifactID: item.id, expectedRevision: revision, finished: false))
+            XCTFail("Accepted stale revision")
+        } catch {}
+        let ref = InlineApp.Ref(goalID: s.goalID, artifactID: item.id)
+        let html = try await host.inlineAppSnapshot(ref, snapshot: snapshot)
+        XCTAssertEqual(html, try Data(contentsOf: URL(fileURLWithPath: path)))
+        try await host.setInlineAppState(ref, snapshot: snapshot, state: "true")
+        let discussion = InlineApp.Ref(surface: .goal(s.goalID), entryID: saved.ledgerEntries!.last!.id, index: 0)
+        XCTAssertEqual(try s.c.inlineAppStateNow(discussion), "true")
+        try await host.reloadInlineApp(ref)
+        let fresh = try XCTUnwrap(s.c.view.goal(s.goalID)?.artifacts?.first?.appSnapshot)
+        XCTAssertNotEqual(fresh, snapshot)
+        await eventually("both references reloaded") {
+            host.view.goal(s.goalID)?.artifacts?.first?.appSnapshot == fresh &&
+                host.view.goalLedger(s.goalID).contains { InlineApp.snapshots(in: $0.body).contains(fresh) }
+        }
+        XCTAssertNil(try s.c.inlineAppStateNow(discussion))
+        XCTAssertThrowsError(try s.c.setInlineAppStateNow(ref, snapshot: snapshot, state: "1"))
+    }
+
     func testTheHostAPIServesTheSnapshotAndState() async throws {
         let s = try fixture()
         let entry = try post(s, block(try app(s).path))
@@ -369,7 +502,8 @@ import YmuxProtocol
         do { try await client.setAppState(ref, snapshot: snapshot, state: "{oops"); XCTFail() } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "bad_request") }
         do { _ = try await client.appState(HostAPI.AppRef(goalID: s.goalID, entryID: entry.id, index: 3)); XCTFail() } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "not_found") }
         do { _ = try await client.appState(HostAPI.AppRef(goalID: "", surface: "quickChat", entryID: entry.id, index: 0)); XCTFail() } catch let failure as HostAPI.Failure { XCTAssertEqual(failure.code, "not_found") }
-        let reloaded = try await client.reloadApp(ref)
+        let response = try await client.reloadApp(ref)
+        let reloaded = try XCTUnwrap(response)
         XCTAssertNotEqual(InlineApp.snapshots(in: reloaded.markdown).first, snapshot)
         let state = try await client.appState(ref).state
         XCTAssertNil(state)

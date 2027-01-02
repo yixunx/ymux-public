@@ -98,6 +98,7 @@ private struct AgentSessionFeedContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.agentComposerFill) private var composerFill
 
+    @Environment(\.workspaceWindow) private var workspace
     @StateObject private var renderer = AgentFeedRenderer()
     @Environment(\.workspaceKeyboard) private var keyboard
     @State private var inspection = InspectionNavigation()
@@ -205,8 +206,9 @@ private struct AgentSessionFeedContent: View {
         let directories = router.attachmentDirectories(for: session)
         // Only truncated local inline output can offer "Open full output".
         // Get the immutable strings here, and validate their lengths off-main.
-        let outputs = router.fullOutputCandidates(for: items)
-        renderer.request(for: request.session, requestedAt: requestedAt) {
+        let tailTurns = request.key.filterQuery.isEmpty ? request.key.visibleTurns : nil
+        let outputs = router.fullOutputCandidates(for: items, tailTurns: tailTurns)
+        renderer.request(for: request.session, requestedAt: requestedAt, discussion: workspace?.commands.discussion) {
             try await builder.build(key: request.key, items: items, directories: directories, fullOutputs: outputs)
         }
     }
@@ -409,7 +411,7 @@ private struct AgentSessionFeedContent: View {
         let isWaitingApproval = !pendingRequests.isEmpty
 
         return ZStack(alignment: .bottom) {
-            ScrollView {
+            FeedTimelineScroll(controller: scrollController, jump: jump, restore: store.scrollAnchor(for: sessionKey)?.row) {
                 VStack(alignment: .leading, spacing: 0) {
                     if hasMoreOlder {
                         Button {
@@ -467,9 +469,9 @@ private struct AgentSessionFeedContent: View {
                                             isWaitingForApproval: isWaitingApproval && turn.isActiveTurn,
                                             reduceMotion: isReduceMotion,
                                             router: router,
-                                            onToggle: { [blockID = block.id] toggleID in
+                                            onToggle: { toggleID in
                                                 store.toggleExpanded(toggleID, for: sessionKey,
-                                                                     in: renderer.snapshot(for: sessionKey)?.result, blockID: blockID)
+                                                                     in: renderer.snapshot(for: sessionKey)?.result)
                                                 scrollController.noteContentMayChange()
                                             },
                                             onRevealCollapsedHeader: { headerView in
@@ -1395,32 +1397,42 @@ private struct FeedWorkGroupView: View {
             .accessibilityIdentifier("feed-group-\(group.id)")
 
             if !visibleRows.isEmpty {
-                VStack(alignment: .leading, spacing: 1) {
+                // Only the children are lazy. The header anchor and continuous
+                // rail stay mounted even when neither end is on screen. Each
+                // item (including its optional date) is one lazy layout child.
+                LazyVStack(alignment: .leading, spacing: 1) {
                     ForEach(visibleRows) { row in
-                        if let header = stamp.rows[row.id]?.header {
-                            Text(verbatim: header)
-                                .font(.system(size: max(10, fontSize - 3)).monospacedDigit())
-                                .foregroundStyle(theme.secondaryTextColor)
-                                .frame(maxWidth: .infinity, alignment: .trailing)
+                        VStack(alignment: .leading, spacing: 1) {
+                            if let header = stamp.rows[row.id]?.header {
+                                Text(verbatim: header)
+                                    .font(.system(size: max(10, fontSize - 3)).monospacedDigit())
+                                    .foregroundStyle(theme.secondaryTextColor)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                            FeedWorkRowView(
+                                row: row, stamp: stamp.rows[row.id] ?? FeedStamp(),
+                                split: isGroupOpen ? metrics.split[row.id] : nil,
+                                jump: destination?.id == row.id ? destination : nil,
+                                fontSize: fontSize,
+                                theme: theme,
+                                highlightQuery: highlightQuery,
+                                isExpanded: expandedIDs.contains(row.id) || (isGroupOpen && autoExpandedRowIDs.contains(row.id)),
+                                showAllOutputLines: expandedIDs.contains("all:" + row.id),
+                                showAllArgLines: expandedIDs.contains("args:" + row.id),
+                                isWaitingForApproval: isWaitingForApproval,
+                                reduceMotion: reduceMotion,
+                                router: router,
+                                onToggleRow: { [onToggle, id = row.id] in onToggle(id) },
+                                onToggleAllLines: { [onToggle, id = row.id] in onToggle("all:" + id) },
+                                onToggleAllArgLines: { [onToggle, id = row.id] in onToggle("args:" + id) }
+                            )
+                            .equatable()
                         }
-                        FeedWorkRowView(
-                            row: row, stamp: stamp.rows[row.id] ?? FeedStamp(),
-                            split: isGroupOpen ? metrics.split[row.id] : nil,
-                            jump: destination?.id == row.id ? destination : nil,
-                            fontSize: fontSize,
-                            theme: theme,
-                            highlightQuery: highlightQuery,
-                            isExpanded: expandedIDs.contains(row.id) || (isGroupOpen && autoExpandedRowIDs.contains(row.id)),
-                            showAllOutputLines: expandedIDs.contains("all:" + row.id),
-                            showAllArgLines: expandedIDs.contains("args:" + row.id),
-                            isWaitingForApproval: isWaitingForApproval,
-                            reduceMotion: reduceMotion,
-                            router: router,
-                            onToggleRow: { [onToggle, id = row.id] in onToggle(id) },
-                            onToggleAllLines: { [onToggle, id = row.id] in onToggle("all:" + id) },
-                            onToggleAllArgLines: { [onToggle, id = row.id] in onToggle("args:" + id) }
-                        )
-                        .equatable()
+                        .background {
+                            GeometryReader { geo in
+                                Color.clear.preference(key: FeedRowFrames.self, value: [row.id: geo.frame(in: .scrollView)])
+                            }
+                        }
                     }
                 }
                 .padding(.leading, indent)
@@ -1609,19 +1621,23 @@ struct FeedTimestampColumn: View {
     let theme: WorkspaceTheme
 
     var body: some View {
-        Text(verbatim: "00:00:00")
-            .hidden()
-            .overlay(alignment: .trailing) {
-                Text(verbatim: stamp.short)
-                    .foregroundStyle(theme.secondaryTextColor)
-                    .fixedSize()
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(stamp.full ?? "Time not recorded")
-                    .help(stamp.full ?? "Time not recorded")
-            }
-            .font(.system(size: max(10, fontSize - 3)).monospacedDigit())
+        let clock = Text(verbatim: stamp.short)
+            .foregroundStyle(theme.secondaryTextColor)
             .fixedSize()
-            .layoutPriority(2)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(stamp.full ?? "Time not recorded")
+            .help(stamp.full ?? "Time not recorded")
+        Group {
+            if stamp.full != nil {
+                // Known clocks already have eight monospaced characters.
+                clock
+            } else {
+                Text(verbatim: "00:00:00").hidden().overlay(alignment: .trailing) { clock }
+            }
+        }
+        .font(.system(size: max(10, fontSize - 3)).monospacedDigit())
+        .fixedSize()
+        .layoutPriority(2)
     }
 }
 
@@ -2276,20 +2292,17 @@ private struct FeedLineDiffView: View {
                             case .context: return theme.mutedTextColor
                             }
                         }()
-                        HStack(spacing: 0) {
-                            Text(verbatim: line.prefix + " ")
-                                .foregroundStyle(prefixColor)
-                            FeedHighlightText.text(line.text, query: highlightQuery, highlightColor: highlightColor)
-                                .foregroundStyle(fg)
-                            Spacer(minLength: 0)
-                        }
-                        .font(.system(size: fontSize, design: .monospaced))
-                        .lineSpacing(max(2, fontSize * 0.25))
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(bg)
+                        let prefix = Text(verbatim: line.prefix + " ").foregroundStyle(prefixColor)
+                        let content = FeedHighlightText.text(line.text, query: highlightQuery, highlightColor: highlightColor)
+                            .foregroundStyle(fg)
+                        Text("\(prefix)\(content)")
+                            .font(.system(size: fontSize, design: .monospaced))
+                            .lineSpacing(max(2, fontSize * 0.25))
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(bg)
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)

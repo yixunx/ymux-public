@@ -1,4 +1,5 @@
 import XCTest
+import YmuxProtocol
 @testable import YmuxCore
 
 @MainActor final class ManagerAppActionTests: XCTestCase {
@@ -67,7 +68,7 @@ import XCTest
                                "archive_session", "unarchive_session", "restart_goal_lead", "set_session_pinned",
                                "get_app_settings", "set_provider_default_view", "set_default_model", "set_model_allowed",
                                "refresh_model_capabilities", "set_app_preference", "close_goal", "reopen_goal",
-                               "snooze_goal", "unsnooze_goal", "set_goal_background", "refresh_usage_limits",
+                               "snooze_goal", "unsnooze_goal", "set_goal_background", "refresh_usage_limits", "set_usage_toolbar_limit",
                                "set_appearance", "list_shortcuts", "set_shortcut", "list_goal_groups", "create_goal_group",
                                "rename_goal_group", "move_goal_group", "delete_goal_group", "set_goal_group",
                                "mark_session_read", "refresh_session", "reload_session_feed", "list_conversations",
@@ -79,6 +80,7 @@ import XCTest
             XCTAssertEqual(Set(item.keys), ["name", "category", "summary"])
             let name = string(item["name"])
             let detail = try await call(["operation": "describe", "action": name])
+            if name == "set_artifact" { XCTAssertTrue(string(detail["preconditions"]).contains("app ID")) }
             for key in ["summary", "preconditions", "safety"] { XCTAssertFalse(string(detail[key]).isEmpty, name) }
             XCTAssertNotNil(detail["defaults"] as? Object)
             let schema = object(detail["schema"])
@@ -370,6 +372,92 @@ import XCTest
         try await runAction("refresh_usage_limits", success: false)
     }
 
+    func testUsageToolbarActionRequiresMacAndExactReportedWindow() async throws {
+        let action = "set_usage_toolbar_limit"
+        let listing = try await call(["operation": "list", "category": "settings", "query": "usage limits"])
+        XCTAssertTrue((listing["actions"] as? [Object])?.contains { string($0["name"]) == action } == true)
+        let local: Object = ["provider": "codex", "label": "5h"]
+        try await runAction(action, local, success: false)
+        try await runAction(action, ["lowest": true], success: false)
+        let suite = "ymux-toolbar-\(UUID())", store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        c.macAppearance = MacAppearance(defaults: store, theme: { _, _ in }, icon: { _, _ in }, shortcut: { _, _, _ in })
+        func readPin() async throws -> Any? {
+            let settings = try await runAction("get_app_settings")
+            return object(settings["appearance"])["usage_toolbar_limit"]
+        }
+        try await runAction(action, local, success: false)
+        c.state.settings.showUsageLimits = true
+        c.usageCache.finish(.codex, result: .success([.init(label: "5h", remainingPercent: 50)]), now: Date())
+        c.usageCache.finish(.agy, result: .success([.init(group: "Gemini Models", label: "Weekly", remainingPercent: 99)]), now: Date())
+        try await runAction(action, local)
+        let initial = try await readPin()
+        XCTAssertEqual(initial as? [String: String], ["provider": "codex", "label": "5h", "host_id": "local"])
+        XCTAssertEqual(UsageToolbarSelection.read(store.string(forKey: MacAppearance.usageToolbar)), .init(provider: "codex", label: "5h"))
+        let grouped = ["provider": "agy", "label": "Weekly", "group": "Gemini Models", "host_id": "local"]
+        try await runAction(action, grouped)
+        let pinned = try await readPin()
+        XCTAssertEqual(pinned as? [String: String], grouped)
+        for bad: Object in [[:], ["lowest": false], ["lowest": 1], ["lowest": true, "host_id": "local"],
+                            ["lowest": true, "provider": "codex", "label": "5h"], ["provider": "codex"], ["label": "5h"],
+                            ["provider": "pi", "label": "5h"], ["provider": "codex", "label": "Weekly"],
+                            ["provider": "agy", "label": "Weekly"], ["provider": "agy", "label": "Weekly", "group": "Other"],
+                            ["provider": "agy", "label": "Weekly", "group": ""], ["provider": "codex", "label": "5h", "extra": true],
+                            ["provider": "codex", "label": "5h", "host_id": "missing"]] {
+            try await runAction(action, bad, success: false)
+        }
+        let unchanged = try await readPin()
+        XCTAssertEqual(unchanged as? [String: String], grouped)
+        try await runAction(action, ["lowest": true])
+        let reset = try await readPin()
+        XCTAssertTrue(reset is NSNull)
+        XCTAssertEqual(store.string(forKey: MacAppearance.usageToolbar), "")
+    }
+
+    func testUsageToolbarActionChecksConnectedRemoteCapabilityAndOptIn() async throws {
+        let action = "set_usage_toolbar_limit"
+        let args = ["provider": "claude", "group": "Fable", "label": "Weekly", "host_id": "build"]
+        let suite = "ymux-toolbar-\(UUID())", store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        c.macAppearance = MacAppearance(defaults: store, theme: { _, _ in }, icon: { _, _ in }, shortcut: { _, _, _ in })
+        let server = try Coordinator(directory: f.root.appendingPathComponent("remote"))
+        let service = HostService(model: server, hostName: "Build", ymuxVersion: "test")
+        func remote() -> RemoteHost {
+            RemoteHost(config: .init(id: "build", name: "Build", command: "unused"), cacheDirectory: nil,
+                       baseSettings: { Settings() }, connector: { _ in
+                MainActor.assumeIsolated {
+                    let pipe = MemoryPipe()
+                    service.serve(pipe.host, caller: .human(via: "test"))
+                    return RemoteLink(connection: pipe.client, stop: { pipe.client.close() })
+                }
+            })
+        }
+        service.withheldFeatures = [HostAPI.Feature.usageLimits.rawValue]
+        let old = remote()
+        c.remoteHosts = { [old] }
+        old.start()
+        await f.until("old host") { old.link == .connected }
+        let unsupported = try await runAction(action, args, success: false)
+        XCTAssertTrue(string(unsupported["error"]).contains("Update the remote host"))
+        old.stop()
+        service.withheldFeatures = []
+        let host = remote()
+        c.remoteHosts = { [host] }
+        try await runAction(action, args, success: false)
+        host.start()
+        defer { host.stop() }
+        await f.until("connected") { host.link == .connected }
+        try await runAction(action, args, success: false)
+        server.usageProbeOverride = { _ in [.init(group: "Fable", label: "Weekly", remainingPercent: 78)] }
+        server.setUsageLimits(true)
+        await f.until("remote sample") { host.status.value.usageLimits?.refreshing == false }
+        try await runAction(action, ["provider": "claude", "label": "Weekly", "host_id": "build"], success: false)
+        try await runAction(action, args)
+        let settings = try await runAction("get_app_settings")
+        XCTAssertEqual(object(settings["appearance"])["usage_toolbar_limit"] as? [String: String], args)
+        XCTAssertNil(c.usageLimits)
+    }
+
     func testAppearanceAndShortcutUseMacHooksAndValidateBeforeWriting() async throws {
         try await runAction("set_appearance", ["discussion_font_size": 15], success: false)
         try await runAction("list_shortcuts", success: false)
@@ -399,6 +487,7 @@ import XCTest
         let settings = try await runAction("get_app_settings")
         var appearance = object(settings["appearance"])
         XCTAssertNotNil(appearance.removeValue(forKey: "themes"))
+        XCTAssertTrue(appearance.removeValue(forKey: "usage_toolbar_limit") is NSNull)
         XCTAssertEqual(changes as NSDictionary, appearance as NSDictionary)
         XCTAssertTrue(store.bool(forKey: "nextShowDone"))
         let shortcuts = try await runAction("list_shortcuts", ["query": "rename"])
@@ -523,6 +612,32 @@ import XCTest
         try c.setProjectIcon(f.project, iconID: "music")
         try await runAction("reset_project_icon", ["project_id": f.project])
         XCTAssertFalse(c.projectIconIsChosen(f.project))
+    }
+
+    func testAppArtifactActionsKeepSnapshotAndRejectRetargeting() async throws {
+        let path = "/var/example/training.html"
+        let snapshot = "assets/\(f.goal)/\(UUID().uuidString)/app.html"
+        var app = GoalArtifact(title: "Training", url: "ymux-app:" + UUID().uuidString)
+        app.appSource = path; app.appSnapshot = snapshot
+        c.state.goals?[0].artifacts = [app]
+        func target(_ name: String, _ changes: Object) -> Object {
+            let current: Object = ["goal_id": f.goal, "artifact": name, "expected_revision": c.view.goal(f.goal)?.revision ?? -1]
+            return current.merging(changes) { $1 }
+        }
+        try await runAction("set_artifact", target(path, ["pinned": true]))
+        try await runAction("set_artifact", target(snapshot, ["finished": true]))
+        try await runAction("set_artifact", target(app.id, ["title": "Practice", "link": path, "description": "Daily"]))
+        let edited = try XCTUnwrap(c.view.goal(f.goal)?.artifacts?.first)
+        XCTAssertTrue(edited.isPinned && edited.isFinished)
+        XCTAssertEqual(edited.title, "Practice"); XCTAssertEqual(edited.detail, "Daily")
+        XCTAssertEqual(edited.appSnapshot, snapshot); XCTAssertEqual(edited.id, app.id)
+        try await runAction("set_artifact", target(path, ["title": "Oops", "link": "https://example.com", "description": "Bad"]), success: false)
+        try await runAction("set_artifact", target("wrong", ["finished": false]), success: false)
+        XCTAssertEqual(c.view.goal(f.goal)?.artifacts?.first, edited)
+        try await runAction("set_artifact", target(path, ["pinned": false]))
+        try await runAction("set_artifact", target(path, ["finished": false]))
+        let current = try XCTUnwrap(c.view.goal(f.goal)?.artifacts?.first)
+        XCTAssertFalse(current.isPinned || current.isFinished)
     }
 
     func testDelegatedGoalProjectAndArtifactActionsAreRevisionChecked() async throws {

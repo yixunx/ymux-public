@@ -1,8 +1,8 @@
 import XCTest
 
-/// The goal page's Mark as Done and Reopen in the navigation bar (#288), against
+/// The goal page's Mark as Done and Reopen in More, against
 /// `ymux-probe --phone-fixture`: screenshots of the bar for before/after comparison (a goal
-/// with the More menu, a long title, a subgoal without it, the Reopen state, light and
+/// with the More menu, a long title, a subgoal with it, the Reopen state, light and
 /// dark), and what VoiceOver and the other tests rely on. Same environment as
 /// PhoneFlowUITests (YMUX_PAIRING, YMUX_CONTROL).
 final class GoalStatusButtonUITests: FixtureUITestCase {
@@ -33,34 +33,30 @@ final class GoalStatusButtonUITests: FixtureUITestCase {
         XCTAssertTrue(connected())
         for (appearance, suffix) in appearances {
             XCUIDevice.shared.appearance = appearance
-            // A top-level open goal: More and Mark as Done.
             open("Sort the reading list")
-            let markDone = app.buttons["markGoalDone"]
-            XCTAssertTrue(markDone.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["goalArtifacts"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.buttons["goalMore"].exists)
-            shot("s01_mark_done_" + suffix)
+            XCTAssertFalse(app.buttons["markGoalDone"].exists)
+            shot("s01_topbar_" + suffix)
             back()
-            // A long title, as in the issue.
             open("Reach the Mac over Tailscale")
-            XCTAssertTrue(app.buttons["markGoalDone"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["goalMore"].waitForExistence(timeout: 10))
             shot("s02_long_title_" + suffix)
             back()
-            // A subgoal: no More menu, Mark as Done alone.
             open("Order a chain")
-            XCTAssertTrue(app.buttons["markGoalDone"].waitForExistence(timeout: 10))
-            XCTAssertFalse(app.buttons["goalMore"].exists)
+            XCTAssertTrue(app.buttons["goalMore"].waitForExistence(timeout: 10))
             shot("s03_subgoal_" + suffix)
             back()
-            // Done: Reopen (and no More menu, which is for open goals).
             open("Sort the reading list")
-            XCTAssertTrue(app.buttons["markGoalDone"].waitForExistence(timeout: 10))
-            app.buttons["markGoalDone"].tap()
+            let mark = goalMenu("markGoalDone")
+            XCTAssertTrue(app.buttons["copyGoalLink"].exists)
+            shot("s04_mark_done_" + suffix)
+            mark.tap()
             until { self.call("/status", ["title": "Sort the reading list"]) == "done" }
-            XCTAssertTrue(app.buttons["reopenGoal"].waitForExistence(timeout: 10))
-            shot("s04_reopen_" + suffix)
-            app.buttons["reopenGoal"].tap()
+            let reopen = goalMenu("reopenGoal")
+            shot("s05_reopen_" + suffix)
+            reopen.tap()
             until { self.call("/status", ["title": "Sort the reading list"]) == "active" }
-            XCTAssertTrue(app.buttons["markGoalDone"].waitForExistence(timeout: 10))
             back()
         }
     }

@@ -2,7 +2,7 @@
 
 An agent can show a small interactive app in its reply ([#356](https://github.com/yixunx/ymux/issues/356)). For example, you can compare mockups side by side, explore a chart or timeline, adjust parameters in a simulation or decide which of 70 projects to archive. On the Mac, click **Open in Panel** in the discussion to run the app beside it ([#530](https://github.com/yixunx/ymux/issues/530)). On iPhone, tap its card in the discussion to open a full-screen pane ([#357](https://github.com/yixunx/ymux/issues/357)). On both devices the app runs in a sandbox with no network and talks to ymux only through `window.ymux`.
 
-Where: a goal's discussion (the lead's `ledger_message`), the goal manager's answers and quick chat's answers (Mac and iPhone). Review threads don't show apps yet.
+Where: a goal's Artifacts, a goal's discussion (the lead's `ledger_message`), the goal manager's answers and quick chat's answers (Mac and iPhone). Review threads don't show apps yet.
 
 ## For agents
 
@@ -22,6 +22,18 @@ Agents don't carry these details on every turn ([#394](https://github.com/yixunx
 4. To ask the user to answer in the app with a request in `human_actions`, add `"action"` to the block: the request's 0-based index in the same call's `human_actions`, or in the goal's current list when the call doesn't send one ([#484](https://github.com/yixunx/ymux/issues/484)). ymux writes the request's text into the block as `request` when it saves the entry. While that request is open, the app's sent message is the user's reply to it: the request closes, as with a typed reply or a fixed answer, and the lead's inbox names the request it answers. Once the request is answered, removed or reworded, a Send is an ordinary reply and no other request changes. An index that names no line is reported in `app_actions_dropped`, and the app's Send is an ordinary reply. Without `action`, a Send is an ordinary reply, as before.
 
 `docs/examples/inline-app-archive-review.html` is a complete app: 70 projects in groups, keep or archive and a note each, saved as the user goes, and one Send with every choice. Copy it and replace `ITEMS`.
+
+### Save an app to a goal
+
+For a reusable practice deck or checklist, call `ymux_update_goal` with a title and one of `app`, `url`, `path` or `worktree` per artifact. For example,
+
+```json
+{"add_artifacts":[{"title":"Practice","app":"/absolute/path/cards.html","description":"Daily drills"}]}
+```
+
+The host reads a nonempty, self-contained `.html` or `.htm` file (up to 10 MiB, no symlinks). A matching `ymux-app` block in the same call or a live discussion entry shares the snapshot and its `state.json`. You can also pass the saved snapshot path of an app on this goal. The artifact works without a discussion post. Its Send posts an ordinary reply to the discussion, even if a discussion card links to a request.
+
+Use the source path, snapshot or ID from `ymux_read_goal` to pin, unpin, finish, unfinish or remove it. Re-adding the same path preserves added, pin and finish dates. Unchanged HTML preserves choices. Changed HTML replaces the artifact's copy and leaves earlier discussion copies available. To keep both versions in Artifacts, add a new path and use `finish_artifacts` on the old one. Editing the label and description preserves the app. Reload explicitly replaces the shared copy and resets choices for all its live references.
 
 ### `window.ymux`
 
@@ -44,7 +56,7 @@ No network of any kind: `fetch`, XHR, WebSocket, EventSource, beacons, preconnec
 - On the Mac, **Open in Panel** opens the right panel even when collapsed. Drag the divider to resize it. **Stop** saves your choices and **Run** resumes the app. Press Esc, close the app or select the page’s agent to return to the agent. Switching apps or discussions, leaving the app for another panel or collapsing the panel also saves and stops it. Up to three apps can run across windows. Opening a fourth stops the one used longest ago.
 - On iPhone, an app's card shows **Open** or **Continue** if it has saved state. Tap it to run the app full screen. Use Back or swipe from the left edge to return to the same place in the discussion. Leaving the pane stops the app and saves its latest choices. **Send** and **Put in Reply Box** return you to the discussion. **Cancel** keeps the app open.
 - **Reload** (the panel header on Mac, **Reload app source** in the ⋯ menu on iPhone) copies the agent's file again and clears its saved state. On iPhone, tap the card again to start the new copy.
-- Editing the agent's message keeps the app's copy. Changing the block (its title, height or path) starts the state over; removing the block or deleting the message removes the copy and the state. Clearing the goal manager or quick chat removes theirs.
+- Editing the agent's message keeps the app's copy. Changing the block (its title, height or path) starts the state over; removing the block or deleting the message releases its copy. Other live entries, artifacts (including finished ones) and pending Undo tokens keep the copy and its state. Clearing the goal manager or quick chat removes theirs.
 - Each message's apps are copied into the discussion's folder (in a vault, `_ymux/goals/assets/`, which Obsidian syncs): up to 4 × 10 MiB per message, and a new copy on each Reload. There is no total quota yet.
 - When the agent's request asks you to answer in an app, the app's **Send** answers that request and it leaves your list. The confirmation says so.
 - A remote goal's app is copied and kept on its host. A Mac or phone connected to an older ymux or `ymuxd` shows a note to update it instead of the app.

@@ -118,7 +118,7 @@ struct AgentsRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("goalAgents")
+        .accessibilityIdentifier("goalAgentsRow")
     }
 }
 

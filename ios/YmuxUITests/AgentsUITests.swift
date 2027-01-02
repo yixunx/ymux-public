@@ -32,7 +32,7 @@ final class AgentsUITests: FixtureUITestCase {
 
     func testTheGoalsAgentsAndTheirStates() throws {
         openGoal()
-        let row = element("goalAgents")
+        let row = element("goalAgentsRow")
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(says("Lead idle"), "the goal page sums them up")
         shot("a01_goal_page_" + look)
@@ -49,7 +49,7 @@ final class AgentsUITests: FixtureUITestCase {
 
     func testAPromptArrivesExactlyAsTyped() throws {
         openGoal()
-        element("goalAgents").tap()
+        element("goalAgentsRow").tap()
         agent("Shed lead").tap()
         let editor = element("agentPrompt")
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
@@ -74,7 +74,7 @@ final class AgentsUITests: FixtureUITestCase {
 
     func testAWorkingAgentHoldsItAndAnOlderPluginIsntSent() throws {
         openGoal()
-        element("goalAgents").tap()
+        element("goalAgentsRow").tap()
         agent("Primer buyer").tap()
         XCTAssertTrue(element("agentNote").waitForExistence(timeout: 10))
         XCTAssertTrue(element("agentNote").label.contains("Claude Code holds what you send"), element("agentNote").label)
@@ -103,7 +103,7 @@ final class AgentsUITests: FixtureUITestCase {
     /// An agent in the Mac's panel has its conversation on the phone: what it did, folded as on the Mac, and what's new as it comes.
     func testAnAgentsConversation() throws {
         openGoal()
-        element("goalAgents").tap()
+        element("goalAgentsRow").tap()
         XCTAssertTrue(agent("Trellis builder").waitForExistence(timeout: 10))
         XCTAssertTrue(agent("Trellis builder").label.contains("Conversation"), agent("Trellis builder").label)
         shot("c01_list_" + look)
@@ -141,7 +141,7 @@ final class AgentsUITests: FixtureUITestCase {
 
     func testWritingToAnAgentInItsConversation() throws {
         openGoal()
-        element("goalAgents").tap()
+        element("goalAgentsRow").tap()
         agent("Trellis builder").tap()
         XCTAssertTrue(says("It arrives on Thursday"))
         let field = element("agentPrompt")
@@ -161,7 +161,7 @@ final class AgentsUITests: FixtureUITestCase {
     /// What it asks is above the box, with only the ways to answer that it takes.
     func testAnAgentAsksInItsConversation() throws {
         openGoal()
-        element("goalAgents").tap()
+        element("goalAgentsRow").tap()
         agent("Trellis builder").tap()
         XCTAssertTrue(says("It arrives on Thursday"))
         XCTAssertEqual(call("/agent-asks", ["request": "piSelect"]), "asked")
@@ -181,7 +181,7 @@ final class AgentsUITests: FixtureUITestCase {
     /// The Mac stops answering and comes back: the conversation stays, and goes on.
     func testTheConversationGoesOnAfterAReconnect() throws {
         openGoal()
-        element("goalAgents").tap()
+        element("goalAgentsRow").tap()
         agent("Trellis builder").tap()
         XCTAssertTrue(says("It arrives on Thursday"))
         call("/stop")
@@ -192,20 +192,17 @@ final class AgentsUITests: FixtureUITestCase {
         XCTAssertTrue(app.staticTexts["Back at work."].waitForExistence(timeout: 40))
     }
 
-    /// #397: the More menu opens the list from anywhere in the discussion.
-    func testTheMoreMenuOpensTheAgents() throws {
+    /// Open the list from anywhere in the discussion.
+    func testTheToolbarOpensTheAgents() throws {
         openGoal()
         XCTAssertTrue(says("Primer is on its way"))
-        let more = element("goalMore")
-        XCTAssertTrue(more.waitForExistence(timeout: 10))
-        more.tap()
-        let item = app.buttons["menuAgents"]
+        let item = app.buttons["goalAgents"]
         XCTAssertTrue(item.waitForExistence(timeout: 5))
-        shot("b01_more_menu_" + look)
+        shot("b01_agent_button_" + look)
         item.tap()
         XCTAssertTrue(agent("Shed lead").waitForExistence(timeout: 10))
         XCTAssertTrue(agent("Primer buyer").exists)
-        shot("b02_agents_from_menu_" + look)
+        shot("b02_agents_from_bar_" + look)
     }
 
     func testAnOlderMacHasNoAgentsRow() throws {
@@ -213,8 +210,8 @@ final class AgentsUITests: FixtureUITestCase {
         call("/stop"); call("/start")
         openGoal()
         XCTAssertTrue(says("Primer is on its way"))
+        XCTAssertFalse(element("goalAgentsRow").exists)
         XCTAssertFalse(element("goalAgents").exists)
-        // Nor an Agents item in its More menu (#397).
         if element("goalMore").exists {
             element("goalMore").tap()
             XCTAssertFalse(app.buttons["menuAgents"].waitForExistence(timeout: 2))
@@ -224,7 +221,7 @@ final class AgentsUITests: FixtureUITestCase {
         XCTAssertEqual(call("/withhold", ["features": "session.timeline"]), "withheld session.timeline")
         call("/stop"); call("/start")
         openGoal()
-        element("goalAgents").tap()
+        element("goalAgentsRow").tap()
         agent("Trellis builder").tap()
         XCTAssertTrue(app.navigationBars["Send to Agent"].waitForExistence(timeout: 10))
         XCTAssertTrue(element("agentPrompt").exists)

@@ -28,7 +28,7 @@ enum HostWorkspaceMapping {
             id: g.id, managerID: g.managerID, automaticOwner: g.automaticOwner == true, ownerModel: ref(g.ownerModelChoice), ownerSetupError: g.ownerSetupError,
             parentGoalID: g.parentGoalID, requiresHumanCompletion: g.requiresHumanCompletion != false, title: g.title, detail: g.detail,
             humanActions: g.humanActions, projectIDs: g.projectIDs ?? [], newProjectRequested: g.newProjectRequested == true, workState: g.workState ?? "agent",
-            artifacts: (g.artifacts ?? []).map { HostAPI.WorkspaceArtifact(title: $0.title, url: $0.url, detail: $0.detail, worktree: $0.worktree, updatedAt: $0.updatedAt, addedAt: $0.addedAt, finishedAt: $0.finishedAt, pinnedAt: $0.pinnedAt) },
+            artifacts: (g.artifacts ?? []).map { HostAPI.WorkspaceArtifact(title: $0.title, url: $0.url, detail: $0.detail, worktree: $0.worktree, updatedAt: $0.updatedAt, addedAt: $0.addedAt, finishedAt: $0.finishedAt, pinnedAt: $0.pinnedAt, appSnapshot: $0.appSnapshot, appSource: $0.appSource) },
             checks: g.checks.map {
                 var check = HostAPI.WorkspaceCheck(id: $0.id, condition: $0.condition, method: $0.method, nextCheck: $0.nextCheck, requestedAt: $0.requestedAt, askCount: $0.askCount, pullRequestURL: $0.prWatch?.url)
                 check.consecutiveAskFailures = $0.consecutiveAskFailures; check.lastAskFailureAt = $0.lastAskFailureAt
@@ -145,6 +145,7 @@ enum HostWorkspaceMapping {
             // The path belongs to the host. Constructing a local file URL can probe autofs (#486).
             var artifact = GoalArtifact(title: a.title, url: a.url, detail: a.detail, updatedAt: a.updatedAt)
             artifact.worktree = a.worktree; artifact.addedAt = a.addedAt; artifact.finishedAt = a.finishedAt; artifact.pinnedAt = a.pinnedAt
+            artifact.appSnapshot = a.appSnapshot; artifact.appSource = a.appSource
             return artifact
         }
         g.checks = d.checks.map { c in

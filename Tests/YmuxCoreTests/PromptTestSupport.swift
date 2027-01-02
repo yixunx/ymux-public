@@ -6,7 +6,7 @@ import YmuxPrompts
 /// unless a test turns it off.
 extension Coordinator {
     private static func rendered(_ prompt: Prompt, _ off: [String: Bool] = [:]) -> String {
-        let names = ["guide_tool", "guide_topics", "action_choices", "triggers", "delete_reviews", "denied_calls", "reopen_goal", "forward_message", "schedule_tools", "remote_host_tools", "project_archive_tools"]
+        let names = ["app_artifacts", "guide_tool", "guide_topics", "action_choices", "triggers", "delete_reviews", "denied_calls", "reopen_goal", "forward_message", "schedule_tools", "remote_host_tools", "project_archive_tools"]
         var values: [String: PromptValue] = InlineAppFiles.guideValues.merging(["answers_requests": false, "session_id": "S1", "goal_id": "G1", "generation": "1", "routing_instructions": ""]) { $1 }
         values["app_action"] = .flag(prompt == .goalManager)
         for name in names { values[name] = .flag(off[name] ?? true) }

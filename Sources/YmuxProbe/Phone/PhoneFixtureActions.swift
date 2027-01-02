@@ -244,8 +244,23 @@ extension Probe {
         return "Choose what to archive:\n\n```ymux-app\n{\"path\":\"\(file.path)\",\"title\":\"Archive candidates\",\"height\":460\(answers.map { ",\"action\":\($0)" } ?? "")}\n```"
     }
     /// With `request`, the lead asks it in the same call and the app answers it (#484).
-    @MainActor static func phoneFixturePostApp(_ c: Coordinator, goal: Goal, request: String? = nil) throws -> String {
+    @MainActor static func phoneFixturePostApp(_ c: Coordinator, goal: Goal, request: String? = nil, artifacts: Bool = false) throws -> String {
         var args: [String: Any] = ["goal_id": goal.id, "expected_revision": goal.revision, "ledger_message": try phoneFixtureAppPost(c, answers: request.map { _ in goal.humanActions.count })]
+        if artifacts, let body = args["ledger_message"] as? String, let path = InlineApp.fences(in: body).first?.block?.path {
+            args["add_artifacts"] = [
+                ["title": "Archive candidates", "app": path, "description": "Choose which projects to keep."],
+                ["title": "Reading list", "url": "obsidian://open?vault=Notes&file=Books%2FReading%20list"],
+                ["title": "Reference library", "url": "https://example.com/library", "description": "Sources for the next review."],
+                ["title": "Review folder", "path": c.directory.path],
+                ["title": "Previous list", "url": "https://example.com/archive"]
+            ]
+            var worker = Session(projectID: c.directory.path, title: "Catalog reviewer", workspace: c.directory.path)
+            worker.threadID = "fixture-catalog-reviewer"; worker.parentID = goal.managerID
+            worker.goalID = goal.id; worker.activity = "Idle"
+            c.state.sessions.append(worker)
+            args["pin_artifacts"] = [path]
+            args["finish_artifacts"] = ["https://example.com/archive"]
+        }
         if let request { args["human_actions"] = goal.humanActions + [request]; args["work_state"] = "human" }
         _ = try c.updateGoal(managerID: goal.managerID, args: args)
         guard let entry = c.goalLedger(goal.id).last else { return "failed" }

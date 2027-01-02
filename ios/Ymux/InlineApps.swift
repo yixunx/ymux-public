@@ -113,7 +113,7 @@ struct EntryBody: View {
         let generation = generation
         flush()
         do {
-            try await model.reloadInlineApp(ref)
+            try await model.reloadInlineApp(ref, snapshot: snapshot)
             return self.generation == generation
         } catch {
             if self.generation == generation { self.error = error.localizedDescription }
@@ -262,8 +262,9 @@ private struct InlineAppLink: View {
     }
 }
 
-private struct InlineAppPane: View {
+struct InlineAppPane: View {
     let app: PhoneInlineApp
+    var returnToGoal: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var sendSheet: PhoneInlineApp.SendRequest?
     @State private var sendChoice = "cancelled"
@@ -315,7 +316,7 @@ private struct InlineAppPane: View {
         .onDisappear { app.stop() }
         .onChange(of: theme) { _, theme in app.app?.setTheme(theme) }
         .onChange(of: app.sendRequest?.id) { _, _ in sendSheet = app.sendRequest }
-        .onChange(of: app.didSend) { _, didSend in if didSend { dismiss() } }
+        .onChange(of: app.didSend) { _, didSend in if didSend { if let returnToGoal { returnToGoal() } else { dismiss() } } }
         .sheet(item: $sendSheet, onDismiss: {
             // Answer after the confirmation has closed, so the pane can pop when sending finishes.
             app.sendRequest?.answer(sendChoice)

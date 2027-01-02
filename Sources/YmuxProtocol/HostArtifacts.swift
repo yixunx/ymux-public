@@ -1,6 +1,20 @@
 import Foundation
 
 extension HostAPI {
+    /// Edit the label or the finished flag. The host retains the app's identity.
+    public struct AppArtifactEdit: Codable, Sendable {
+        public var goalID: String
+        public var artifactID: String
+        public var expectedRevision: Int
+        public var title: String?
+        public var detail: String?
+        public var finished: Bool?
+        public init(goalID: String, artifactID: String, expectedRevision: Int, title: String? = nil, detail: String? = nil, finished: Bool? = nil) {
+            self.goalID = goalID; self.artifactID = artifactID; self.expectedRevision = expectedRevision
+            self.title = title; self.detail = detail; self.finished = finished
+        }
+    }
+
     public struct ArtifactPin: Codable, Sendable {
         public var goalID: String
         public var artifactID: String
@@ -34,6 +48,11 @@ extension HostAPI {
 }
 
 extension HostClient {
+    public func editAppArtifact(_ edit: HostAPI.AppArtifactEdit) async throws -> HostAPI.ArtifactMutation {
+        guard supports(.artifactsApps) else { throw HostAPI.Failure(.unknownMethod, "Update ymuxd to edit apps in Artifacts.") }
+        return try await editArtifact(.goalEditAppArtifact, edit)
+    }
+
     public func pinArtifact(_ pin: HostAPI.ArtifactPin) async throws -> HostAPI.ArtifactMutation {
         try await editArtifact(.goalPinArtifact, pin)
     }

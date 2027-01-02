@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.404.0
+
+- **Fix slow goal switching and blank frames during long running Chat UI turns, and expand active tool groups by one level.**
+  - Keeps active-turn work groups expanded one level so each tool call is visible as a summary row while leaving arguments and output collapsed until clicked (folding groups automatically when the turn ends, while preserving 1–3 surfaced edits, manual reopens, and search hit expansion).
+  - Lazily mounts work group rows inside `LazyVStack` (keeping the continuous guide rail intact), restores scrolled-up reading position by row ID and in-row offset across session switches, and lets a resized discussion WebView reveal before the first feed layout mounts (reducing 78-tool switch-in main-thread CPU from 786 ms to 172.5 ms, switch-out from 345.9 ms to 78.9 ms, and discussion reveal after height changes from 798.4 ms to 45.8 ms).
+- **Support interactive apps in goal Artifacts across Mac, remote hosts, and iPhone, and redesign the iOS Goal toolbar and Artifacts view.**
+  - Extends `ymux_update_goal` (`add_artifacts` / `artifacts`, Codex tool revision 19) to accept interactive `.html` app entries (`app`), snapshotting into `assets/<goal>/...` and sharing snapshots and `state.json` with matching discussion `ymux-app` cards across Mac, remote hosts (`artifacts.apps` feature), iPhone, and Goal Manager `set_artifact` parity.
+  - Adds an **Apps** section to Mac **Artifacts** (opening directly in the right-side Interactive App panel with live Reload) and a new iPhone **Artifacts** view (Pinned, Apps, Links & Notes, Files & Worktrees, and collapsible Finished) that launches interactive app artifacts full-screen with saved state and replies back to the goal discussion.
+  - Moves **Mark as Done / Reopen** on iPhone into the `⋯` menu (preserving running-agent confirmation) and replaces the wide text pill with compact icon buttons for **Artifacts**, **Agents**, and **`⋯`**.
+
+## 0.403.0
+
+- **Allow pinning a specific usage limit to the Mac sidebar toolbar and replace the gauge icon with the provider's icon.**
+  - Replaces the sidebar toolbar gauge icon with the displayed provider's `HarnessGlyph` (Codex, Claude Code, or Antigravity) for both pinned and lowest-remaining readings, falling back to the gauge only while no window reading is available yet, while keeping 220 pt narrow sidebar width compact with zero overflow.
+  - Lets users click any window row in the usage popover (or right-click the toolbar button) to pin that host/provider/group/window to the toolbar while keeping all providers and windows accessible in the popover, with a **Use lowest** footer control and automatic fallback to lowest remaining whenever a pinned remote host is offline.
+  - Exposes `appearance.usage_toolbar_limit` in `get_app_settings` and adds the Mac-only `set_usage_toolbar_limit` Goal Manager `ymux_app_action` with validation across local and connected remote hosts.
+
+## 0.402.0
+
+- **Move Mac usage limits from the sidebar footer into a single compact gauge in the sidebar toolbar.**
+  - Removes the bottom sidebar usage bar (and its `workspaceBannerHeight` inset workaround) to return full vertical height to the goal list, placing a single compact gauge + lowest-remaining-percentage button in the sidebar's top toolbar beside **Remote Hosts** and **Group Goals** (with zero toolbar footprint when usage limits are off or the sidebar is collapsed, and shared compact padding at 220 pt minimum sidebar width).
+  - Opens the usage details popover downward from the top bar with per-host **Refresh** and an inline host switcher when multiple hosts (this Mac and connected remote hosts) have usage limits enabled, using the theme's attention color when any provider errors or remaining usage is 10% or lower.
+
 ## 0.401.0
 
 - **Keep all Chat UI tool calls expanded for the entire active turn and auto-collapse when the turn ends** ([#553](https://github.com/yixunx/ymux/issues/553)).

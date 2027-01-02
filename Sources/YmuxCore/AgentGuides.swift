@@ -46,7 +46,7 @@ extension Coordinator {
     static func promptToolConditions(_ session: Session) -> [String: PromptValue] {
         func since(_ revision: Int) -> PromptValue { .flag(session.provider != .codex || (session.reviewToolRevision ?? 0) >= revision) }
         return InlineAppFiles.guideValues.merging([
-            "guide_tool": .flag(hasGuideTool(session)), "guide_topics": .flag(hasGoalGuideTopics(session)), "action_choices": .flag(hasActionChoices(session)),
+            "app_artifacts": since(appArtifactsToolRevision), "guide_tool": .flag(hasGuideTool(session)), "guide_topics": .flag(hasGoalGuideTopics(session)), "action_choices": .flag(hasActionChoices(session)),
             "triggers": .flag(hasTriggerTools(session)), "delete_reviews": .flag(hasDeleteReviewsTool(session)), "denied_calls": .flag(hasDeniedCalls(session)),
             "reopen_goal": .flag(hasReopenGoalTool(session)), "forward_message": .flag(hasForwardTool(session)),
             "app_action": session.isGoalManager && !session.isStandalone ? since(appActionToolRevision) : false,
@@ -64,7 +64,7 @@ extension Coordinator {
     /// `routing`: the user's routing instructions, as they are now.
     static func guide(_ topic: String, for session: Session, routing: String = "") throws -> Object {
         switch topic {
-        case inlineAppTopic: return ["topic": topic, "guide": InlineAppFiles.agentGuide(inlineAppPlace(session))]
+        case inlineAppTopic: return ["topic": topic, "guide": InlineAppFiles.agentGuide(inlineAppPlace(session), artifacts: session.provider != .codex || (session.reviewToolRevision ?? 0) >= appArtifactsToolRevision)]
         case pullRequestTopic: return ["topic": topic, "guide": Prompt.pullRequestGuide.text()]
         case reviewCommentsTopic: return ["topic": topic, "guide": Prompt.reviewCommentsGuide.text()]
         case backgroundTopic: return ["topic": topic, "guide": Prompt.backgroundGoalsGuide.text()]

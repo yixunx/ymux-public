@@ -275,7 +275,6 @@ struct NextWorkspaceView: View {
     var body: some View {
         GeometryReader { geometry in
             workspace(width: geometry.size.width)
-                .environment(\.workspaceBannerHeight, geometry.safeAreaInsets.bottom)
         }
     }
 

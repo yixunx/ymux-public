@@ -315,7 +315,7 @@ final class CrossGoalTests: XCTestCase {
         lead.reviewToolRevision = Coordinator.reopenGoalToolRevision - 1
         let old = Coordinator.instructions(for: lead)
         XCTAssertFalse(old.contains("ymux_reopen_goal"))
-        lead.reviewToolRevision = Coordinator.reviewToolRevision
+        lead.reviewToolRevision = Coordinator.reopenGoalToolRevision
         let current = Coordinator.instructions(for: lead)
         XCTAssertLessThan(current.utf8.count - old.utf8.count, 160)
         for provider in [AgentProvider.codex, .claude, .pi] {

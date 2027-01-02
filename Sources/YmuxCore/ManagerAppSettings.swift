@@ -69,10 +69,15 @@ extension Coordinator {
         return host
     }
 
+    private func usageHost(_ id: String) throws -> RemoteHost {
+        let host = try connectedHost(id)
+        guard host.hello?.supports(.usageLimits) == true else { throw YmuxError.message("Update the remote host to support usage limits") }
+        return host
+    }
+
     private func usageAction(hostID: String?, enabled: Bool?) async throws -> Object {
         if let hostID {
-            let host = try connectedHost(hostID)
-            guard host.hello?.supports(.usageLimits) == true else { throw YmuxError.message("Update the remote host to support usage limits") }
+            let host = try usageHost(hostID)
             // HostService checks the authoritative setting on refresh. A preceding set
             // may already have succeeded while the workspace event is still in transit.
             do {
@@ -98,6 +103,21 @@ extension Coordinator {
         let provider = AgentProvider(rawValue: string(args["provider"]))
         switch name {
         case "get_app_settings": return appSettings
+        case "set_usage_toolbar_limit":
+            guard let macAppearance else { throw YmuxError.message("The usage toolbar requires the Mac app") }
+            if args["lowest"] as? Bool == true {
+                macAppearance.setUsageToolbar(nil)
+            } else {
+                let id = args["host_id"] as? String ?? "local"
+                let limits = id == "local" ? usageLimits : try usageHost(id).status.value.usageLimits
+                guard let limits else { throw YmuxError.message("Enable show_usage_limits on the selected host first.") }
+                let pin = UsageToolbarSelection(hostID: id == "local" ? nil : id, provider: string(args["provider"]),
+                                                group: args["group"] as? String, label: string(args["label"]))
+                guard limits.providers.contains(where: { pin.window(in: $0) != nil }) else {
+                    throw YmuxError.message("Choose a reported usage window from get_app_settings, including its group if present.")
+                }
+                macAppearance.setUsageToolbar(pin)
+            }
         case "refresh_usage_limits":
             return try await usageAction(hostID: args["host_id"] as? String, enabled: nil)
         case "set_appearance":

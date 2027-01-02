@@ -95,7 +95,7 @@ struct ModelSettings: View {
                     RemoteUsageSetting(host: host, status: host.status)
                 }
             } header: { Text("Usage").id("usageLimits") } footer: {
-                Text("Check Codex, Claude Code and Antigravity every 15 minutes on each selected host. Show remaining limits in the sidebar, on paired phones and to agents choosing models.")
+                Text("Check Codex, Claude Code and Antigravity every 15 minutes on each selected host. Show remaining limits in the sidebar toolbar, on paired phones and to agents choosing models.")
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

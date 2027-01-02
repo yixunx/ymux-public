@@ -456,32 +456,6 @@ public enum GoalAttentionKind: String {
             // Moved back to the lead's project: no replacement, so no model waiting for one.
             goal.ownerReplacementModelChoice = nil
         }
-        if let entries = args["artifacts"] {
-            guard let entries = entries as? [Object] else { throw YmuxError.message("Artifacts must be an array of title and url/path/worktree entries") }
-            guard args["add_artifacts"] == nil, args["remove_artifacts"] == nil else { throw YmuxError.message("Use either artifacts (the whole list) or add_artifacts/remove_artifacts, not both") }
-            goal.artifacts = try GoalArtifact.parse(entries, previous: previousGoal?.artifacts ?? [], now: now)
-        }
-        if args["add_artifacts"] != nil || args["remove_artifacts"] != nil {
-            guard let add = (args["add_artifacts"] ?? [Object]()) as? [Object] else { throw YmuxError.message("add_artifacts must be an array of title and url/path/worktree entries") }
-            guard let remove = (args["remove_artifacts"] ?? [String]()) as? [String] else { throw YmuxError.message("remove_artifacts must be an array of artifact URLs or worktree paths") }
-            goal.artifacts = try GoalArtifact.apply(add: add, remove: remove, to: previousGoal?.artifacts ?? [], now: now)
-        }
-        if args["finish_artifacts"] != nil || args["unfinish_artifacts"] != nil {
-            guard let finish = (args["finish_artifacts"] ?? [String]()) as? [String], let unfinish = (args["unfinish_artifacts"] ?? [String]()) as? [String] else {
-                throw YmuxError.message("finish_artifacts and unfinish_artifacts must be arrays of artifact URLs or worktree paths")
-            }
-            var artifacts = goal.artifacts ?? []
-            _ = try GoalArtifact.setFinished(finish, unfinish: unfinish, in: &artifacts, now: now)
-            goal.artifacts = artifacts
-        }
-        if args["pin_artifacts"] != nil || args["unpin_artifacts"] != nil {
-            guard let pin = (args["pin_artifacts"] ?? [String]()) as? [String], let unpin = (args["unpin_artifacts"] ?? [String]()) as? [String] else {
-                throw YmuxError.message("pin_artifacts and unpin_artifacts must be arrays of artifact URLs or worktree paths")
-            }
-            var artifacts = goal.artifacts ?? []
-            try GoalArtifact.setPinned(pin, unpin: unpin, in: &artifacts, now: now)
-            goal.artifacts = artifacts
-        }
         if let evidence = args["completion_evidence"] as? String {
             guard evidence.count <= 8000 else { throw YmuxError.message("Completion evidence is limited to 8000 characters") }
             goal.completionEvidence = evidence.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -613,9 +587,17 @@ public enum GoalAttentionKind: String {
         } else {
             stagedLedgerMove = nil
         }
+        let apps = GoalAppSnapshots(goal)
+        do {
+            try Self.updateArtifacts(&goal, args: args, apps: apps, now: now)
+        } catch {
+            apps.rollback()
+            if let stagedLedgerMove { rollbackLedgerMove(stagedLedgerMove) }
+            throw error
+        }
         let editedDescriptionID = previousGoal.map { $0.detail != goal.detail } == true ? goal.syncLedgerDescription(now: now) : nil
         let ledgerCount = goal.ledgerEntries?.count ?? 0
-        recordGoalLedgerUpdate(&goal, previous: previousGoal ?? goal, message: ledgerMessage, requests: Self.appRequests(args, goal: goal), now: now)
+        recordGoalLedgerUpdate(&goal, previous: previousGoal ?? goal, message: ledgerMessage, requests: Self.appRequests(args, goal: goal), sharedApps: apps.shared, now: now)
         let preparedSnapshots = (goal.ledgerEntries ?? []).dropFirst(ledgerCount).flatMap { InlineApp.snapshots(in: $0.body) }
         let preparedSnapshotDirectory = goal.ledgerDirectory.map { URL(fileURLWithPath: $0) }
         if goal.managerID == managerID, let lead = goalOwner(previousGoal ?? goal),
@@ -641,14 +623,20 @@ public enum GoalAttentionKind: String {
         if projectsChanged { recordGoalProjectChange(goal.id) }
         if stagedLedgerMove != nil { resetLedgerExportState(for: goal.id) }
         do { try persist("goal.updated", unarchiving: goalProjectIDs(goal), keeping: previousGoal.map { goalProjectIDs($0) } ?? []) } catch {
+            apps.rollback()
             state = previous
             if let preparedSnapshotDirectory {
-                for snapshot in preparedSnapshots { InlineAppFiles.removeSnapshot(snapshot, directory: preparedSnapshotDirectory) }
+                for snapshot in preparedSnapshots where !apps.shared.values.contains(snapshot) { InlineAppFiles.removeSnapshot(snapshot, directory: preparedSnapshotDirectory) }
             }
             if let stagedLedgerMove { rollbackLedgerMove(stagedLedgerMove) }
             throw error
         }
         if let stagedLedgerMove { commitLedgerMove(stagedLedgerMove) }
+        if args["artifacts"] != nil || args["add_artifacts"] != nil || args["remove_artifacts"] != nil {
+            let previous = Set((previousGoal?.artifacts ?? []).compactMap(\.appSnapshot))
+            let removed = previous.subtracting((goal.artifacts ?? []).compactMap(\.appSnapshot))
+            if !removed.isEmpty { discardUnusedApps(Array(removed), goalID: goal.id) }
+        }
         clearSettledUpdateRetry(goal.managerID)
         if let editedDescriptionID { ledgerEntryChanged?(goal.id, editedDescriptionID) }
         if goal.status == "done", previousGoal?.status != "done" { parkTerminals(ofGoal: goal.id) }
@@ -659,6 +647,34 @@ public enum GoalAttentionKind: String {
         if projectsChanged { goalProjectsDidChange(goal.id) }
         if goal.automaticOwner == true { scheduleGoalWork(goal.id) }
         return state.goals?.first(where: { $0.id == goal.id }) ?? goal
+    }
+    private static func updateArtifacts(_ goal: inout Goal, args: Object, apps: GoalAppSnapshots, now: Date) throws {
+        if let entries = args["artifacts"] {
+            guard let entries = entries as? [Object] else { throw YmuxError.message("Artifacts must be an array of title and url/path/worktree/app entries") }
+            guard args["add_artifacts"] == nil, args["remove_artifacts"] == nil else { throw YmuxError.message("Use either artifacts (the whole list) or add_artifacts/remove_artifacts, not both") }
+            goal.artifacts = try GoalArtifact.parse(entries, previous: goal.artifacts ?? [], now: now, resolveApp: apps.resolve)
+        }
+        if args["add_artifacts"] != nil || args["remove_artifacts"] != nil {
+            guard let add = (args["add_artifacts"] ?? [Object]()) as? [Object] else { throw YmuxError.message("add_artifacts must be an array of title and url/path/worktree/app entries") }
+            guard let remove = (args["remove_artifacts"] ?? [String]()) as? [String] else { throw YmuxError.message("remove_artifacts must be an array of artifact URLs, worktree paths or app references") }
+            goal.artifacts = try GoalArtifact.apply(add: add, remove: remove, to: goal.artifacts ?? [], now: now, resolveApp: apps.resolve)
+        }
+        if args["finish_artifacts"] != nil || args["unfinish_artifacts"] != nil {
+            guard let finish = (args["finish_artifacts"] ?? [String]()) as? [String], let unfinish = (args["unfinish_artifacts"] ?? [String]()) as? [String] else {
+                throw YmuxError.message("finish_artifacts and unfinish_artifacts must be arrays of artifact URLs, worktree paths or app references")
+            }
+            var artifacts = goal.artifacts ?? []
+            _ = try GoalArtifact.setFinished(finish, unfinish: unfinish, in: &artifacts, now: now)
+            goal.artifacts = artifacts
+        }
+        if args["pin_artifacts"] != nil || args["unpin_artifacts"] != nil {
+            guard let pin = (args["pin_artifacts"] ?? [String]()) as? [String], let unpin = (args["unpin_artifacts"] ?? [String]()) as? [String] else {
+                throw YmuxError.message("pin_artifacts and unpin_artifacts must be arrays of artifact URLs, worktree paths or app references")
+            }
+            var artifacts = goal.artifacts ?? []
+            try GoalArtifact.setPinned(pin, unpin: unpin, in: &artifacts, now: now)
+            goal.artifacts = artifacts
+        }
     }
     /// `evidence`: something the lead hasn't seen came from its workers, subgoals or
     /// checks. That reaches it even while its goal waits on the user, who may not
@@ -1313,16 +1329,16 @@ public enum GoalAttentionKind: String {
         func tool(_ name: String, _ description: String, _ props: Object, _ required: [String] = []) -> Object {
             ["name": name, "description": description, "inputSchema": ["type": "object", "properties": props, "required": required, "additionalProperties": false]]
         }
-        let artifact: Object = ["type": "object", "properties": ["title": text, "url": text, "path": text, "worktree": ["type": "string", "description": "The user can open it in an editor, remove it from the list, or delete its folder."], "description": text], "required": ["title"], "additionalProperties": false]
+        let artifact: Object = ["type": "object", "properties": ["title": text, "url": text, "path": text, "app": ["type": "string", "description": "Reusable interactive app, absolute self-contained HTML path or saved snapshot from this goal. Same path as a ymux-app block shares its state. Use a new path and finish_artifacts on the old one to keep both versions."], "worktree": ["type": "string", "description": "The user can open it in an editor, remove it from the list, or delete its folder."], "description": text], "required": ["title"], "additionalProperties": false]
         // #315/#316: described on the parameters, so ymux_update_goal's description stays under Claude's limit (#182).
         let artifactList = { (description: String) -> Object in ["type": "array", "items": artifact, "description": description] }
         let artifactNames = { (description: String) -> Object in ["type": "array", "items": ["type": "string"], "description": description] }
         let replaceArtifacts = artifactList("Replace current entries, keeping finished ones. Same fields as add_artifacts. Cannot combine with add_artifacts/remove_artifacts.")
-        let addArtifacts = artifactList("Upsert by URL or worktree. Each entry needs a title (1–200), optional description (≤2000, omitted keeps existing), and one real HTTP(S) or Obsidian open url, absolute existing path, or absolute linked git worktree. Artifact writes return artifact_count, finished_artifact_count and nonempty changed_artifacts, removed_artifacts, unmatched_artifacts.")
-        let finishArtifacts = artifactNames("Finish by url or worktree as remove_artifacts names them, after list edits. Read with include_finished_artifacts.")
-        let unfinishArtifacts = artifactNames("Finished entries to make current again, by url or worktree.")
-        let pinArtifacts = artifactNames("Pin existing artifacts to the top of the Artifacts tab only when the user asks. Name each by URL or worktree path. Applies after list changes; goal reads show pinned_at.")
-        let unpinArtifacts = artifactNames("Unpin existing artifacts only when the user asks. Name each by URL or worktree path.")
+        let addArtifacts = artifactList("Upsert by URL, worktree or app path. Each entry needs a title (1–200), optional description (≤2000, omitted keeps existing), and one real HTTP(S) or Obsidian open url, absolute existing path, absolute linked git worktree or interactive app. Artifact writes return artifact_count, finished_artifact_count and nonempty changed_artifacts, removed_artifacts, unmatched_artifacts.")
+        let finishArtifacts = artifactNames("Finish by url, worktree or app path, snapshot or ID as remove_artifacts names them, after list edits. Read with include_finished_artifacts.")
+        let unfinishArtifacts = artifactNames("Finished entries to make current again, by url, worktree or app path, snapshot or ID.")
+        let pinArtifacts = artifactNames("Pin existing artifacts to the top of the Artifacts tab only when the user asks. Name each by URL, worktree path, app path, snapshot or ID. Applies after list changes; goal reads show pinned_at.")
+        let unpinArtifacts = artifactNames("Unpin existing artifacts only when the user asks. Name each by URL, worktree path, app path, snapshot or ID.")
         let prWatch: Object = ["type": "object", "description": "github.pr via gh, default 120s. Ignores own pushes and comments. Read changed lines at source.",
                                "properties": ["url": ["type": "string", "description": "https://HOST/OWNER/REPO/pull/NUMBER"],
                                               "wake_on": ["type": "array", "items": ["type": "string", "enum": PullRequestWatch.kinds], "description": "Default: all but ci"],
@@ -1382,7 +1398,7 @@ public enum GoalAttentionKind: String {
                  "work_state": ["type": "string", "enum": ["agent", "human", "external"], "description": "Who moves the goal next. human requires human_actions (sent in this call, or already open on the goal); external requires external_checks; otherwise agent."],
                  "human_actions": ["type": "array", "items": ["type": "string"], "description": "Replace open requests (≤20 Markdown lines of ≤2000 characters, [] clears). Link items the user must open. Send it in the call that sets work_state=human."],
                  "action_choices": actionChoices, "denied_calls": deniedCalls,
-                 "artifacts": replaceArtifacts, "add_artifacts": addArtifacts, "remove_artifacts": strings,
+                 "artifacts": replaceArtifacts, "add_artifacts": addArtifacts, "remove_artifacts": artifactNames("Remove by URL, worktree path, app path, snapshot or ID."),
                  "finish_artifacts": finishArtifacts, "unfinish_artifacts": unfinishArtifacts, "pin_artifacts": pinArtifacts, "unpin_artifacts": unpinArtifacts,
                  "external_checks": ["type": "array", "items": check, "description": "Replace up to 20 checks ([] clears). condition and check_method each 1–2000 characters, ISO8601 next_check_at at least 60s ahead. Missing method or invalid time becomes a clarification request. At most one of trigger, pr_watch or issue_watch per check. Output uses trigger."],
                  "completion_evidence": text, "status": ["type": "string", "enum": ["active", "done"]], "acknowledge_ids": strings]),

@@ -10,6 +10,10 @@ final class InlineAppsUITests: FixtureUITestCase {
     static let request = "Choose what to archive in the app below"
 
     override func prepareFixture() throws {
+        if name.contains("Artifact") {
+            XCTAssertEqual(call("/app", ["goal": Self.goal, "artifacts": "1"]), "posted")
+            return
+        }
         if name.contains("Request") {
             // #484: the lead asks the user to answer in the app, which names that request.
             XCTAssertEqual(call("/app", ["goal": Self.goal, "request": Self.request]), "posted")
@@ -92,6 +96,42 @@ final class InlineAppsUITests: FixtureUITestCase {
         send.tap()
         XCTAssertTrue(app.navigationBars["Archive candidates"].waitForNonExistence(timeout: 10))
         XCTAssertTrue(text(containing: Self.resultPhrase).waitForExistence(timeout: 20), "the result appears in the discussion")
+        until(20) { self.call("/app-state", ["goal": Self.goal]).hasSuffix("results=1") }
+    }
+
+    func testArtifactSharesChoicesAndSendsToDiscussion() {
+        openGoal()
+        let artifacts = app.buttons["goalArtifacts"]
+        XCTAssertTrue(artifacts.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["goalAgents"].exists)
+        shot("artifacts-01-goal")
+        artifacts.tap()
+        let row = element("artifactApp")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertFalse(text(containing: "Previous list").exists)
+        shot("artifacts-02-list")
+        let finished = element("finishedArtifacts")
+        XCTAssertTrue(finished.exists)
+        finished.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Previous list")).firstMatch.waitForExistence(timeout: 5))
+        let web = openPane(from: row)
+        shot("artifacts-03-fullscreen")
+        web.switches["Keep"].firstMatch.tap()
+        until(20) { self.call("/app-state", ["goal": Self.goal]).contains(#""anki-tools":"keep""#) }
+        back()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        back()
+        let reopened = openPane(from: card("Continue"))
+        XCTAssertEqual(reopened.switches["Keep"].firstMatch.value as? String, "1")
+        back()
+        artifacts.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        let again = openPane(from: row)
+        again.buttons["Send choices"].tap()
+        let send = app.buttons["Send"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        send.tap()
+        XCTAssertTrue(text(containing: Self.resultPhrase).waitForExistence(timeout: 20))
         until(20) { self.call("/app-state", ["goal": Self.goal]).hasSuffix("results=1") }
     }
 

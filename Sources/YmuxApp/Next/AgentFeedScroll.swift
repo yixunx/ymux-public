@@ -71,6 +71,69 @@ struct FeedScrollAnchor: Equatable {
     var scrollOriginY: CGFloat
     var distanceFromBottom: CGFloat
     var documentHeight: CGFloat
+    var row: FeedReadingRow?
+}
+
+struct FeedReadingRow: Equatable {
+    var id: String
+    var top: CGFloat
+}
+
+struct FeedRowFrames: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+/// A lazy group's height is an estimate until its rows have been measured.
+/// Restore a reader by row and offset, not an absolute Y in the old estimate.
+struct FeedTimelineScroll<Content: View>: View {
+    let controller: AgentFeedScrollController
+    let jump: FeedToolJump?
+    let restore: FeedReadingRow?
+    @ViewBuilder let content: () -> Content
+    @State private var pending: FeedReadingRow?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(content: content)
+                .onAppear {
+                    guard jump == nil, let restore else { return }
+                    pending = restore
+                    proxy.scrollTo(restore.id, anchor: .top)
+                    // A turn may have ended while away. Don't apply a stale
+                    // offset if the reader opens that folded group later.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { pending = nil }
+                }
+                .onChange(of: jump, initial: true) { _, jump in
+                    // Let a folded group open before asking the lazy stack to
+                    // materialize the destination for ScrollMarker to center.
+                    guard let jump, !jump.didScroll else { return }
+                    pending = nil
+                    let generation = controller.timelineGeneration
+                    DispatchQueue.main.async {
+                        guard controller.timelineGeneration == generation, !jump.didScroll else { return }
+                        proxy.scrollTo(jump.id, anchor: .center)
+                    }
+                }
+                .onPreferenceChange(FeedRowFrames.self) { frames in
+                    controller.readingRow = frames.first { _, rect in
+                        rect.minY <= 0 && rect.maxY > -1
+                    }.map { FeedReadingRow(id: $0.key, top: $0.value.minY) }
+                    if let row = pending, let frame = frames[row.id] {
+                        pending = nil
+                        // Wait for SwiftUI to commit scrollTo before applying
+                        // the saved offset within this variable-height row.
+                        let generation = controller.timelineGeneration
+                        DispatchQueue.main.async {
+                            guard controller.timelineGeneration == generation else { return }
+                            controller.adjustReadingPosition(by: frame.minY - row.top)
+                        }
+                    }
+                }
+        }
+    }
 }
 
 /// Pure, deterministic state machine governing bottom-pinning and auto-follow in `AgentSessionFeedView`.
@@ -397,6 +460,7 @@ struct AgentFeedScrollState: Equatable {
     private var prependGeneration = 0
     private var headerRevealGeneration = 0
     private var pendingPostLayoutPin = false
+    var readingRow: FeedReadingRow?
     private var pendingRestoreAnchor: FeedScrollAnchor?
     private var prependBaseline: AgentFeedScrollState.PrependBaseline?
     private var pendingCollapsedHeaderReveal: CollapsedHeaderReveal?
@@ -569,7 +633,8 @@ struct AgentFeedScrollState: Equatable {
                 isPinnedToBottom: state.isPinnedToBottom,
                 scrollOriginY: metrics.scrollOriginY,
                 distanceFromBottom: metrics.distanceFromBottom,
-                documentHeight: metrics.documentHeight
+                documentHeight: metrics.documentHeight,
+                row: state.isPinnedToBottom ? nil : readingRow
             )
         }
         return FeedScrollAnchor(
@@ -580,7 +645,18 @@ struct AgentFeedScrollState: Equatable {
         )
     }
 
+    func adjustReadingPosition(by offset: CGFloat) {
+        guard let metrics = currentMetrics(), !state.isLiveScrolling else { return }
+        state.isPinnedToBottom = false
+        pendingRestoreAnchor = nil
+        let target = metrics.scrollOriginY + (metrics.isFlipped ? offset : -offset)
+        applyScroll(toY: min(max(target, min(metrics.topOriginY, metrics.bottomOriginY)),
+                             max(metrics.topOriginY, metrics.bottomOriginY)))
+        publishPinnedState()
+    }
+
     func restoreAnchor(_ anchor: FeedScrollAnchor?) {
+        readingRow = nil
         animationGeneration += 1
         prependGeneration += 1
         headerRevealGeneration += 1

@@ -270,7 +270,9 @@ extension HostAPI {
         /// When the entry was marked finished (#316, feature `artifacts.finished`); nil while current.
         public var finishedAt: Date?
         public var pinnedAt: Date?
-        public init(title: String, url: String, detail: String?, worktree: String?, updatedAt: Date?, addedAt: Date?, finishedAt: Date? = nil, pinnedAt: Date? = nil) { self.title = title; self.url = url; self.detail = detail; self.worktree = worktree; self.updatedAt = updatedAt; self.addedAt = addedAt; self.finishedAt = finishedAt; self.pinnedAt = pinnedAt }
+        public var appSnapshot: String?
+        public var appSource: String?
+        public init(title: String, url: String, detail: String?, worktree: String?, updatedAt: Date?, addedAt: Date?, finishedAt: Date? = nil, pinnedAt: Date? = nil, appSnapshot: String? = nil, appSource: String? = nil) { self.title = title; self.url = url; self.detail = detail; self.worktree = worktree; self.updatedAt = updatedAt; self.addedAt = addedAt; self.finishedAt = finishedAt; self.pinnedAt = pinnedAt; self.appSnapshot = appSnapshot; self.appSource = appSource }
     }
     public struct WorkspaceCheck: Codable, Sendable, Equatable {
         public var id: String; public var condition: String; public var method: String; public var nextCheck: Date

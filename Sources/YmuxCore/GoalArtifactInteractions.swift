@@ -33,14 +33,27 @@ extension Coordinator {
         let artifact = changed.remove(at: index)
         try saveGoalArtifacts(changed, at: goalIndex, event: "goal.artifact_removed", now: now)
 
-        artifactRemovals = artifactRemovals.filter { $0.value.expiresAt > now }
         let token = UUID()
         artifactRemovals[token] = GoalArtifactRemoval(
             goalID: goalID, artifact: artifact, index: index,
             previousID: index > 0 ? artifacts[index - 1].id : nil,
             nextID: changed.indices.contains(index) ? changed[index].id : nil,
             expiresAt: now.addingTimeInterval(30))
+        expireArtifactRemovals(now)
+        if artifact.appSnapshot != nil {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(30))
+                self?.expireArtifactRemovals(Date())
+            }
+        }
         return token
+    }
+
+    private func expireArtifactRemovals(_ now: Date) {
+        for (token, removal) in artifactRemovals where removal.expiresAt <= now {
+            artifactRemovals[token] = nil
+            if let snapshot = removal.artifact.appSnapshot { discardUnusedApps([snapshot], goalID: removal.goalID) }
+        }
     }
 
     public func undoGoalArtifactRemoval(_ goalID: String, token: UUID) throws {
@@ -49,7 +62,7 @@ extension Coordinator {
 
     func undoGoalArtifactRemoval(_ goalID: String, token: UUID, now: Date) throws {
         try ensureGoalNotMoving(goalID)
-        artifactRemovals = artifactRemovals.filter { $0.value.expiresAt > now }
+        expireArtifactRemovals(now)
         guard let removal = artifactRemovals[token], removal.goalID == goalID,
               let goalIndex = state.goals?.firstIndex(where: { $0.id == goalID }) else {
             throw YmuxError.message("The time to undo this removal has passed.")

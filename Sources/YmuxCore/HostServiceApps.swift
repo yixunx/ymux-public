@@ -8,6 +8,9 @@ extension HostService {
     private func appRef(_ app: HostAPI.AppRef) throws -> InlineApp.Ref {
         guard let ref = app.ref, (0..<InlineApp.maximumAppsPerEntry).contains(ref.index) else { throw HostAPI.Failure(.badRequest, "Name a discussion app") }
         if case .goal(let id) = ref.surface, model.state.goals?.contains(where: { $0.id == id }) != true { throw HostAPI.Failure(.notFound, "No goal \(id)") }
+        if ref.artifactID != nil, !features.contains(HostAPI.Feature.artifactsApps.rawValue) {
+            throw HostAPI.Failure(.unknownMethod, "Update the host to use apps in Artifacts")
+        }
         return ref
     }
     private func appMissing<T>(_ body: () throws -> T) throws -> T {
@@ -36,6 +39,6 @@ extension HostService {
         let ref = try appRef(p.app)
         _ = try appMissing { try model.inlineAppEntry(ref) }
         let entry = try model.reloadInlineAppNow(ref)
-        return HostAPI.AppReloaded(revision: revision, entry: Self.wireEntry(entry))
+        return HostAPI.AppReloaded(revision: revision, entry: entry.map(Self.wireEntry), snapshot: try model.inlineAppEntry(ref).snapshot)
     }
 }

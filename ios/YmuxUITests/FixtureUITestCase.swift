@@ -121,6 +121,14 @@ class FixtureUITestCase: XCTestCase {
         app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", value)).firstMatch
     }
 
+    func goalMenu(_ action: String) -> XCUIElement {
+        let menu = app.buttons["goalMore"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        let item = app.buttons[action]
+        XCTAssertTrue(item.waitForExistence(timeout: 5))
+        return item
+    }
     func back() { app.navigationBars.buttons.firstMatch.tap() }
 
     /// Scrolls the list on screen to its top with a tap on the status bar (beside the clock,
