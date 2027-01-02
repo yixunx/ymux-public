@@ -12,6 +12,12 @@ Native macOS workspace for Codex orchestration. Work directly on this repository
 - Run `scripts/run-tests.py` (builds, then runs every Mac test in about 1.2 minutes; `--filter <regex>` picks some; `swift test` works too, but takes 8 to 10), `scripts/linux-test.sh --parallel` for core changes, and the iOS UI suites for the screens you changed; docs/verification.md lists the commands. Live probes may make short Codex calls; document exactly what was verified.
 - Document changes to contracts and limitations in docs and README.
 
+## Goal Manager App-Action Parity Principle
+
+Every change to a user-facing action, toggle or setting on Mac, iOS or a host must make it discoverable and executable by the root Goal Manager in the same change. Reuse an appropriate Goal Manager tool or add a validated action to `ymux_app_action`. Check host scope and unsupported clients. The only exception is an explicit security boundary. Document its rationale in [the architecture](docs/architecture.md#goal-manager-app-action-parity-principle).
+
+Update `ManagerAppActionTests` for discovery, execution and rejection paths when actions change. Run `./scripts/render-prompts.sh` and commit any resulting prompt changes.
+
 ## Development and distribution
 
 - Use `./scripts/dev.sh` and the fixed `~/Applications/ymux Dev.app` identity for all UI tests. Quit Dev normally before `--launch` to load the new binary. Keep Dev data separate; never use task-specific bundle IDs or ad-hoc signing.

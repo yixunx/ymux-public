@@ -4,6 +4,8 @@ These Markdown files are the instructions and guides ymux sends. They're compile
 
 **To read**, open a complete example under "What it gets". **To change** something, edit the source file beside it (or say what you'd like changed, naming the example).
 
+The root Goal Manager discovers app actions on the host through `ymux_app_action`. Keep individual action schemas out of the session prompt. Follow the [app-action parity principle](../docs/architecture.md#goal-manager-app-action-parity-principle) when the UI or host changes.
+
 ## Sessions
 
 A session gets its stable instructions via its provider's system/developer prompt mechanism (`--append-system-prompt-file` on Claude Code, `developerInstructions` on Codex, `before_agent_start` system prompt sections on Pi, and `_meta.antigravity.systemPrompt.append` on Antigravity; #522). Because they live in the system prompt, they survive compaction and are refreshed at an idle turn boundary only when the text changes: a new ymux version, or for the goal manager an edit to the routing instructions. They never depend on a goal's state; what applies only sometimes is in a guide.

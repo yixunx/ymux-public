@@ -37,7 +37,7 @@ import YmuxCore
         guard settings.theme != id else { latest?.cancel(); latest = nil; return }
         settings.theme = id
         change(to: settings.workspaceTheme, in: LedgerStack.onScreen,
-               apply: { [weak model] in model?.state.settings.theme = id },
+               apply: { [weak model] in model?.state.settings.theme = id; model?.saveUI() },
                flipped: { [weak model] in if let model { TerminalRuntime.shared.applyAppearance(model.state.settings) } })
     }
 

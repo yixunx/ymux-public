@@ -15,7 +15,7 @@ import YmuxProtocol
         var sending: Bool = false
         var composerError: String? = nil
         var expandedIDs: Set<String> = []
-        var collapsedRunningIDs: Set<String> = []
+        var collapsedInTurn: Set<String> = []
         var stepsExpanded: Bool = false
         var showFind: Bool = false
         var findQuery: String = ""
@@ -24,7 +24,11 @@ import YmuxProtocol
         var inspection = InspectionDrawerState()
 
         func automaticRows(in result: FeedBuildResult) -> Set<String> {
-            result.autoExpandedRowIDs.union(result.runningRowIDs.subtracting(collapsedRunningIDs))
+            result.autoExpandedRowIDs.union(result.activeTurnRowIDs.subtracting(collapsedInTurn))
+        }
+
+        func automaticGroups(in result: FeedBuildResult) -> Set<String> {
+            result.autoExpandedGroupIDs.union(result.activeTurnGroupIDs.subtracting(collapsedInTurn))
         }
     }
 
@@ -99,24 +103,31 @@ import YmuxProtocol
         states[key]?.expandedIDs.contains(id) ?? false
     }
 
-    func toggleExpanded(_ id: String, for key: String, running: Bool = false) {
+    func toggleExpanded(_ id: String, for key: String, in result: FeedBuildResult? = nil, blockID: String? = nil) {
+        // A search hit must stay visible without changing the user's unfiltered choice.
+        guard result?.autoExpandedGroupIDs.contains(id) != true,
+              result?.autoExpandedRowIDs.contains(id) != true else { return }
+        let tool = result?.activeTurnRowIDs.contains(id) == true
+        let automatic = tool || result?.activeTurnGroupIDs.contains(id) == true
         update(key) { s in
-            if s.expandedIDs.contains(id) || (running && !s.collapsedRunningIDs.contains(id)) {
+            // A surfaced edit under a closed group has its details folded, too.
+            let blockClosed = blockID.map { s.collapsedInTurn.contains($0) } ?? false
+            if s.expandedIDs.contains(id) || (automatic && !blockClosed && !s.collapsedInTurn.contains(id)) {
                 s.expandedIDs.remove(id)
                 s.expandedIDs.remove("keep:" + id)
-                if running { s.collapsedRunningIDs.insert(id) }
+                if automatic { s.collapsedInTurn.insert(id) }
             } else {
-                s.collapsedRunningIDs.remove(id)
+                s.collapsedInTurn.remove(id)
                 s.expandedIDs.insert(id)
-                // Keep a manually reopened tool visible after it leaves the live rows.
-                if running { s.expandedIDs.insert("keep:" + id) }
+                // A reopened tool remains visible even when its group folds at turn end.
+                if tool { s.expandedIDs.insert("keep:" + id) }
             }
         }
     }
 
-    func retainRunningOverrides(_ ids: Set<String>, for key: String) {
-        guard states[key]?.collapsedRunningIDs.isEmpty == false else { return }
-        update(key) { $0.collapsedRunningIDs.formIntersection(ids) }
+    func clearTurnOverrides(for key: String) {
+        guard states[key]?.collapsedInTurn.isEmpty == false else { return }
+        update(key) { $0.collapsedInTurn.removeAll() }
     }
 
     /// Atomically saves the outgoing session's scroll anchor and restores the incoming session's
@@ -131,7 +142,7 @@ import YmuxProtocol
         guard activeKey != newKey else { return }
         if let oldKey = activeKey {
             scrollAnchors[oldKey] = scrollController.captureAnchor()
-            retainRunningOverrides([], for: oldKey)
+            clearTurnOverrides(for: oldKey)
         }
         activeKey = newKey
         let restored = scrollAnchors[newKey]

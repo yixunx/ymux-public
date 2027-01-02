@@ -39,6 +39,9 @@ import Combine
     public var remoteSidebarGoals: (() -> [SidebarOrder.Remote])?
     /// The remote hosts this Mac shows, for the goal manager's host tools (#282). The app sets it; without it there are none.
     public var remoteHosts: (() -> [RemoteHost])?
+    package var macAppearance: MacAppearance?
+    /// The optional phone extension offers only its AC power preference, while enabled.
+    package var phoneKeepAwake: ((Bool?) -> Bool?)?
     /// The Mac supplies its local focused pane preference. A headless host has no pane style.
     public var focusedPanePreference: ((FocusedPaneStyle?) -> FocusedPaneStyle)?
     /// Whether the user is typing, for work that waits for a pause; see `ViewRefresh`.

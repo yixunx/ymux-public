@@ -121,8 +121,12 @@ extension Coordinator {
 }
 
 extension HostAPI.UsageLimits {
-    var agentFields: Object {
-        let iso = ISO8601DateFormatter()
+    var agentFields: Object { agentFields(includeErrorDetails: true) }
+
+    /// The manager settings view aggregates snapshots from other hosts. Report
+    /// failure without forwarding any free-form diagnostic from those hosts.
+    func agentFields(includeErrorDetails: Bool) -> Object {
+        let iso = HostISO8601()
         var fields: Object = [:]
         for provider in providers {
             var item: Object = ["windows": provider.windows.map { window -> Object in
@@ -132,7 +136,7 @@ extension HostAPI.UsageLimits {
                 return result
             }]
             item["updated_at"] = provider.updatedAt.map(iso.string)
-            item["error"] = provider.error
+            item["error"] = provider.error.map { includeErrorDetails ? $0 : "Usage unavailable" }
             if provider.refreshing { item["refreshing"] = true }
             fields[provider.id] = item
         }

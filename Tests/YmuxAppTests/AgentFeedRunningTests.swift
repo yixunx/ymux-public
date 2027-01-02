@@ -13,89 +13,154 @@ final class AgentFeedRunningTests: XCTestCase {
         FeedPresentation.build(items: items, options: .init(isActiveTurn: active, filterQuery: query))
     }
 
-    @MainActor
-    func testOnlyToolsWithDetailsAtTheActiveTailOpen() {
-        let live = command("live")
-        let result = build([live])
-        guard case .singleWork = result.turns.last?.blocks.last else { return XCTFail() }
-        let state = AgentFeedSessionStore.SessionUIState()
-        XCTAssertEqual(state.automaticRows(in: result), ["live"])
-        XCTAssertTrue(result.autoExpandedRowIDs.isEmpty)
-        XCTAssertTrue(build([live], active: false).runningRowIDs.isEmpty)
-        XCTAssertTrue(build([live, .init(kind: .assistant, text: "Done")]).runningRowIDs.isEmpty)
-        let history = build([live, .init(kind: .user, text: "Next"), command("new", .pending)])
-        XCTAssertEqual(history.runningRowIDs, ["new"])
-        let noDetails = build([.init(kind: .thought, text: "Considering"), .init(kind: .tool, toolStatus: .pending)])
-        XCTAssertTrue(noDetails.runningRowIDs.isEmpty)
-        XCTAssertTrue(noDetails.hasInProgressToolInActiveTurn)
+    func testAllRunsInActiveTurnOpenUntilTurnEndsOrNextPromptArrives() {
+        let items: [AgentFeedItem] = [
+            command("history"), .init(id: "prompt", kind: .user, text: "Run checks"),
+            command("a", .completed), command("b", .failed),
+            .init(kind: .assistant, text: "Retrying"), command("c", .cancelled),
+            .init(kind: .assistant, text: "Again"), command("d"), command("e", .pending),
+            .init(kind: .assistant, text: "Still checking")
+        ]
+        let active = build(items)
+        XCTAssertEqual(active.activeTurnID, "turn:prompt")
+        XCTAssertEqual(active.activeTurnRowIDs, ["a", "b", "c", "d", "e"])
+        XCTAssertEqual(active.activeTurnGroupIDs, ["group:a", "group:d"])
+        XCTAssertTrue(active.autoExpandedGroupIDs.isEmpty)
+        XCTAssertTrue(active.autoExpandedRowIDs.isEmpty)
+        XCTAssertTrue(active.hasInProgressToolInActiveTurn)
+        let finished = build(items, active: false)
+        XCTAssertNil(finished.activeTurnID)
+        XCTAssertTrue(finished.activeTurnRowIDs.isEmpty)
+        XCTAssertTrue(finished.activeTurnGroupIDs.isEmpty)
+        XCTAssertFalse(finished.hasInProgressToolInActiveTurn)
+
+        let next = build(items + [.init(id: "new", kind: .user, text: "Next"), command("f", .completed)])
+        XCTAssertEqual(next.activeTurnID, "turn:new")
+        XCTAssertEqual(next.activeTurnRowIDs, ["f"])
+        XCTAssertTrue(next.activeTurnGroupIDs.isEmpty)
+        XCTAssertFalse(next.hasInProgressToolInActiveTurn)
+        let window = FeedPresentation.build(items: items, options: .init(isActiveTurn: true, maxTailBlocks: 1))
+        XCTAssertEqual(window.activeTurnID, active.activeTurnID)
+        XCTAssertTrue(window.hasInProgressToolInActiveTurn)
+    }
+
+    func testThoughtsAndToolsWithoutDetails() {
+        let items: [AgentFeedItem] = [
+            .init(id: "t1", kind: .thought, text: "Considering\nhidden match"),
+            .init(id: "t2", kind: .thought, text: "Checking"),
+            .init(kind: .assistant, text: "Progress"),
+            .init(id: "t3", kind: .thought, text: "Planning"),
+            .init(id: "pending", kind: .tool, toolStatus: .pending)
+        ]
+        let active = build(items)
+        XCTAssertTrue(active.activeTurnRowIDs.isEmpty)
+        XCTAssertEqual(active.activeTurnGroupIDs, ["group:t3"])
+        XCTAssertTrue(active.hasInProgressToolInActiveTurn)
+        let search = build(items, query: "hidden match")
+        XCTAssertEqual(search.autoExpandedRowIDs, ["t1"])
+        XCTAssertEqual(search.autoExpandedGroupIDs, ["group:t1"])
     }
 
     @MainActor
-    func testParallelToolsAndManualDisclosureAcrossCompletion() {
-        for end in [AgentFeedItem.ToolStatus.completed, .failed, .cancelled] {
-            let store = AgentFeedSessionStore()
-            let history = (0..<80).map { command("old\($0)", .completed) }
-            let result = build(history + [command("a"), command("b", .pending)])
-            guard case .workGroup(let group) = result.turns.last?.blocks.last else { return XCTFail() }
-            XCTAssertEqual(group.surfacedCollapsedRowIDs, ["a", "b"])
-            XCTAssertTrue(result.autoExpandedGroupIDs.isEmpty)
-            XCTAssertEqual(store.state(for: "s").automaticRows(in: result), ["a", "b"])
-
-            store.toggleExpanded("a", for: "s", running: true)
-            XCTAssertEqual(store.state(for: "s").automaticRows(in: result), ["b"])
-            store.toggleExpanded("a", for: "s", running: true)
-            XCTAssertTrue(store.isExpanded("a", for: "s"))
-            let done = build(history + [command("a", end), command("b", end)])
-            guard case .workGroup(let finished) = done.turns.last?.blocks.last else { return XCTFail() }
-            store.retainRunningOverrides(done.runningRowIDs, for: "s")
-            let state = store.state(for: "s")
-            XCTAssertTrue(state.automaticRows(in: done).isEmpty)
-            XCTAssertTrue(state.expandedIDs.contains("a"))
-            XCTAssertFalse(state.expandedIDs.contains(finished.id))
-            XCTAssertEqual(finished.collapsedRows(expandedIDs: state.expandedIDs).map(\.id), ["a"])
-            store.toggleExpanded("a", for: "s")
-            XCTAssertTrue(finished.collapsedRows(expandedIDs: store.state(for: "s").expandedIDs).isEmpty)
-        }
-    }
-
-    @MainActor
-    func testManualCollapseSurvivesStreamingAndFilteringUntilEndOrSwitch() {
+    func testManualRowAndGroupOverridesAcrossCompletionAndFurtherUpdates() {
         let store = AgentFeedSessionStore()
-        var item = command("live")
-        store.toggleExpanded(item.id, for: "s", running: true)
-        item.output = "needle\nlatest"
-        let next = build([item])
-        let miss = build([item], query: "absent")
-        store.retainRunningOverrides(miss.runningRowIDs, for: "s")
-        XCTAssertTrue(store.state(for: "s").automaticRows(in: next).isEmpty)
-        let hit = build([item], query: "needle")
-        XCTAssertEqual(hit.autoExpandedRowIDs, [item.id])
-        XCTAssertEqual(store.state(for: "s").automaticRows(in: hit), [item.id])
-        XCTAssertTrue(store.state(for: "s").automaticRows(in: next).isEmpty)
-        store.retainRunningOverrides(build([item], active: false).runningRowIDs, for: "s")
-        XCTAssertEqual(store.state(for: "s").automaticRows(in: next), [item.id])
+        let first = build([command("a")])
+        store.toggleExpanded("a", for: "s", in: first)
+        let second = build([command("a", .completed), command("b")])
+        XCTAssertEqual(store.state(for: "s").automaticRows(in: second), ["b"])
+        store.toggleExpanded("group:a", for: "s", in: second)
+        let items = [command("a", .completed), command("b", .completed), command("c")]
+        let third = build(items)
+        XCTAssertTrue(store.state(for: "s").automaticGroups(in: third).isEmpty)
+        XCTAssertEqual(store.state(for: "s").automaticRows(in: third), ["b", "c"])
+        guard case .workGroup(let group) = third.turns.last?.blocks.last else { return XCTFail() }
+        XCTAssertTrue(group.collapsedRows(expandedIDs: []).isEmpty)
+        store.toggleExpanded("group:a", for: "s", in: third)
+        store.toggleExpanded("a", for: "s", in: third)
+        let done = build(items, active: false)
+        store.clearTurnOverrides(for: "s")
+        let state = store.state(for: "s")
+        XCTAssertTrue(state.automaticRows(in: done).isEmpty)
+        XCTAssertTrue(state.automaticGroups(in: done).isEmpty)
+        XCTAssertTrue(state.expandedIDs.contains("group:a"))
+        XCTAssertTrue(state.expandedIDs.contains("a"))
+        XCTAssertFalse(state.expandedIDs.contains("b"))
+        guard case .workGroup(let finished) = done.turns.last?.blocks.last else { return XCTFail() }
+        store.toggleExpanded("group:a", for: "s", in: done)
+        XCTAssertEqual(finished.collapsedRows(expandedIDs: store.state(for: "s").expandedIDs).map(\.id), ["a"])
+        store.toggleExpanded("a", for: "s", in: done)
+        XCTAssertTrue(finished.collapsedRows(expandedIDs: store.state(for: "s").expandedIDs).isEmpty)
+    }
 
-        store.toggleExpanded(item.id, for: "s", running: true)
+    @MainActor
+    func testSurfacedEditsUnderManuallyCollapsedGroupStillToggleOnFirstClick() {
+        let edits = (1...4).map { index in
+            AgentFeedItem(id: "edit\(index)", kind: .tool, toolStatus: .completed, diffOld: "a", diffNew: "b")
+        }
+        let store = AgentFeedSessionStore()
+        let items = [command("a")] + edits.prefix(3)
+        let active = build(items)
+        guard case .workGroup(let group) = active.turns.last?.blocks.last else { return XCTFail() }
+        store.toggleExpanded(group.id, for: "s", in: active, blockID: group.id)
+        XCTAssertEqual(group.collapsedRows(expandedIDs: []).map(\.id), ["edit1", "edit2", "edit3"])
+        store.toggleExpanded("edit1", for: "s", in: active, blockID: group.id)
+        XCTAssertTrue(store.isExpanded("edit1", for: "s"))
+        store.toggleExpanded("edit1", for: "s", in: active, blockID: group.id)
+        XCTAssertFalse(store.isExpanded("edit1", for: "s"))
+        store.toggleExpanded(group.id, for: "s", in: active, blockID: group.id)
+        XCTAssertEqual(store.state(for: "s").automaticRows(in: active), ["a", "edit2", "edit3"])
+        let done = build(items, active: false)
+        guard case .workGroup(let three) = done.turns.last?.blocks.last else { return XCTFail() }
+        XCTAssertEqual(three.collapsedRows(expandedIDs: []).map(\.id), ["edit1", "edit2", "edit3"])
+        guard case .workGroup(let four) = build(edits, active: false).turns.last?.blocks.last else { return XCTFail() }
+        XCTAssertTrue(four.collapsedRows(expandedIDs: []).isEmpty)
+    }
+
+    @MainActor
+    func testSearchTakesPrecedenceWithoutLosingTurnOverridesAndSwitchClearsThem() {
+        let store = AgentFeedSessionStore()
+        var items = [command("a", .completed), command("b")]
+        let first = build(items)
+        store.toggleExpanded("b", for: "s", in: first)
+        store.toggleExpanded("group:a", for: "s", in: first)
+        items[1].output = "needle\nlatest"
+        let miss = build(items, query: "absent")
+        XCTAssertEqual(miss.activeTurnID, first.activeTurnID)
+        XCTAssertTrue(miss.turns.isEmpty)
+        let hit = build(items, query: "latest")
+        XCTAssertEqual(store.state(for: "s").automaticRows(in: hit), ["a", "b"])
+        XCTAssertEqual(store.state(for: "s").automaticGroups(in: hit), ["group:a"])
+        store.toggleExpanded("b", for: "s", in: hit)
+        store.toggleExpanded("group:a", for: "s", in: hit)
+        let next = build(items)
+        XCTAssertEqual(store.state(for: "s").automaticRows(in: next), ["a"])
+        XCTAssertTrue(store.state(for: "s").automaticGroups(in: next).isEmpty)
+        XCTAssertTrue(store.state(for: "s").expandedIDs.isEmpty)
         var key: String? = "s"
         store.switchActiveSession(from: &key, to: "other", scrollController: AgentFeedScrollController())
-        XCTAssertTrue(store.state(for: "s").collapsedRunningIDs.isEmpty)
-        XCTAssertEqual(store.state(for: "other").automaticRows(in: next), [item.id])
+        XCTAssertTrue(store.state(for: "s").collapsedInTurn.isEmpty)
+        XCTAssertEqual(store.state(for: "s").automaticRows(in: next), ["a", "b"])
+        XCTAssertEqual(store.state(for: "other").automaticGroups(in: next), ["group:a"])
     }
 
     @MainActor
     func testDisclosureInvalidatesOnlyTheAffectedBlock() throws {
         let router = AgentFeedActionRouter()
-        func view(_ block: FeedBlock, open: Set<String>) -> FeedBlockView {
+        func view(_ block: FeedBlock, rows: Set<String> = [], groups: Set<String> = []) -> FeedBlockView {
             FeedBlockView(block: block, events: [:], onInspect: { _ in }, markdown: [:], fontSize: 13,
                           theme: WorkspaceTheme.midnight, highlightQuery: "", expandedIDs: [],
-                          autoExpandedGroupIDs: [], autoExpandedRowIDs: open, isWaitingForApproval: false,
+                          autoExpandedGroupIDs: groups, autoExpandedRowIDs: rows, isWaitingForApproval: false,
                           reduceMotion: true, router: router, onToggle: { _ in })
         }
         for items in [[command("live")], [command("old", .completed), command("live")]] {
             let result = build(items)
             let block = try XCTUnwrap(result.turns.last?.blocks.last)
-            XCTAssertNotEqual(view(block, open: result.runningRowIDs), view(block, open: []))
-            XCTAssertEqual(view(block, open: []), view(block, open: ["unrelated"]))
+            let open = view(block, rows: result.activeTurnRowIDs, groups: result.activeTurnGroupIDs)
+            XCTAssertNotEqual(open, view(block, groups: result.activeTurnGroupIDs))
+            XCTAssertEqual(view(block), view(block, rows: ["unrelated"], groups: ["group:other"]))
+            if case .workGroup = block {
+                XCTAssertNotEqual(open, view(block, rows: result.activeTurnRowIDs))
+            }
         }
     }
 
@@ -143,7 +208,8 @@ final class AgentFeedRunningTests: XCTestCase {
             for index in 80..<84 { items[index].output = prefix + "update \(revision)" }
             let result = FeedPresentation.build(items: items, options: .init(isActiveTurn: true), cache: cache)
             guard case .workGroup(let group) = result.turns.last?.blocks.last else { return XCTFail() }
-            XCTAssertEqual(result.runningRowIDs.count, 4)
+            XCTAssertEqual(result.activeTurnRowIDs.count, 84)
+            XCTAssertEqual(result.activeTurnGroupIDs, ["group:old0"])
             for row in group.surfacedCollapsedRows {
                 XCTAssertEqual(row.outputPresentation.preview?.hiddenLines, 191)
                 XCTAssertEqual(row.outputPresentation.preview?.text.hasSuffix("update \(revision)"), true)

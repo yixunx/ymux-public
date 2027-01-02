@@ -46,7 +46,21 @@ What's different on Linux:
 
 ## Manager tools
 
+### Goal Manager App-Action Parity Principle
+
+When a user-facing action, toggle or setting changes on Mac, iOS or a host, make it discoverable and executable by the root Goal Manager in the same change. Check existing tools first, including their ownership constraints. For example, project archiving uses `ymux_set_project_archived`, and schedules use `ymux_list_scheduled_goals` and `ymux_update_scheduled_goal`. For other actions extend the host catalog in `ManagerAppAction.swift`, validate against the advertised schema and call the UI's Coordinator or HostClient operation. Cover discovery, execution, role checks, invalid input and unavailable hosts in `ManagerAppActionTests`. Run `./scripts/render-prompts.sh` and commit any rendered changes.
+
+The only exception is a documented security boundary. Record the reason here when adding one and get explicit user sign-off before expanding authority. Keep credentials, pairing, executable paths, host configuration and daemon control outside the catalog because they grant access or control execution. Human approvals, trust rules, script decisions, routing instructions, auto-sending dictation and posting as the user must stay under human control. Protect private transcripts and drafts, destructive deletion, cross-host workspace transfers and restoring or replacing live conversations. Avoid arbitrary file and defaults writes, system-wide keystrokes and taking focus. A manager on one host gains no general right to control other hosts.
+
+### App action dispatch
+
 Only a goal manager gets `ymux_app_action` (#552, tool revision 18). The host checks the caller before returning cached results and again at dispatch. `list` filters summaries by category or query, `describe` returns one action’s schema and safety rules, and `run` validates its arguments against that schema. Changes require explicit user direction. The normal `ymux_update_goal` completion rules still apply to every role.
+
+The outer tool schema is stable. A Codex thread with revision 18 already has the tool and discovers new actions by calling `list` on the updated host. Threads predating the tool need a new conversation. The host never sends the full action catalog in the static prompt.
+
+`get_app_settings` returns local `show_usage_limits` and optional cached `usage_limits`. Each connected peer in `remote_hosts` reports capability support and, if supported, the same fields. `set_app_preference` with `show_usage_limits` and `refresh_usage_limits` default to the executing host. Supplying `host_id` targets one connected peer via `settings.setUsageLimits` or `usage.limits.refresh`. No offline queue or polling override is used. A refresh acknowledges the request, with samples arriving asynchronously under the host's cooldowns. The Mac's `RemoteHosts` supplies `Coordinator.remoteHosts`. A headless host handles local usage directly and rejects missing peers and Mac-only preferences. The optional phone extension supplies only the keep-awake preference when phone access is already enabled. Changing it cannot start the listener.
+
+Sidebar groups belong to the displaying host, including membership of remote goals. Dissolving a group preserves all goals. The Mac supplies appearance and shortcut hooks to reuse its theme switcher, Dock icon and live key bindings. In-app shortcut changes reject conflicts, including the global hotkey.
 
 Session actions use the same Coordinator methods as the menus. View changes use `setHeadless` on the saved conversation. Each selected goal contributes its own lead and workers, including snoozed goals for `all_open_goals`. Busy agents are skipped unless an explicit interrupt succeeds and the same conversation becomes idle. Closing a goal uses Mark done and lets agents finish by default. Settings are allowlisted. The Mac supplies its focused pane preference through a closure, and new background goals copy the host’s fresh lead defaults. No credentials, approval policy or arbitrary settings keys are exposed.
 

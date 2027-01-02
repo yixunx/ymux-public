@@ -36,7 +36,18 @@ extension Coordinator {
                 models.append(entry)
             }
         }
-        return [
+        var result: Object = [
+            "show_usage_limits": usageLimits != nil,
+            "remote_hosts": (remoteHosts?() ?? []).filter { $0.link == .connected }.map { host -> Object in
+                var item: Object = ["host_id": host.config.id, "name": host.config.name,
+                                    "supports_usage_limits": host.hello?.supports(.usageLimits) == true]
+                if host.hello?.supports(.usageLimits) == true {
+                    let limits = host.status.value.usageLimits
+                    item["show_usage_limits"] = limits != nil
+                    item["usage_limits"] = limits?.agentFields(includeErrorDetails: false)
+                }
+                return item
+            },
             "provider_default_views": views, "model_catalog": models, "enabled_models": Self.groupedModels(availableModelChoices),
             "default_model": settings.defaultModel.map(Self.modelTriple) as Any? ?? NSNull(),
             "hibernate_idle_agents": settings.hibernatesIdleAgents,
@@ -45,13 +56,60 @@ extension Coordinator {
             "fresh_lead_threshold": settings.newBackgroundGoalThreshold,
             "notify_agent_posts": settings.notifiesAgentPosts, "notify_only_requests": settings.notifiesOnlyRequests
         ]
+        result["usage_limits"] = usageLimits?.agentFields(includeErrorDetails: false)
+        result["phone_keep_awake"] = phoneKeepAwake?(nil)
+        result["appearance"] = macAppearance?.values(settings)
+        return result
+    }
+
+    func connectedHost(_ id: String) throws -> RemoteHost {
+        guard let remoteHosts else { throw YmuxError.message("Remote hosts are unavailable on this host") }
+        guard let host = remoteHosts().first(where: { $0.config.id == id }) else { throw YmuxError.message("Unknown remote host. Check ymux_list_hosts.") }
+        guard host.link == .connected else { throw YmuxError.message("Remote host is offline. No command was queued.") }
+        return host
+    }
+
+    private func usageAction(hostID: String?, enabled: Bool?) async throws -> Object {
+        if let hostID {
+            let host = try connectedHost(hostID)
+            guard host.hello?.supports(.usageLimits) == true else { throw YmuxError.message("Update the remote host to support usage limits") }
+            // HostService checks the authoritative setting on refresh. A preceding set
+            // may already have succeeded while the workspace event is still in transit.
+            do {
+                if let enabled { try await host.client.setUsageLimits(enabled) }
+                else { try await host.client.refreshUsageLimits() }
+            } catch let failure as HostAPI.Failure where enabled == nil && failure.code == HostAPI.ErrorCode.rejected.rawValue {
+                throw YmuxError.message("Remote refresh rejected. Check that show_usage_limits is on.")
+            } catch {
+                throw YmuxError.message("Remote usage request failed. Check the connection and show_usage_limits before retrying.")
+            }
+        } else if let enabled {
+            setUsageLimits(enabled)
+        } else {
+            guard usageLimits != nil else { throw YmuxError.message("Usage limits are off. Enable show_usage_limits first.") }
+            refreshUsageLimits()
+        }
+        var result: Object = ["host_id": hostID ?? "local", "status": enabled == nil ? "refresh_requested" : "updated"]
+        result["show_usage_limits"] = enabled
+        return result
     }
 
     func settingsAction(_ name: String, _ args: Object) async throws -> Object {
         let provider = AgentProvider(rawValue: string(args["provider"]))
         switch name {
         case "get_app_settings": return appSettings
+        case "refresh_usage_limits":
+            return try await usageAction(hostID: args["host_id"] as? String, enabled: nil)
+        case "set_appearance":
+            guard let macAppearance else { throw YmuxError.message("Appearance requires the Mac app") }
+            try macAppearance.apply(args, model: self)
+            // WebKit may still be preparing the selected theme.
+            if args["theme"] != nil { return ["status": "requested", "applied": args] }
         case "refresh_model_capabilities":
+            if let id = args["host_id"] as? String {
+                let result = try await connectedHost(id).refreshModels()
+                return ["results": [["host_id": id, "status": String(describing: result.outcome)]]]
+            }
             // Discovery messages can contain CLI output. Report per-host outcomes only.
             var results = await refreshModelCapabilities().map { ["host_id": $0.id, "status": String(describing: $0.outcome)] }
             if !results.contains(where: { $0["host_id"] == "local" }) {
@@ -72,7 +130,12 @@ extension Coordinator {
             guard effort == nil || choice != nil else { throw YmuxError.message("Choose a listed effort for this model") }
             setModelAllowed(row, enabled: args["allowed"] as? Bool == true, choice: choice)
         case "set_app_preference":
-            if let enabled = args["hibernate_idle_agents"] as? Bool { state.settings.hibernateIdleAgents = enabled }
+            if let enabled = args["show_usage_limits"] as? Bool {
+                return try await usageAction(hostID: args["host_id"] as? String, enabled: enabled)
+            }
+            if let enabled = args["phone_keep_awake"] as? Bool {
+                guard phoneKeepAwake?(enabled) != nil else { throw YmuxError.message("Requires the Mac app with phone access already enabled") }
+            } else if let enabled = args["hibernate_idle_agents"] as? Bool { state.settings.hibernateIdleAgents = enabled }
             else if let enabled = args["notify_agent_posts"] as? Bool { state.settings.notifyAgentPosts = enabled }
             else if let enabled = args["notify_only_requests"] as? Bool { state.settings.notifyOnlyRequests = enabled }
             else if let enabled = args["fresh_lead_default"] as? Bool { state.settings.backgroundFreshLeadDefault = enabled }
@@ -91,6 +154,39 @@ extension Coordinator {
         guard let goal = view.goal(id) else { throw YmuxError.message("Unknown goal") }
         var result: Object = ["goal_id": id]
         switch name {
+        case "set_goal_projects", "set_artifact", "rename_goal":
+            guard let revision = args["expected_revision"] as? Int else { throw YmuxError.message("Missing revision") }
+            if name == "set_goal_projects" {
+                try setGoalProjects(id, projectIDs: args["project_ids"] as? [String] ?? [], expectedRevision: revision)
+            } else if name == "set_artifact" {
+                guard let item = goal.artifacts?.first(where: { $0.isNamed(by: string(args["artifact"])) }) else {
+                    throw YmuxError.message("Choose an artifact from this goal")
+                }
+                if let pinned = args["pinned"] as? Bool {
+                    try setGoalArtifactPinned(id, artifactID: item.id, pinned: pinned, expectedRevision: revision)
+                } else if let finished = args["finished"] as? Bool {
+                    try setGoalArtifactsFinished(id, artifactIDs: [item.id], finished: finished, expectedRevision: revision)
+                } else {
+                    try editGoalArtifact(id, artifactID: item.id, title: string(args["title"]), link: string(args["link"]),
+                                         detail: string(args["description"]), expectedRevision: revision)
+                }
+            } else {
+                try renameGoal(id, title: string(args["title"]), expectedRevision: revision)
+            }
+            result["revision"] = view.goal(id)?.revision
+        case "request_goal_update":
+            guard goal.status == "active" else { throw YmuxError.message("Choose an active goal") }
+            try requestGoalReview(id)
+        case "mark_goal_read":
+            markGoalUpdatesSeen(id)
+        case "poll_watch":
+            guard goal.status == "active", goalIsEffectivelyActive(goal),
+                  let check = goal.checks.first(where: { $0.id == string(args["check_id"]) }),
+                  check.scriptTrigger == nil, check.prWatch?.pullRequest != nil || check.issueWatch?.repository != nil else {
+                throw YmuxError.message("Choose an active built-in PR or issue watch")
+            }
+            pollPullRequestWatchNow(goalID: id, checkID: check.id)
+            result["poll_requested"] = true
         case "close_goal":
             guard goal.status != "done" else { throw YmuxError.message("Goal is already done") }
             result["stopping_agents"] = try markGoalDone(id, stopAgents: args["stop_agents"] as? Bool == true)

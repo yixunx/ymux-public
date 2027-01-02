@@ -6,7 +6,7 @@ import YmuxMac
 /// The sidebar's grouping (`@AppStorage`), also set from View → Group Goals By (#290).
 enum SidebarGrouping: String, CaseIterable {
     case status, project
-    static let key = "nextSidebarGrouping"
+    static let key = MacAppearance.grouping
     var title: String { self == .status ? "Status" : "Project" }
 }
 

@@ -1275,8 +1275,10 @@ public struct FeedBuildResult: Equatable, Sendable {
     public let totalRawMatchCount: Int
     public let autoExpandedGroupIDs: Set<String>
     public let autoExpandedRowIDs: Set<String>
-    /// Independent of filter matches so a hidden running row keeps its disclosure preference.
-    public let runningRowIDs: Set<String>
+    /// Independent of search matches. The turn identity survives filtering and tail windowing.
+    public var activeTurnID: String? = nil
+    public var activeTurnGroupIDs: Set<String> = []
+    public var activeTurnRowIDs: Set<String> = []
     public let hasInProgressToolInActiveTurn: Bool
     /// Number of earlier raw turns skipped during tail-windowed building (0 when full build or filtering).
     public let skippedEarlierTurnCount: Int
@@ -1719,8 +1721,12 @@ public enum FeedPresentation {
         var totalRawMatches = 0
         var autoExpandedGroups = Set<String>()
         var autoExpandedRows = Set<String>()
-        var runningRowIDs = Set<String>()
-        var hasInProgressToolInActiveTurn = false
+        let activeTurn = options.isActiveTurn ? rawTurns.last : nil
+        let hasInProgressToolInActiveTurn = activeTurn?.contains {
+            $0.kind == .tool && ($0.toolStatus == .inProgress || $0.toolStatus == .pending)
+        } ?? false
+        var activeTurnGroups = Set<String>()
+        var activeTurnRows = Set<String>()
 
         for slice in selectedTurnSlices {
             let isLastTurnActive = slice.isLastTurnActive
@@ -1743,9 +1749,14 @@ public enum FeedPresentation {
                 let activeLiveRows: [FeedWorkRow] = isTailOfActiveTurn
                     ? builtRows.filter { !$0.isThought && ($0.isInProgress || $0.isPending) }
                     : []
-                if !activeLiveRows.isEmpty {
-                    hasInProgressToolInActiveTurn = true
-                    runningRowIDs = Set(activeLiveRows.lazy.filter(\.hasDetails).map(\.id))
+                let groupID = "group:" + runItems[0].id
+                if isLastTurnActive {
+                    for row in builtRows where !row.isThought && row.hasDetails {
+                        activeTurnRows.insert(row.id)
+                    }
+                    if builtRows.count > 1 && builtRows.contains(where: { !$0.isThought }) {
+                        activeTurnGroups.insert(groupID)
+                    }
                 }
 
                 let matchingRows: [FeedWorkRow]
@@ -1767,7 +1778,6 @@ public enum FeedPresentation {
                     return
                 }
 
-                let groupID = "group:" + runItems[0].id
                 let editRows = builtRows.filter { !$0.isThought && $0.diff != nil }
                 let surfaceEdits = editRows.count > 0 && editRows.count <= 3
 
@@ -1910,7 +1920,9 @@ public enum FeedPresentation {
             totalRawMatchCount: isFiltering ? totalRawMatches : items.count,
             autoExpandedGroupIDs: autoExpandedGroups,
             autoExpandedRowIDs: autoExpandedRows,
-            runningRowIDs: runningRowIDs,
+            activeTurnID: activeTurn?.first.map { "turn:" + $0.id },
+            activeTurnGroupIDs: activeTurnGroups,
+            activeTurnRowIDs: activeTurnRows,
             hasInProgressToolInActiveTurn: hasInProgressToolInActiveTurn,
             skippedEarlierTurnCount: skippedEarlierTurnCount,
             skippedEarlierBlockCount: skippedEarlierBlockCount,

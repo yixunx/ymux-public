@@ -64,6 +64,73 @@ import YmuxProtocol
         await eventually("connected") { s.host.link == .connected && s.host.view.projects.count == s.projects.count && !s.host.view.availableModelChoices.isEmpty }
     }
 
+    func testManagerAppActionForwardsUsageRequestsAndGroupsRemoteGoalsLocally() async throws {
+        let s = try fixture()
+        defer { s.host.stop() }
+        s.mac.state.settings.remoteHosts = [s.host.config]
+        s.remote.usageProbeOverride = { p in
+            if p == .claude { throw YmuxError.message("private diagnostic") }
+            return [.init(label: "5h", remainingPercent: 33)]
+        }
+        s.remote.state.settings.claudeExecutable = "/nonexistent/claude"
+        s.remote.state.settings.piExecutable = "/nonexistent/pi"
+        s.remote.state.settings.agyExecutable = "/nonexistent/agy"
+        let goal = Goal(managerID: "owner", title: "Remote")
+        s.remote.state.goals = [goal]
+        func run(_ action: String, _ args: Object, success: Bool = true, line: UInt = #line) async -> Object {
+            let response = await call(s, "ymux_app_action", ["operation": "run", "action": action, "args": args])
+            XCTAssertEqual(response.ok, success, response.text, line: line)
+            XCTAssertFalse(response.text.contains(s.host.config.command), line: line)
+            return response.result
+        }
+        let enable: Object = ["host_id": "coder", "show_usage_limits": true]
+        _ = await run("set_app_preference", enable, success: false)
+        _ = await run("refresh_usage_limits", ["host_id": "coder"], success: false)
+        XCTAssertEqual(s.host.status.value.queue.count, 0)
+        await connect(s)
+        let before = await run("get_app_settings", [:])
+        XCTAssertEqual((before["remote_hosts"] as? [Object])?.first?["show_usage_limits"] as? Bool, false)
+        _ = await run("refresh_usage_limits", ["host_id": "coder"], success: false)
+        _ = await run("set_app_preference", enable)
+        await eventually("remote automatic usage sample") { s.host.status.value.usageLimits?.minimum == 33 }
+        XCTAssertNil(s.mac.usageLimits)
+        let after = await run("get_app_settings", [:])
+        let row = try XCTUnwrap((after["remote_hosts"] as? [Object])?.first)
+        XCTAssertEqual(row["host_id"] as? String, "coder")
+        XCTAssertEqual(row["show_usage_limits"] as? Bool, true)
+        XCTAssertNotNil(object(row["usage_limits"])["claude"])
+        XCTAssertFalse(jsonText(row).contains("private diagnostic"))
+        s.remote.usageProbeOverride = { _ in [.init(label: "5h", remainingPercent: 10)] }
+        _ = await run("refresh_usage_limits", ["host_id": "coder"])
+        await eventually("remote manual refresh") { s.host.status.value.usageLimits?.minimum == 10 }
+        _ = await run("set_app_preference", ["host_id": "coder", "show_usage_limits": false])
+        await eventually("remote clears usage") { s.host.status.value.usageLimits == nil }
+        XCTAssertNil(s.remote.usageLimits)
+        let group = try s.mac.createGoalGroup(named: "Work")
+        _ = await run("set_goal_group", ["host_id": "coder", "goal_id": goal.id, "group_id": group.id])
+        XCTAssertEqual(s.mac.goalGroups.first?.goals, [SidebarOrder.key(host: "coder", goal: goal.id)])
+        XCTAssertTrue(s.remote.goalGroups.isEmpty)
+        let refresh = await run("refresh_model_capabilities", ["host_id": "coder"])
+        XCTAssertEqual((refresh["results"] as? [Object])?.map { string($0["host_id"]) }, ["coder"])
+        XCTAssertTrue(s.host.status.value.queue.isEmpty)
+    }
+
+    func testManagerAppActionRejectsOldHostUsageCommands() async throws {
+        let s = try fixture()
+        s.service.withheldFeatures = [HostAPI.Feature.usageLimits.rawValue]
+        await connect(s)
+        defer { s.host.stop() }
+        let setting = await call(s, "ymux_app_action", ["operation": "run", "action": "get_app_settings", "args": Object()])
+        let remote = try XCTUnwrap((setting.result["remote_hosts"] as? [Object])?.first)
+        XCTAssertEqual(remote["supports_usage_limits"] as? Bool, false)
+        XCTAssertNil(remote["show_usage_limits"])
+        let result = await call(s, "ymux_app_action", ["operation": "run", "action": "set_app_preference",
+                                                      "args": ["host_id": "coder", "show_usage_limits": true] as Object])
+        XCTAssertFalse(result.ok)
+        XCTAssertTrue(result.text.contains("Update the remote host"))
+        XCTAssertNil(s.remote.usageLimits)
+    }
+
     func testTheManagerListsHostsAndCreatesAGoalOnOne() async throws {
         let s = try fixture(); await connect(s); defer { s.host.stop() }
         let listed = await call(s, "ymux_list_hosts")

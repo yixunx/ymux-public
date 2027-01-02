@@ -37,13 +37,13 @@ struct NextSidebar: View, Equatable {
     let managerAction: (WorkspaceAction) -> Void
     nonisolated static func == (a: Self, b: Self) -> Bool { a.model === b.model && a.selected == b.selected && a.sidebarShown == b.sidebarShown }
     @AppStorage(SidebarGrouping.key) private var grouping = SidebarGrouping.status.rawValue
-    @AppStorage("nextCollapsedSections") private var collapsedSections = ""
-    @AppStorage("nextShowSnoozed") private var showSnoozed = false
-    @AppStorage("nextShowDone") private var showDone = false
+    @AppStorage(MacAppearance.sections) private var collapsedSections = ""
+    @AppStorage(MacAppearance.snoozed) private var showSnoozed = false
+    @AppStorage(MacAppearance.done) private var showDone = false
     /// Background starts collapsed: its goals are the ones you don't need to see (#279).
-    @AppStorage("nextShowBackground") private var showBackground = false
+    @AppStorage(MacAppearance.background) private var showBackground = false
     /// Background's closed runs start collapsed (#295).
-    @AppStorage("nextShowClosedRuns") private var showClosedRuns = false
+    @AppStorage(MacAppearance.closedRuns) private var showClosedRuns = false
     @State private var doneLimit = 25
     @State private var closedLimit = 25
     @State private var drag = GoalSidebarDrag()
@@ -371,11 +371,7 @@ struct SidebarStatusMark<Mark: View>: View {
 }
 
 /// The sidebar sections the user collapsed, one key per line in `nextCollapsedSections`.
-enum SidebarSections {
-    static func collapsed(_ stored: String) -> [String] { stored.split(separator: "\n").map(String.init) }
-    static func setting(_ key: String, open: Bool, in stored: String) -> String {
-        (collapsed(stored).filter { $0 != key } + (open ? [] : [key])).joined(separator: "\n")
-    }
+extension SidebarSections {
     static func binding(_ key: String, _ stored: Binding<String>) -> Binding<Bool> {
         Binding { !collapsed(stored.wrappedValue).contains(key) } set: { open in stored.wrappedValue = setting(key, open: open, in: stored.wrappedValue) }
     }

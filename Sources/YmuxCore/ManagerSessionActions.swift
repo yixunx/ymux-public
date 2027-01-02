@@ -12,6 +12,18 @@ extension Coordinator {
         guard let session = view.session(id), !session.isHistoryOnly else { throw YmuxError.message("Unknown or history-only session") }
         var result: Object = ["session_id": id]
         switch name {
+        case "mark_session_read":
+            guard !session.archived else { throw YmuxError.message("Choose an active session") }
+            acknowledge(id)
+            result["status"] = "read"
+        case "refresh_session":
+            guard !session.archived, view.canStartWork(provider: session.provider) else { throw YmuxError.message("Choose a session with an available provider") }
+            do { try await refresh(id) } catch { throw YmuxError.message("Could not refresh the agent. Check the provider connection.") }
+            result["status"] = "refreshed"
+        case "reload_session_feed":
+            guard !session.archived, !session.isHibernated, session.usesNativeFeed, !session.threadID.isEmpty else { throw YmuxError.message("Choose an active agent panel") }
+            await reloadSessionFeed(id)
+            result["status"] = "reload_requested"
         case "change_session_model":
             guard id != caller.id, !session.archived, let choice = try requestedModel(args) else {
                 throw YmuxError.message("Choose another active session and an enabled model")

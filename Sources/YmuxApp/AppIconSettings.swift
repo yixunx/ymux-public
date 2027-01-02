@@ -18,10 +18,9 @@ import YmuxCore
         NSApp.applicationIconImage = image
     }
 
-    static func select(_ design: AppIconDesign, model: Coordinator) {
+    static func select(_ design: AppIconDesign, model: Coordinator) throws {
         guard let image = image(for: design) else {
-            model.ui.errorMessage = "The \(design.title) icon could not be loaded. Reinstall ymux to restore its bundled icons."
-            return
+            throw YmuxError.message("The \(design.title) icon could not be loaded. Reinstall ymux to restore its bundled icons.")
         }
         let previous = model.state.settings.appIcon
         model.state.settings.appIcon = design.rawValue
@@ -30,7 +29,7 @@ import YmuxCore
             NSApp.applicationIconImage = image
         } catch {
             model.state.settings.appIcon = previous
-            model.ui.errorMessage = error.localizedDescription
+            throw error
         }
     }
 }
@@ -43,7 +42,10 @@ struct AppIconSettings: View {
             HStack(spacing: 12) {
                 ForEach(AppIconDesign.allCases) { design in
                     let selected = current == design
-                    Button { AppIconController.select(design, model: model) } label: {
+                    Button {
+                        do { try AppIconController.select(design, model: model) }
+                        catch { model.ui.errorMessage = error.localizedDescription }
+                    } label: {
                         VStack(spacing: 6) {
                             if let image = AppIconController.image(for: design) {
                                 Image(nsImage: image).resizable().interpolation(.high).frame(width: 64, height: 64)

@@ -75,7 +75,7 @@ struct AgentSessionFeedView: View {
         .onDisappear {
             scrollController.detachTimeline()
             activeStore.saveAnchorIfActive(sessionKey, activeKey: activeKey, scrollController: scrollController)
-            activeStore.retainRunningOverrides([], for: sessionKey)
+            activeStore.clearTurnOverrides(for: sessionKey)
             activeKey = nil
             VisibleFeedSessions.shared.hide(token: visibilityToken)
         }
@@ -261,8 +261,8 @@ private struct AgentSessionFeedContent: View {
             store.selectThread(session.threadID, for: sessionKey)
         }
         .onChange(of: inspection.activeVisit) { _, visit in reveal(visit) }
-        .onChange(of: snapshot?.result.runningRowIDs) { _, ids in
-            if let ids { store.retainRunningOverrides(ids, for: sessionKey) }
+        .onChange(of: snapshot?.result.activeTurnID) { _, _ in
+            store.clearTurnOverrides(for: sessionKey)
         }
         .onChange(of: snapshot?.key) { _, _ in scrollController.noteContentMayChange() }
         .background(theme.backgroundColor)
@@ -405,6 +405,7 @@ private struct AgentSessionFeedContent: View {
         let jump = snapshot.key.filterQuery.isEmpty && window == uiState.windowState ? destination : nil
         let expandedIDs = uiState.expandedIDs
         let automaticRows = uiState.automaticRows(in: built)
+        let automaticGroups = uiState.automaticGroups(in: built)
         let isWaitingApproval = !pendingRequests.isEmpty
 
         return ZStack(alignment: .bottom) {
@@ -461,14 +462,14 @@ private struct AgentSessionFeedContent: View {
                                             theme: theme,
                                             highlightQuery: snapshot.key.filterQuery,
                                             expandedIDs: expandedIDs,
-                                            autoExpandedGroupIDs: built.autoExpandedGroupIDs,
+                                            autoExpandedGroupIDs: automaticGroups,
                                             autoExpandedRowIDs: automaticRows,
                                             isWaitingForApproval: isWaitingApproval && turn.isActiveTurn,
                                             reduceMotion: isReduceMotion,
                                             router: router,
-                                            onToggle: { toggleID in
-                                                let running = renderer.snapshot(for: sessionKey)?.result.runningRowIDs.contains(toggleID) == true
-                                                store.toggleExpanded(toggleID, for: sessionKey, running: running)
+                                            onToggle: { [blockID = block.id] toggleID in
+                                                store.toggleExpanded(toggleID, for: sessionKey,
+                                                                     in: renderer.snapshot(for: sessionKey)?.result, blockID: blockID)
                                                 scrollController.noteContentMayChange()
                                             },
                                             onRevealCollapsedHeader: { headerView in
@@ -1175,7 +1176,9 @@ struct FeedBlockView: View, Equatable {
                 onRevealCollapsedHeader: onRevealCollapsedHeader
             )
             .onChange(of: destination, initial: true) { _, id in
-                if let id, !id.didScroll, !expandedIDs.contains(group.id) { onToggle(group.id) }
+                if let id, !id.didScroll, !expandedIDs.contains(group.id), !autoExpandedGroupIDs.contains(group.id) {
+                    onToggle(group.id)
+                }
             }
 
         case .background(_, let title, let subtitle, let status, _):
@@ -1265,10 +1268,11 @@ struct FeedBlockView: View, Equatable {
 
 extension FeedWorkGroup {
     func collapsedRows(expandedIDs: Set<String>) -> [FeedWorkRow] {
-        guard !expandedIDs.isEmpty else { return surfacedCollapsedRows }
+        // On Mac a collapsed active group was explicitly closed. Surface edits and
+        // pinned tools, but don't float running tools back out below its header.
         let surfaced = Set(surfacedCollapsedRowIDs)
         return rows.filter { row in
-            surfaced.contains(row.id) || (expandedIDs.contains(row.id) && expandedIDs.contains("keep:" + row.id))
+            (row.diff != nil && surfaced.contains(row.id)) || (expandedIDs.contains(row.id) && expandedIDs.contains("keep:" + row.id))
         }
     }
 }
@@ -1377,7 +1381,7 @@ private struct FeedWorkGroupView: View {
     var body: some View {
         let metrics = GroupMetrics(group.rows)
         let isGroupOpen = expandedIDs.contains(group.id) || autoExpandedGroupIDs.contains(group.id)
-        let willCollapse = expandedIDs.contains(group.id) && !autoExpandedGroupIDs.contains(group.id)
+        let willCollapse = isGroupOpen && highlightQuery.isEmpty
         let visibleRows = isGroupOpen ? group.rows : group.collapsedRows(expandedIDs: expandedIDs)
 
         VStack(alignment: .leading, spacing: 1) {
@@ -1406,16 +1410,17 @@ private struct FeedWorkGroupView: View {
                             fontSize: fontSize,
                             theme: theme,
                             highlightQuery: highlightQuery,
-                            isExpanded: expandedIDs.contains(row.id) || autoExpandedRowIDs.contains(row.id),
+                            isExpanded: expandedIDs.contains(row.id) || (isGroupOpen && autoExpandedRowIDs.contains(row.id)),
                             showAllOutputLines: expandedIDs.contains("all:" + row.id),
                             showAllArgLines: expandedIDs.contains("args:" + row.id),
                             isWaitingForApproval: isWaitingForApproval,
                             reduceMotion: reduceMotion,
                             router: router,
-                            onToggleRow: { onToggle(row.id) },
-                            onToggleAllLines: { onToggle("all:" + row.id) },
-                            onToggleAllArgLines: { onToggle("args:" + row.id) }
+                            onToggleRow: { [onToggle, id = row.id] in onToggle(id) },
+                            onToggleAllLines: { [onToggle, id = row.id] in onToggle("all:" + id) },
+                            onToggleAllArgLines: { [onToggle, id = row.id] in onToggle("args:" + id) }
                         )
+                        .equatable()
                     }
                 }
                 .padding(.leading, indent)
@@ -1799,7 +1804,7 @@ extension ToolOutputPresentation.Preview {
     }
 }
 
-private struct FeedWorkRowView: View {
+private struct FeedWorkRowView: View, Equatable {
     let row: FeedWorkRow
     let stamp: FeedStamp
     var split: Int? = nil
@@ -1816,6 +1821,17 @@ private struct FeedWorkRowView: View {
     let onToggleRow: () -> Void
     let onToggleAllLines: () -> Void
     let onToggleAllArgLines: () -> Void
+
+    // A streaming sibling invalidates the group, but unchanged tools can reuse their
+    // detail layouts. Actions dispatch by ID against the renderer's latest snapshot.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.row == rhs.row && lhs.stamp == rhs.stamp && lhs.split == rhs.split
+            && lhs.jump === rhs.jump && lhs.fontSize == rhs.fontSize && lhs.theme == rhs.theme
+            && lhs.highlightQuery == rhs.highlightQuery && lhs.isExpanded == rhs.isExpanded
+            && lhs.showAllOutputLines == rhs.showAllOutputLines && lhs.showAllArgLines == rhs.showAllArgLines
+            && lhs.isWaitingForApproval == rhs.isWaitingForApproval && lhs.reduceMotion == rhs.reduceMotion
+            && lhs.router === rhs.router
+    }
 
     @State private var actionError: String?
     @State private var copiedKind: ToolOutputPresentation.Action.Kind?

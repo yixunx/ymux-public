@@ -171,6 +171,9 @@ enum AppVersion {
         model?.terminals = pool
         // Idle background agents hibernate on the Mac (#390); one whose terminal or native panel is in a window isn't idle.
         model?.hibernatesOnThisHost = true
+        model?.macAppearance = MacAppearance(defaults: .standard, theme: ThemeChange.choose, icon: AppIconController.select) { action, combo, model in
+            Shortcuts.save(to: model) { $0.setShortcut(combo, for: action) }
+        }
         model?.focusedPanePreference = { FocusedPaneStyle.preference($0, in: .standard) }
         model?.viewedTerminals = { [weak pool] in
             Set((pool?.views ?? [:]).filter { $0.value.window != nil }.keys)

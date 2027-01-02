@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.401.0
+
+- **Keep all Chat UI tool calls expanded for the entire active turn and auto-collapse when the turn ends** ([#553](https://github.com/yixunx/ymux/issues/553)).
+  - Keeps all tool calls and their work groups expanded throughout the current active turn (including completed tools and across interim assistant updates) and folds them automatically once the turn finishes or a new turn begins, while preserving manual collapse/reopen choices, thought collapsing, edit surfacing, and search/filter precedence.
+  - Adds row-level `Equatable` reuse on `FeedWorkRowView` so unchanged completed tools in long active turns do not re-layout during streaming.
+- **Expand Goal Manager `ymux_app_action` to 49 actions (adding local and remote usage-limit controls and UI action parity) and codify the standing parity principle.**
+  - Exposes local and connected remote host `show_usage_limits` reading/toggling and `refresh_usage_limits` in `ymux_app_action`, plus 30 new safe actions covering sidebar goal groups, appearance, keyboard shortcuts, project settings / manager home / icon reset, goal renaming/projects/read/update, artifacts, reviews, conversations (`list_conversations`, `new_manager_conversation`, `new_quick_chat`, `rename_conversation`, `list_past_sessions`), `poll_watch`, per-host `refresh_model_capabilities`, and `phone_keep_awake` (keeping outer tool schema unchanged so existing Codex tool revision 18 conversations discover new actions immediately).
+  - Documents the **Goal Manager App-Action Parity Principle** and security boundaries in `AGENTS.md` and `docs/architecture.md`, and replaces remaining `ISO8601DateFormatter` usages in `YmuxCore` with Linux-safe `HostISO8601`.
+
 ## 0.400.0
 
 - **Hibernate idle Pi and Codex sessions (unloading Codex threads and per-thread stdio MCP servers) and optimize the hibernation scan** ([#549](https://github.com/yixunx/ymux/issues/549)).
